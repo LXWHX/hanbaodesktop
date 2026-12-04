@@ -1,0 +1,17 @@
+# Rust / Cargo build outputs
+target/
+**/*.rs.bk
+
+# Node / Vite frontend outputs
+node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/gen/
+apps/desktop/public/burger-motion/
+
+# Logs and local artifacts
+*.log
+.DS_Store
+Thumbs.db
+
+# Third-party reference projects (contains GPLv3 BatteryHub - strictly excluded from repo)
+参考功能/

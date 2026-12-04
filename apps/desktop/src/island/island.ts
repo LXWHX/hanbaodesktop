@@ -1,0 +1,4194 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
+import { icon, type IconName } from "../shared/icons";
+import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
+import {
+  type AppEvent,
+  type AppSnapshot,
+  type BatteryHistorySampleDto,
+  type BatteryResidentStyle,
+  type BatteryWidgetConfig,
+  type ClipboardShelfPayload,
+  type DockEdge,
+  type HealthReminderPayload,
+  type IslandLayoutMode,
+  type MediaSmtcPayload,
+  type ModuleStatus,
+  type PomodoroFocusPayload,
+  type ProcMetricDto,
+  type SysinfoPayload,
+  type WeatherHourDto,
+  type WeatherPayload,
+  type WirelessBatteryDevice,
+  type WirelessBatteryPayload,
+} from "../shared/types";
+import { MascotFace, type MascotState } from "./mascot-face";
+
+const shell = document.getElementById("shell") as HTMLElement;
+const morphEl = document.getElementById("morph") as HTMLElement;
+const capsule = document.getElementById("capsule") as HTMLElement;
+const edgeGrip = document.getElementById("edge-grip") as HTMLElement;
+const islandHeader = document.getElementById("island-header") as HTMLElement;
+const capClock = document.getElementById("cap-clock") as HTMLElement;
+const capsuleTrack = document.getElementById("capsule-track") as HTMLElement;
+const capChips = document.getElementById("cap-chips") as HTMLElement;
+const capHealthBadges = document.getElementById("cap-health-badges") as HTMLElement;
+const healthSideBubble = document.getElementById("health-side-bubble") as HTMLElement;
+const capMascotSvg = document.getElementById("cap-mascot") as unknown as SVGSVGElement;
+const headerMascotSvg = document.getElementById("header-mascot") as unknown as SVGSVGElement;
+const cardsEl = document.getElementById("cards") as HTMLElement;
+const pagerShell = document.getElementById("pager-shell") as HTMLElement;
+const pagerPrev = document.getElementById("pager-prev") as HTMLButtonElement;
+const pagerNext = document.getElementById("pager-next") as HTMLButtonElement;
+const pagerCard = document.getElementById("pager-card") as HTMLElement;
+const pagerFooter = document.getElementById("pager-footer") as HTMLElement;
+const btnPin = document.getElementById("btn-pin") as HTMLButtonElement;
+const btnModules = document.getElementById("btn-modules") as HTMLButtonElement;
+const btnUndock = document.getElementById("btn-undock") as HTMLButtonElement;
+
+const capMascot = new MascotFace(capMascotSvg);
+const headerMascot = new MascotFace(headerMascotSvg);
+
+let state: AppSnapshot | null = null;
+let hoverExpandTimer: number | null = null;
+let leaveCollapseTimer: number | null = null;
+let pinnedOpen = false;
+let lastRenderedModuleIds = "";
+let lastPagerFooterKey = "";
+let activePageModuleId: string | null = null;
+let lastWheelTurnAt = 0;
+let suppressCapsuleClickUntil = 0;
+let lastInteractionAt = Date.now();
+let autoAvoiding = false;
+let petAnchored = false;
+let lastHealthBadgeKey = "";
+let lastChipsHtmlKey = "";
+
+// Module sub-view state (preserved across 1-2s telemetry updates)
+let sysSubTab: "overview" | "cpu" | "gpu" | "mem" | "disk" | "net" = "overview";
+let sysRenderedTab: string = "";
+let batteryPage = 0;
+let batterySelectedId: string | null = null;
+let mediaLyricsSplit = false;
+let weatherSunView = false;
+let weatherForecastMode: "daily" | "hourly" = "daily";
+let weatherPickerOpen = false;
+let weatherCooldownUntil = 0;
+let healthSubTab: "water" | "sedentary" = "water";
+let waterChartMode: "ring" | "chart" = "ring";
+let clipTab: "shelf" | "clips" = "shelf";
+let clipToast = "";
+let confirmClearShelfUntil = 0;
+let confirmClearClipsUntil = 0;
+
+const LS_ISLAND_LYRICS = "hanbao.islandLyrics";
+const LS_SAVED_CITIES = "hanbao.savedCities";
+const LS_TEMP_UNIT = "hanbao.tempUnit";
+const LS_DEFAULT_LYRICS_SPLIT = "hanbao.defaultLyricsSplit";
+const LS_LYRIC_OFFSET = "hanbao.lyricOffsetSecs";
+const LS_SYS_CAPSULE_MODE = "hanbao.sysCapsuleMode";
+
+let clockTimerId: number | null = null;
+let clockTimerIsSeconds = false;
+
+function getTempUnit(): "c" | "f" {
+  return localStorage.getItem(LS_TEMP_UNIT) === "f" ? "f" : "c";
+}
+
+function fmtTemp(celsius: number, withUnit = true): string {
+  const unit = getTempUnit();
+  const val = unit === "f" ? Math.round((celsius * 9) / 5 + 32) : Math.round(celsius);
+  return withUnit ? `${val}°${unit === "f" ? "F" : "C"}` : `${val}°`;
+}
+
+function getLyricOffsetSecs(): number {
+  const v = Number(localStorage.getItem(LS_LYRIC_OFFSET) ?? "0");
+  return Number.isFinite(v) ? Math.max(-5, Math.min(5, v)) : 0;
+}
+
+function getBatteryWidgetConfig(): BatteryWidgetConfig {
+  return (
+    state?.config.battery_widget ?? {
+      location: "both",
+      style: "ring",
+      pinned_device_ids: [],
+      low_battery_threshold: 20,
+      taskbar_show_percent: true,
+    }
+  );
+}
+
+function getLowBatThreshold(): number {
+  const v = getBatteryWidgetConfig().low_battery_threshold ?? 20;
+  return Number.isFinite(v) ? Math.max(5, Math.min(50, v)) : 20;
+}
+
+function getSysCapsuleMode(): "cpu" | "mem" | "both" | "rings" | "net" {
+  const m = localStorage.getItem(LS_SYS_CAPSULE_MODE);
+  return m === "mem" || m === "both" || m === "rings" || m === "net" ? m : "cpu";
+}
+
+function syncClockInterval() {
+  const needSeconds = Boolean(state?.config.general.clock_seconds);
+  if (clockTimerId !== null && clockTimerIsSeconds === needSeconds) return;
+  if (clockTimerId !== null) window.clearInterval(clockTimerId);
+  clockTimerIsSeconds = needSeconds;
+  clockTimerId = window.setInterval(updateCapsuleClockAndChips, needSeconds ? 1000 : 15_000);
+}
+
+function getPinnedBatteryIds(): string[] {
+  return getBatteryWidgetConfig().pinned_device_ids ?? [];
+}
+
+function togglePinnedBatteryId(id: string) {
+  const current = getPinnedBatteryIds();
+  const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
+  if (state?.config.battery_widget) {
+    state.config.battery_widget.pinned_device_ids = next;
+  }
+  void invoke("update_battery_widget_config", {
+    patch: { pinned_device_ids: next },
+  }).catch(() => {});
+}
+
+function isIslandLyricsEnabled(): boolean {
+  return localStorage.getItem(LS_ISLAND_LYRICS) === "1";
+}
+
+function setIslandLyricsEnabled(enabled: boolean) {
+  localStorage.setItem(LS_ISLAND_LYRICS, enabled ? "1" : "0");
+  updateCapsuleClockAndChips();
+}
+
+function getSavedCities(): string[] {
+  try {
+    const raw = localStorage.getItem(LS_SAVED_CITIES);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 6);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function recordSavedCity(city: string) {
+  const c = city.trim();
+  if (!c) return;
+  const list = [c, ...getSavedCities().filter((x) => x !== c)].slice(0, 6);
+  localStorage.setItem(LS_SAVED_CITIES, JSON.stringify(list));
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function updateHeaderButtonIcons() {
+  btnPin.classList.toggle("is-active", pinnedOpen);
+  btnPin.innerHTML = `${icon("pin", 12)} <span>${pinnedOpen ? "已固定" : "固定"}</span>`;
+  btnModules.innerHTML = `${icon("settings", 12)} <span>设置</span>`;
+  btnUndock.innerHTML = `${icon("burger", 12)} <span>变回汉堡</span>`;
+  pagerPrev.innerHTML = icon("chevronLeft", 14);
+  pagerNext.innerHTML = icon("chevronRight", 14);
+}
+
+function formatClock(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatDurationShort(mins: number): string {
+  if (mins >= 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m > 0 ? `${h}h${m}m` : `${h}h`;
+  }
+  return `${mins}m`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatKbps(kbps: number): string {
+  if (kbps >= 1024 * 1024) return `${(kbps / (1024 * 1024)).toFixed(1)} GB/s`;
+  if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`;
+  return `${kbps.toFixed(0)} KB/s`;
+}
+
+function formatKbpsCompact(kbps: number): string {
+  if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)}M`;
+  return `${Math.round(kbps)}K`;
+}
+
+function formatMbShort(mb: number): string {
+  if (mb >= 1024) return `${(mb / 1024).toFixed(1)}G`;
+  return `${Math.round(mb)}M`;
+}
+
+function formatLinkBps(bps: number): string {
+  if (bps >= 1_000_000_000) return `${(bps / 1_000_000_000).toFixed(1)} Gbps`;
+  return `${Math.round(bps / 1_000_000)} Mbps`;
+}
+
+function formatRelativeTime(ms: number): string {
+  const diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)}分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}小时前`;
+  return `${Math.floor(diff / 86400)}天前`;
+}
+
+function deviceIconName(kind: string): IconName {
+  switch (kind) {
+    case "earbuds":
+    case "headphones":
+      return "headphones";
+    case "mouse":
+      return "mouse";
+    case "keyboard":
+      return "keyboard";
+    case "gamepad":
+      return "gamepad";
+    case "watch":
+      return "watch";
+    case "speaker":
+      return "speaker";
+    case "laptop":
+      return "laptop";
+    default:
+      return "battery";
+  }
+}
+
+function weatherIconName(code: number, isDay: boolean): IconName {
+  if (code === 0) return isDay ? "sun" : "moon";
+  if (code === 1 || code === 2 || code === 3) return "cloud";
+  if (code === 45 || code === 48) return "mist";
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 86)) return "cloudRain";
+  if (code >= 71 && code <= 77) return "snow";
+  if (code >= 95) return "storm";
+  return isDay ? "sun" : "cloud";
+}
+
+function deviceBatteryColor(dev: WirelessBatteryDevice): string {
+  if (dev.charging) return "#4CD97B";
+  const thr = getLowBatThreshold();
+  if (dev.percent < Math.min(12, thr)) return "#E05252";
+  if (dev.percent < thr) return "var(--np-warn)";
+  const bw = getBatteryWidgetConfig();
+  const fallback = paletteFallbackColor(state?.config.pet.palette);
+  return resolveDeviceThemeColor(dev, bw.device_colors, fallback).color;
+}
+
+function buildSparklineSvg(points: BatteryHistorySampleDto[], w = 68, h = 18): string {
+  if (points.length < 2) return "";
+  const coords = points.map((p, idx) => {
+    const x = (idx / (points.length - 1)) * w;
+    const y = h - (Math.max(0, Math.min(100, p.percent)) / 100) * (h - 3) - 1.5;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="flex-shrink:0"><polyline fill="none" stroke="var(--np-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(" ")}" /></svg>`;
+}
+
+function buildNumberSparkSvg(values: number[], maxVal = 100, w = 96, h = 24, color = "var(--np-accent)"): string {
+  const pts = values.length >= 2 ? values : [0, values[0] ?? 0];
+  const top = Math.max(1, maxVal);
+  const coords = pts.map((v, idx) => {
+    const x = (idx / (pts.length - 1)) * w;
+    const y = h - (Math.max(0, Math.min(top, v)) / top) * (h - 4) - 2;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const area = `0,${h} ${coords.join(" ")} ${w},${h}`;
+  return `<svg width="100%" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="display:block">
+    <polygon points="${area}" fill="${color}" opacity="0.16" />
+    <polyline fill="none" stroke="${color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(" ")}" />
+  </svg>`;
+}
+
+function buildTrendSvg(values: number[], maxVal = 100, w = 180, h = 34, color = "var(--np-accent)"): string {
+  const pts = values.length >= 2 ? values : [0, values[0] ?? 0];
+  const top = Math.max(1, maxVal);
+  const coords = pts.map((v, idx) => {
+    const x = (idx / (pts.length - 1)) * w;
+    const y = h - (Math.max(0, Math.min(top, v)) / top) * (h - 5) - 2.5;
+    return [x, y] as const;
+  });
+  const poly = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const area = `0,${h} ${poly} ${w},${h}`;
+  const last = coords[coords.length - 1];
+  return `<svg width="100%" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="display:block">
+    <line x1="0" y1="${(h * 0.5).toFixed(1)}" x2="${w}" y2="${(h * 0.5).toFixed(1)}" stroke="var(--np-rule)" stroke-width="0.7" stroke-dasharray="2 2" />
+    <line x1="0" y1="${(h - 0.5).toFixed(1)}" x2="${w}" y2="${(h - 0.5).toFixed(1)}" stroke="var(--np-rule)" stroke-width="0.8" />
+    <polygon points="${area}" fill="${color}" opacity="0.16" />
+    <polyline fill="none" stroke="${color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />
+    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.2" fill="${color}" />
+  </svg>`;
+}
+
+function buildMirrorSvg(
+  topVals: number[],
+  botVals: number[],
+  maxVal: number,
+  w = 240,
+  h = 56,
+  topColor = "var(--np-accent)",
+  botColor = "var(--np-accent-2)"
+): string {
+  const topPts = topVals.length >= 2 ? topVals : [0, topVals[0] ?? 0];
+  const botPts = botVals.length >= 2 ? botVals : [0, botVals[0] ?? 0];
+  const topMax = Math.max(1, maxVal);
+  const mid = h / 2;
+  const half = mid - 2;
+  const topCoords = topPts.map((v, idx) => {
+    const x = (idx / (topPts.length - 1)) * w;
+    const f = Math.max(0, Math.min(1, v / topMax));
+    const y = mid - 1 - f * half;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const botCoords = botPts.map((v, idx) => {
+    const x = (idx / (botPts.length - 1)) * w;
+    const f = Math.max(0, Math.min(1, v / topMax));
+    const y = mid + 1 + f * half;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const topPoly = topCoords.join(" ");
+  const botPoly = botCoords.join(" ");
+  const topArea = `0,${(mid - 1).toFixed(1)} ${topPoly} ${w},${(mid - 1).toFixed(1)}`;
+  const botArea = `0,${(mid + 1).toFixed(1)} ${botPoly} ${w},${(mid + 1).toFixed(1)}`;
+  return `<svg width="100%" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="display:block">
+    <polygon points="${topArea}" fill="${topColor}" opacity="0.20" />
+    <polyline fill="none" stroke="${topColor}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" points="${topPoly}" />
+    <polygon points="${botArea}" fill="${botColor}" opacity="0.16" />
+    <polyline fill="none" stroke="${botColor}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" points="${botPoly}" />
+    <line x1="0" y1="${mid.toFixed(1)}" x2="${w}" y2="${mid.toFixed(1)}" stroke="var(--np-border)" stroke-width="0.9" />
+  </svg>`;
+}
+
+function buildRingSvg(percent: number, size: number, strokeWidth: number, color: string, openGap = false): string {
+  const r = (size - strokeWidth) / 2;
+  const cx = size / 2;
+  const cy = size / 2;
+  const circ = 2 * Math.PI * r;
+  const arcSpan = openGap ? circ * (276 / 360) : circ;
+  const clamped = Math.max(0, Math.min(100, percent));
+  const filled = (clamped / 100) * arcSpan;
+  const rot = openGap ? 132 : -90;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="display:block;flex-shrink:0">
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--np-gauge-track)" stroke-width="${strokeWidth}" stroke-dasharray="${arcSpan.toFixed(2)} ${circ.toFixed(2)}" stroke-linecap="round" transform="rotate(${rot} ${cx} ${cy})" />
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="${strokeWidth}" stroke-dasharray="${filled.toFixed(2)} ${circ.toFixed(2)}" stroke-linecap="round" transform="rotate(${rot} ${cx} ${cy})" style="transition:stroke-dasharray 260ms var(--ease-out)" />
+  </svg>`;
+}
+
+function renderChipHtml(iconName: IconName | null, text: string): string {
+  const safeText = escapeHtml(text);
+  return iconName ? `${icon(iconName, 11)}<span>${safeText}</span>` : `<span>${safeText}</span>`;
+}
+
+type HealthReminderKind = "water" | "sedentary";
+
+function healthBadgeSvg(kind: HealthReminderKind, size: number): string {
+  if (kind === "water") {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M5.5 11.5h10l-1.3 8.2a1 1 0 0 1-1 .8H7.8a1 1 0 0 1-1-.8l-1.3-8.2z" fill="#3B82F6" opacity="0.88"/>
+      <path d="M4 5.5h13l-1.7 14a1.2 1.2 0 0 1-1.2 1H6.9a1.2 1.2 0 0 1-1.2-1L4 5.5z" stroke="#38BDF8" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M16.6 8.5h2.2a2 2 0 0 1 1.9 2.5l-.6 2.5a2 2 0 0 1-1.9 1.5h-2.1" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="7.2" y1="8.2" x2="7.7" y2="10.8" stroke="rgba(255,255,255,0.72)" stroke-width="1.2" stroke-linecap="round"/>
+    </svg>`;
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#4ADE80" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M7 4.5v7.5h10V4.5"/>
+    <rect x="6" y="12" width="12" height="2.8" rx="1" fill="#22C55E" fill-opacity="0.35"/>
+    <path d="M7.5 14.8v5.2M16.5 14.8v5.2"/>
+  </svg>`;
+}
+
+function getPendingHealthBadges(): HealthReminderKind[] {
+  if (!state) return [];
+  const enabled = state.modules.some(
+    (m) => m.manifest.id === "health-reminder" && !m.manifest.coming_soon && m.enabled
+  );
+  if (!enabled) return [];
+  const h = state.module_data["health-reminder"] as HealthReminderPayload | undefined;
+  if (!h) return [];
+  const list: HealthReminderKind[] = [];
+  if (h.water_pending && h.water_remind_enabled !== false) {
+    list.push("water");
+  }
+  if (h.sedentary_pending && h.sedentary_remind_enabled !== false) {
+    list.push("sedentary");
+  }
+  return list;
+}
+
+function confirmHealthBadge(kind: HealthReminderKind) {
+  capMascot.react("happy");
+  headerMascot.react("happy");
+  void invoke("health_action", {
+    action: kind === "water" ? "confirm_water" : "confirm_sedentary",
+  });
+}
+
+function syncSideBubbleGeom(reveal: number, opening: boolean) {
+  const count = Number(healthSideBubble.dataset.count || "0");
+  if (count <= 0) {
+    healthSideBubble.style.opacity = "0";
+    healthSideBubble.style.pointerEvents = "none";
+    return;
+  }
+  const edge = currentEdge();
+  const target = openTargetRect(edge);
+  const bx = edge === "right" ? target.x - 8 - 40 : target.x + target.w + 8;
+  const panelTop = morphPhase === "open" ? ySpring.pos : target.y;
+  const by = edge === "top" ? panelTop + 8 : panelTop;
+  const scale = lerp(0.65, 1.0, reveal);
+
+  healthSideBubble.style.left = `${bx.toFixed(2)}px`;
+  healthSideBubble.style.top = `${by.toFixed(2)}px`;
+  healthSideBubble.style.opacity = reveal.toFixed(3);
+  healthSideBubble.style.transform = `scale(${scale.toFixed(3)})`;
+  healthSideBubble.style.pointerEvents = reveal > 0.65 && opening ? "auto" : "none";
+}
+
+function syncHealthBadges() {
+  const badges = getPendingHealthBadges();
+  const key = badges.join(",");
+  if (key !== lastHealthBadgeKey) {
+    lastHealthBadgeKey = key;
+    if (badges.length === 0) {
+      capHealthBadges.innerHTML = "";
+      healthSideBubble.innerHTML = "";
+      healthSideBubble.dataset.count = "0";
+    } else {
+      capHealthBadges.innerHTML = badges
+        .map((kind) => {
+          const tip =
+            kind === "water"
+              ? "待喝水 · 点击记录喝水并重新计时"
+              : "待活动 · 点击记录起身活动并重新计时";
+          return `<button type="button" class="cap-health-btn" data-health-kind="${kind}" title="${tip}">${healthBadgeSvg(kind, 14)}<span class="health-dot" aria-hidden="true"></span></button>`;
+        })
+        .join("");
+
+      healthSideBubble.dataset.count = String(badges.length);
+      healthSideBubble.innerHTML = badges
+        .map((kind) => {
+          const tip =
+            kind === "water"
+              ? "待喝水 · 点击记录喝水并重新计时"
+              : "待活动 · 点击记录起身活动并重新计时";
+          return `<button type="button" class="side-health-btn" data-health-kind="${kind}" title="${tip}">${healthBadgeSvg(kind, 19)}<span class="health-dot" aria-hidden="true"></span></button>`;
+        })
+        .join("");
+
+      capHealthBadges.querySelectorAll<HTMLButtonElement>("[data-health-kind]").forEach((btn) => {
+        btn.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+        });
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const kind = btn.dataset.healthKind as HealthReminderKind;
+          if (kind) confirmHealthBadge(kind);
+        });
+      });
+
+      healthSideBubble.querySelectorAll<HTMLButtonElement>("[data-health-kind]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const kind = btn.dataset.healthKind as HealthReminderKind;
+          if (kind) confirmHealthBadge(kind);
+        });
+      });
+    }
+  }
+
+  const opening = morphPhase === "opening" || morphPhase === "open";
+  const reveal = morphPhase === "open" ? 1 : morphPhase === "collapsed" || morphPhase === "swell" ? 0 : Number(morphEl.style.getPropertyValue("--panel-opacity") || "0");
+  syncSideBubbleGeom(reveal, opening);
+}
+
+function syncMascotState() {
+  if (!state) return;
+  const enabled = new Set(
+    state.modules.filter((m) => !m.manifest.coming_soon && m.enabled).map((m) => m.manifest.id)
+  );
+
+  let next: MascotState = "awake";
+  const pomo = enabled.has("pomodoro-focus")
+    ? (state.module_data["pomodoro-focus"] as PomodoroFocusPayload | undefined)
+    : undefined;
+  const health = enabled.has("health-reminder")
+    ? (state.module_data["health-reminder"] as HealthReminderPayload | undefined)
+    : undefined;
+  const media = enabled.has("media-smtc")
+    ? (state.module_data["media-smtc"] as MediaSmtcPayload | undefined)
+    : undefined;
+  const bat = enabled.has("wireless-battery")
+    ? (state.module_data["wireless-battery"] as WirelessBatteryPayload | undefined)
+    : undefined;
+  const sys = enabled.has("sysinfo")
+    ? (state.module_data["sysinfo"] as SysinfoPayload | undefined)
+    : undefined;
+
+  const lowBatThr = getLowBatThreshold();
+  const hasLowBat = Boolean(bat?.devices?.some((d) => d.percent < lowBatThr && !d.charging));
+  const idleMs = Date.now() - lastInteractionAt;
+
+  if (
+    pomo?.active_reminder ||
+    (health?.water_pending && health.water_remind_enabled !== false) ||
+    (health?.sedentary_pending && health.sedentary_remind_enabled !== false) ||
+    hasLowBat
+  ) {
+    next = "worried";
+  } else if (pomo?.running && pomo.phase === "focus") {
+    next = "focused";
+  } else if (media?.has_session && media.playing) {
+    next = "music";
+  } else if (state.mood === "working" || (sys && sys.cpu_percent > 75)) {
+    next = "working";
+  } else if (idleMs > 90_000) {
+    next = "dozing";
+  }
+
+  capMascot.setState(next);
+  headerMascot.setState(next);
+
+  const islandVisible = state.docked || state.config.general.coexistence_mode;
+  const isOpen = morphPhase === "open" || morphPhase === "opening";
+  const showCapMascot = state.config.general.show_mascot_in_capsule !== false;
+  capMascot.setPaused(!islandVisible || isOpen || !showCapMascot);
+  headerMascot.setPaused(!islandVisible || !isOpen);
+}
+
+function updateCapsuleClockAndChips() {
+  const now = new Date();
+  const gen = state?.config.general;
+  const rawH = now.getHours();
+  const hNum = gen?.clock_12h ? rawH % 12 || 12 : rawH;
+  const hh = String(hNum).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  const edge = (shell.dataset.edge || "top") as DockEdge;
+  const isSide = edge === "left" || edge === "right";
+  if (isSide) {
+    capClock.textContent = `${hh}\n${mm}`;
+  } else {
+    const ampm = gen?.clock_12h ? (rawH >= 12 ? "PM " : "AM ") : "";
+    const secPart = gen?.clock_seconds ? `:${ss}` : "";
+    const datePart = gen?.show_date_in_capsule
+      ? `${now.getMonth() + 1}/${now.getDate()} `
+      : "";
+    capClock.textContent = `${datePart}${ampm}${hh}:${mm}${secPart}`;
+  }
+
+  if (!state) return;
+  const hiddenCaps = new Set(gen?.capsule_hidden_modules ?? []);
+  const enabled = new Set(
+    state.modules
+      .filter((m) => !m.manifest.coming_soon && m.enabled && !hiddenCaps.has(m.manifest.id))
+      .map((m) => m.manifest.id)
+  );
+
+  const chips: { iconName: IconName | null; text: string; highlight?: boolean; rawHtml?: string; wide?: boolean }[] = [];
+
+  if (enabled.has("pomodoro-focus")) {
+    const p = state.module_data["pomodoro-focus"] as PomodoroFocusPayload | undefined;
+    if (p?.active_reminder) {
+      chips.push({ iconName: "alert", text: isSide ? "REM" : "提醒", highlight: true });
+    } else if (p?.running) {
+      chips.push({
+        iconName: "timer",
+        text: isSide ? formatClock(p.remaining_secs) : `FOC ${formatClock(p.remaining_secs)}`,
+        highlight: true,
+      });
+    }
+  }
+
+  if (enabled.has("media-smtc")) {
+    const m = state.module_data["media-smtc"] as MediaSmtcPayload | undefined;
+    if (m?.has_session && m.playing) {
+      let lyricText = m.title;
+      if (!isSide && isIslandLyricsEnabled() && m.lyrics.length > 0) {
+        const effIdx = findEffectiveLyricIndex(m);
+        if (effIdx !== null && m.lyrics[effIdx]) {
+          lyricText = m.lyrics[effIdx].text;
+        }
+      }
+      chips.push({ iconName: "music", text: isSide ? "PLAY" : lyricText, highlight: true });
+    }
+  }
+
+  if (enabled.has("weather")) {
+    const w = state.module_data["weather"] as WeatherPayload | undefined;
+    if (w) {
+      chips.push({
+        iconName: weatherIconName(w.weather_code, w.is_day),
+        text: fmtTemp(w.temp_c, false),
+      });
+    }
+  }
+
+  if (enabled.has("wireless-battery")) {
+    const bw = getBatteryWidgetConfig();
+    if (bw.location === "island" || bw.location === "both") {
+      const b = state.module_data["wireless-battery"] as WirelessBatteryPayload | undefined;
+      if (b?.devices?.length) {
+        const pinnedIds = bw.pinned_device_ids ?? [];
+        let pickedDevices: WirelessBatteryDevice[] = [];
+        if (pinnedIds.length > 0) {
+          const byId = new Map(b.devices.map((x) => [x.id, x]));
+          for (const id of pinnedIds) {
+            const dev = byId.get(id);
+            if (dev) pickedDevices.push(dev);
+          }
+        }
+        if (pickedDevices.length === 0) {
+          const periph = b.devices.find((x) => !x.id.startsWith("system:"));
+          pickedDevices = [periph ?? b.devices[0]];
+        }
+        const st: BatteryResidentStyle = bw.style ?? "ring";
+        for (const d of pickedDevices.slice(0, isSide ? 1 : 2)) {
+          const col = deviceBatteryColor(d);
+          if (st === "ring") {
+            const ring = buildRingSvg(d.percent, 14, 2, col);
+            chips.push({
+              iconName: null,
+              text: "",
+              rawHtml: isSide
+                ? `<span class="cap-mini-ring" title="${escapeHtml(d.name)} ${d.percent}%">${ring}</span>`
+                : `<span class="cap-mini-ring" title="${escapeHtml(d.name)} ${d.percent}%">${ring}<span>${d.percent}%</span></span>`,
+            });
+          } else if (st === "bar") {
+            const barW = Math.max(2, Math.round((Math.max(0, Math.min(100, d.percent)) / 100) * 12));
+            const barSvg = `<svg width="18" height="10" viewBox="0 0 18 10" style="flex-shrink:0"><rect x="0.7" y="1" width="14.5" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="15.8" y="3" width="1.5" height="4" rx="0.6" fill="currentColor"/><rect x="2" y="2.3" width="${barW}" height="5.4" rx="0.8" fill="${col}"/></svg>`;
+            chips.push({
+              iconName: null,
+              text: "",
+              rawHtml: isSide
+                ? barSvg
+                : `<span style="display:inline-flex;align-items:center;gap:4px">${barSvg}<span>${d.percent}%</span></span>`,
+            });
+          } else if (st === "minimal") {
+            chips.push({
+              iconName: null,
+              text: `${d.charging ? "⚡" : ""}${d.percent}%`,
+              rawHtml: `<span style="display:inline-flex;align-items:center;gap:4px"><span style="width:6px;height:6px;border-radius:50%;background:${col};flex-shrink:0"></span><span>${d.charging ? "⚡" : ""}${d.percent}%</span></span>`,
+            });
+          } else if (st === "vertical") {
+            chips.push({
+              iconName: null,
+              text: "",
+              rawHtml: `<span class="cap-bat-vert" title="${escapeHtml(d.name)} ${d.percent}%"><span class="cap-bat-vert-ic" style="color:${col}">${icon(deviceIconName(d.kind), 11)}${d.charging ? icon("bolt", 8) : ""}</span><span class="cap-bat-vert-pct">${d.percent}%</span></span>`,
+            });
+          } else {
+            // pill
+            chips.push({
+              iconName: null,
+              text: "",
+              rawHtml: isSide
+                ? `<span style="display:inline-flex;align-items:center;gap:2px"><span style="color:${col};display:inline-flex">${icon(deviceIconName(d.kind), 10)}</span><span>${d.percent}%</span></span>`
+                : `<span style="display:inline-flex;align-items:center;gap:3px"><span style="color:${col};display:inline-flex">${icon(deviceIconName(d.kind), 11)}</span><span>${d.charging ? "⚡" : ""}${d.percent}%</span></span>`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (enabled.has("sysinfo")) {
+    const s = state.module_data["sysinfo"] as SysinfoPayload | undefined;
+    if (s) {
+      const mode = getSysCapsuleMode();
+      if (mode === "rings") {
+        const items: [string, number, string][] = [
+          ["C", s.cpu_percent, "var(--np-accent)"],
+          ["G", s.gpu_percent ?? 0, "#9E8DF0"],
+          ["M", s.memory_percent, "#D9A441"],
+        ];
+        const ringsHtml = `<span class="cap-mini-rings">${items
+          .map(([lbl, val, col]) =>
+            isSide
+              ? `<span class="cap-mini-ring" title="${lbl} ${Math.round(val)}%">${buildRingSvg(val, 14, 2, col)}</span>`
+              : `<span class="cap-mini-ring" title="${lbl} ${Math.round(val)}%">${buildRingSvg(val, 13, 2, col)}<span>${Math.round(val)}</span></span>`
+          )
+          .join("")}</span>`;
+        chips.push({ iconName: null, text: "", rawHtml: ringsHtml, wide: true });
+      } else if (mode === "net") {
+        const rx = formatKbpsCompact(s.net_rx_kbps ?? 0);
+        const tx = formatKbpsCompact(s.net_tx_kbps ?? 0);
+        chips.push({
+          iconName: isSide ? null : "network",
+          text: isSide ? `↓${rx}` : `↓${rx} ↑${tx}`,
+          wide: !isSide,
+        });
+      } else {
+        const txt =
+          mode === "mem"
+            ? isSide
+              ? `${Math.round(s.memory_percent)}%`
+              : `MEM ${Math.round(s.memory_percent)}%`
+            : mode === "both" && !isSide
+              ? `C${Math.round(s.cpu_percent)} M${Math.round(s.memory_percent)}`
+              : isSide
+                ? `${Math.round(s.cpu_percent)}%`
+                : `CPU ${Math.round(s.cpu_percent)}%`;
+        chips.push({
+          iconName: isSide ? null : "cpu",
+          text: txt,
+        });
+      }
+    }
+  }
+
+  const nextChipsHtml =
+    chips.length === 0
+      ? `<span class="capsule-chip">${escapeHtml(isSide ? "READY" : "HANBAO READY")}</span>`
+      : chips
+          .map((c) => {
+            const cls = `capsule-chip${c.highlight ? " highlight" : ""}${c.wide ? " is-wide" : ""}`;
+            const inner = c.rawHtml ?? renderChipHtml(c.iconName, c.text);
+            return `<span class="${cls}">${inner}</span>`;
+          })
+          .join("");
+
+  if (nextChipsHtml !== lastChipsHtmlKey) {
+    lastChipsHtmlKey = nextChipsHtml;
+    capChips.innerHTML = nextChipsHtml;
+  }
+
+  syncHealthBadges();
+  syncMascotState();
+  syncDynamicCapsuleSize();
+}
+
+function getModuleData<T>(mod: ModuleStatus): T | null {
+  if (!state) return null;
+  return (state.module_data[mod.manifest.id] ?? mod.last_data ?? null) as T | null;
+}
+
+function compactTitleBar(mod: ModuleStatus, iconName: IconName, label: string, badgeHtml: string): string {
+  return `
+    <div class="card-title" style="padding-bottom:3px">
+      <span class="card-title-left">${icon(iconName, 12)} <span>${escapeHtml(label)}</span></span>
+      <div style="display:flex;align-items:center;gap:4px">
+        ${badgeHtml}
+        <button class="np-btn mini" data-open-detail="${escapeHtml(mod.manifest.id)}" title="切到单页查看详情" style="padding:1.5px 4px">${icon("expand", 10)}</button>
+      </div>
+    </div>
+  `;
+}
+
+function bindCompactExpand(card: HTMLElement) {
+  card.querySelectorAll<HTMLButtonElement>("[data-open-detail]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.openDetail;
+      if (!id) return;
+      activePageModuleId = id;
+      if (state) state.config.general.island_layout = "single";
+      renderCards();
+      void invoke("set_island_layout", { layout: "single" });
+    });
+  });
+}
+
+/* ================================================================
+   1. SYSINFO CARD (Compact Grid + 6-View Daozai-Parity Dashboard)
+   ================================================================ */
+
+const SYS_COLOR = {
+  cpu: "var(--np-accent)",
+  gpu: "#9E8DF0",
+  mem: "#D9A441",
+  disk: "#E67E9F",
+  net: "#5AA8F5",
+  kernel: "#E87D5A",
+  cache: "#6E9EC9",
+  free: "rgba(128,136,148,0.28)",
+};
+
+function renderProcIconHtml(proc: ProcMetricDto, tint: string): string {
+  if (proc.icon_data_url) {
+    return `<img class="proc-ico" src="${proc.icon_data_url}" alt="" />`;
+  }
+  const ch = (proc.name.trim()[0] || "?").toUpperCase();
+  return `<span class="proc-ico-fallback" style="background:${tint}26;color:${tint}">${escapeHtml(ch)}</span>`;
+}
+
+function renderProcRows(
+  procs: ProcMetricDto[],
+  mode: "cpu" | "mem" | "io",
+  maxRef: number,
+  limit = 10,
+  tint = SYS_COLOR.cpu
+): string {
+  if (!procs || procs.length === 0) {
+    return `<div class="muted" style="padding:3px 0">采集进程中…</div>`;
+  }
+  return procs
+    .slice(0, limit)
+    .map((p, idx) => {
+      const val = mode === "cpu" ? p.cpu_percent : mode === "mem" ? p.memory_mb : p.io_kbps ?? 0;
+      const pct = Math.min(100, Math.max(4, (val / Math.max(0.1, maxRef)) * 100));
+      const label =
+        mode === "cpu"
+          ? `${p.cpu_percent.toFixed(1)}%`
+          : mode === "mem"
+            ? formatMbShort(p.memory_mb)
+            : formatKbps(p.io_kbps ?? 0);
+      const memAttr = mode === "mem" ? ` data-mem-proc-idx="${idx}"` : "";
+      const interactiveCls = mode === "mem" ? " is-interactive" : "";
+      return `
+        <div class="proc-row${interactiveCls}"${memAttr} title="${escapeHtml(p.name)}">
+          <div class="proc-fill" style="width:${pct.toFixed(0)}%;background:${tint}22"></div>
+          <span class="proc-left">${renderProcIconHtml(p, tint)}<span class="proc-name">${escapeHtml(p.name)}</span></span>
+          <span class="proc-val">${label}</span>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function shortGpuName(raw: string): string {
+  return raw
+    .replaceAll("(R)", "")
+    .replaceAll("(TM)", "")
+    .replace("NVIDIA ", "")
+    .replace("AMD ", "")
+    .replace("Intel ", "")
+    .trim();
+}
+
+function renderSysCoreBars(cores: number[], peaks: number[], maxCols = 16, heightPx = 24): string {
+  if (!cores.length) return `<div class="muted" style="font-size:8.5px">--</div>`;
+  const group = Math.max(1, Math.ceil(cores.length / maxCols));
+  const cols: { val: number; peak: number }[] = [];
+  for (let i = 0; i < cores.length; i += group) {
+    const slice = cores.slice(i, i + group);
+    const pSlice = peaks.slice(i, i + group);
+    const avg = slice.reduce((a, b) => a + b, 0) / slice.length;
+    const pAvg = pSlice.length ? pSlice.reduce((a, b) => a + b, 0) / pSlice.length : avg;
+    cols.push({ val: avg, peak: Math.max(avg, pAvg) });
+  }
+  return `<div class="sys-cores-grid" style="height:${heightPx}px">${cols
+    .map(({ val, peak }) => {
+      const h = Math.min(100, Math.max(4, val));
+      const ph = Math.min(96, Math.max(6, peak));
+      const col = val > 80 ? "var(--np-warn)" : SYS_COLOR.cpu;
+      const peakLine =
+        peak - val > 4
+          ? `<div class="sys-core-peak" style="bottom:${ph.toFixed(0)}%"></div>`
+          : "";
+      return `<div class="sys-core-slot" title="${val.toFixed(0)}% (峰值 ${peak.toFixed(0)}%)">
+        <div class="sys-core-bar" style="height:${h.toFixed(0)}%;background:${col}"></div>
+        ${peakLine}
+      </div>`;
+    })
+    .join("")}</div>`;
+}
+
+function renderSysinfoCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const data = getModuleData<SysinfoPayload>(mod);
+  const cpu = data ? data.cpu_percent : 0;
+  const memPct = data ? data.memory_percent : 0;
+  const memUsedG = data ? (data.memory_used_mb / 1024).toFixed(1) : "--";
+  const memTotalG = data ? (data.memory_total_mb / 1024).toFixed(1) : "--";
+  const gpu = data?.gpu_percent ?? null;
+  const highCpu = cpu > 80;
+  const highMem = memPct > 85;
+
+  if (!fullPage) {
+    card.classList.add("compact-card");
+    const hasGpu = gpu !== null;
+    card.innerHTML = `
+      ${compactTitleBar(mod, "cpu", "系统性能", `<span class="np-tag${highCpu ? " is-warn" : " is-live"}">${cpu.toFixed(0)}%</span>`)}
+      <div style="display:grid;grid-template-columns:repeat(${hasGpu ? 3 : 2},1fr);gap:6px">
+        <div>
+          <div class="row-between"><span class="muted">CPU</span><strong class="np-mono" style="font-size:11px">${data ? `${cpu.toFixed(0)}%` : "--"}</strong></div>
+          <div class="np-gauge" style="margin-top:3px"><div class="np-gauge-fill${highCpu ? " is-warn" : ""}" style="width:${Math.min(100, Math.max(3, cpu)).toFixed(1)}%"></div></div>
+        </div>
+        ${
+          hasGpu
+            ? `<div>
+                <div class="row-between"><span class="muted">GPU</span><strong class="np-mono" style="font-size:11px">${gpu.toFixed(0)}%</strong></div>
+                <div class="np-gauge" style="margin-top:3px"><div class="np-gauge-fill" style="width:${Math.min(100, Math.max(3, gpu)).toFixed(1)}%;background:${SYS_COLOR.gpu}"></div></div>
+              </div>`
+            : ""
+        }
+        <div>
+          <div class="row-between"><span class="muted">内存</span><strong class="np-mono" style="font-size:11px">${data ? `${memPct.toFixed(0)}%` : "--"}</strong></div>
+          <div class="np-gauge" style="margin-top:3px"><div class="np-gauge-fill${highMem ? " is-warn" : ""}" style="width:${Math.min(100, Math.max(3, memPct)).toFixed(1)}%;background:${highMem ? "var(--np-warn)" : SYS_COLOR.mem}"></div></div>
+        </div>
+      </div>
+    `;
+    bindCompactExpand(card);
+    return;
+  }
+
+  // Preserve scroll position in .proc-scroll across 1-2s telemetry updates on the same tab
+  const prevScroll =
+    sysRenderedTab === sysSubTab
+      ? card.querySelector<HTMLElement>(".proc-scroll")?.scrollTop ?? 0
+      : 0;
+  sysRenderedTab = sysSubTab;
+
+  const cpuHist = data?.cpu_history ?? [];
+  const memHist = data?.mem_history ?? [];
+  const gpuHist = data?.gpu_history ?? [];
+  const diskReadHist = data?.disk_read_history ?? [];
+  const diskWriteHist = data?.disk_write_history ?? [];
+  const netRxHist = data?.net_rx_history ?? [];
+  const netTxHist = data?.net_tx_history ?? [];
+  const cpuPeak = cpuHist.length > 0 ? Math.max(...cpuHist) : cpu;
+  const gpuPeak = gpuHist.length > 0 ? Math.max(...gpuHist) : (gpu ?? 0);
+  const rx = data?.net_rx_kbps ?? 0;
+  const tx = data?.net_tx_kbps ?? 0;
+  const dRead = data?.disk_read_kbps ?? 0;
+  const dWrite = data?.disk_write_kbps ?? 0;
+  const cores = data?.cpu_cores ?? [];
+  const coresPeak = data?.cpu_cores_peak ?? [];
+  const topCpu = data?.top_cpu_procs ?? [];
+  const topMem = data?.top_mem_procs ?? [];
+  const topIo = data?.top_io_procs ?? [];
+
+  if (sysSubTab === "overview") {
+    const memTotalMb = Math.max(1, data?.memory_total_mb ?? 1);
+    const appsMb = data?.mem_apps_mb ?? (data?.memory_used_mb ?? 0);
+    const kernelMb = data?.mem_kernel_mb ?? 0;
+    const cacheMb = data?.mem_cache_mb ?? 0;
+    const appsPct = (appsMb / memTotalMb) * 100;
+    const kernelPct = (kernelMb / memTotalMb) * 100;
+    const cachePct = (cacheMb / memTotalMb) * 100;
+
+    const integrated =
+      data?.gpu_shared_total_mb != null &&
+      (data?.gpu_vram_total_mb == null || data.gpu_vram_total_mb < 512);
+    const vramUsed = integrated ? data?.gpu_shared_used_mb : data?.gpu_vram_used_mb;
+    const vramTotal = integrated ? data?.gpu_shared_total_mb : data?.gpu_vram_total_mb;
+    const vramPct =
+      vramUsed != null && vramTotal != null && vramTotal > 0
+        ? Math.min(100, (vramUsed / vramTotal) * 100)
+        : 0;
+
+    const diskCombHist = diskReadHist.map((r, i) => r + (diskWriteHist[i] ?? 0));
+    const diskMax = Math.max(1024, ...(diskCombHist.length ? diskCombHist : [1024]));
+    const netCombHist = netRxHist.map((r, i) => r + (netTxHist[i] ?? 0));
+    const netMax = Math.max(64, ...(netCombHist.length ? netCombHist : [64]));
+
+    const cpuSub =
+      data?.cpu_freq_ghz != null ? `${data.cpu_freq_ghz.toFixed(2)} GHz` : `${cores.length || "-"} 核`;
+    const gpuSub =
+      data?.gpu_temp_c != null
+        ? `${data.gpu_temp_c.toFixed(0)}°C`
+        : shortGpuName(data?.gpu_name ?? "") || "暂无 GPU";
+
+    const maxOverviewCpu = Math.max(10, topCpu[0]?.cpu_percent ?? 10);
+    const maxOverviewMem = Math.max(128, topMem[0]?.memory_mb ?? 128);
+
+    card.innerHTML = `
+      <div class="sys-overview-wrap">
+        <div class="sys-hw-grid">
+          <div class="sys-glass-card" data-sys-jump="cpu" title="点击进入 CPU 详情">
+            <div class="sys-hw-main">
+              <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between">
+                <div class="row-between">
+                  <span style="display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.cpu}"></span>CPU</span>
+                  <span class="muted np-mono" style="font-size:8px">峰${cpuPeak.toFixed(0)}%</span>
+                </div>
+                <div style="display:flex;align-items:baseline;gap:4px">
+                  <span class="card-metric" style="font-size:15px;line-height:1">${cpu.toFixed(0)}<span style="font-size:9px;opacity:0.7">%</span></span>
+                  <span class="muted np-mono" style="font-size:8.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(cpuSub)}</span>
+                </div>
+                ${buildNumberSparkSvg(cpuHist, 100, 90, 12, highCpu ? "var(--np-warn)" : SYS_COLOR.cpu)}
+              </div>
+              <div class="sys-tank"><div class="sys-tank-fill${highCpu ? " is-warn" : ""}" style="height:${Math.min(100, Math.max(4, cpu)).toFixed(0)}%;background:${highCpu ? "var(--np-warn)" : SYS_COLOR.cpu}"></div></div>
+            </div>
+            ${renderSysCoreBars(cores, coresPeak, 12, 10)}
+          </div>
+
+          <div class="sys-glass-card" data-sys-jump="gpu" title="点击进入显卡详情">
+            <div class="sys-hw-main">
+              <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between">
+                <div class="row-between">
+                  <span style="display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.gpu}"></span>显卡</span>
+                  <span class="muted np-mono" style="font-size:8px">${gpu !== null ? `峰${gpuPeak.toFixed(0)}%` : "—"}</span>
+                </div>
+                <div style="display:flex;align-items:baseline;gap:4px">
+                  <span class="card-metric" style="font-size:15px;line-height:1">${gpu !== null ? `${gpu.toFixed(0)}<span style="font-size:9px;opacity:0.7">%</span>` : "—"}</span>
+                  <span class="muted" style="font-size:8.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(gpuSub)}</span>
+                </div>
+                ${buildNumberSparkSvg(gpuHist, 100, 90, 12, SYS_COLOR.gpu)}
+              </div>
+              <div class="sys-tank"><div class="sys-tank-fill" style="height:${Math.min(100, Math.max(4, gpu ?? 0)).toFixed(0)}%;background:${SYS_COLOR.gpu}"></div></div>
+            </div>
+            <div class="sys-seg-bar" style="height:6px" title="${integrated ? "共享显存" : "专用显存"}">
+              <div class="sys-seg-slice" style="width:${vramPct.toFixed(1)}%;background:${SYS_COLOR.gpu}"></div>
+            </div>
+          </div>
+
+          <div class="sys-glass-card" data-sys-jump="mem" title="点击进入内存详情">
+            <div class="sys-hw-main">
+              <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between">
+                <div class="row-between">
+                  <span style="display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.mem}"></span>内存</span>
+                  <span class="muted np-mono" style="font-size:8px">${memUsedG}/${memTotalG}G</span>
+                </div>
+                <div style="display:flex;align-items:baseline;gap:4px">
+                  <span class="card-metric" style="font-size:15px;line-height:1">${memPct.toFixed(0)}<span style="font-size:9px;opacity:0.7">%</span></span>
+                  <span class="muted np-mono" style="font-size:8.5px">余${formatMbShort(Math.max(0, (data?.memory_total_mb ?? 0) - (data?.memory_used_mb ?? 0)))}</span>
+                </div>
+                ${buildNumberSparkSvg(memHist, 100, 90, 12, highMem ? "var(--np-warn)" : SYS_COLOR.mem)}
+              </div>
+              <div class="sys-tank"><div class="sys-tank-fill${highMem ? " is-warn" : ""}" style="height:${Math.min(100, Math.max(4, memPct)).toFixed(0)}%;background:${highMem ? "var(--np-warn)" : SYS_COLOR.mem}"></div></div>
+            </div>
+            <div class="sys-seg-bar" style="height:6px" title="程序 / 内核 / 缓存">
+              <div class="sys-seg-slice" style="width:${appsPct.toFixed(1)}%;background:${SYS_COLOR.mem}"></div>
+              <div class="sys-seg-slice" style="width:${kernelPct.toFixed(1)}%;background:${SYS_COLOR.kernel}"></div>
+              <div class="sys-seg-slice" style="width:${cachePct.toFixed(1)}%;background:${SYS_COLOR.cache}"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sys-io-grid">
+          <div class="sys-io-card" data-sys-jump="disk" title="点击进入磁盘详情">
+            <div class="sys-io-bg">${buildNumberSparkSvg(diskCombHist, diskMax, 180, 16, SYS_COLOR.disk)}</div>
+            <div class="row-between" style="position:relative;z-index:1">
+              <span style="display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.disk}"></span>磁盘</span>
+              <span class="muted np-mono" style="font-size:8.5px">${data?.disk_active_percent != null ? `活动 ${data.disk_active_percent.toFixed(0)}%` : "I/O"}</span>
+            </div>
+            <div class="row-between np-mono" style="position:relative;z-index:1;font-size:9.5px;font-weight:700">
+              <span><span style="color:${SYS_COLOR.disk}">读</span> ${formatKbps(dRead)}</span>
+              <span><span style="color:${SYS_COLOR.disk};opacity:0.78">写</span> ${formatKbps(dWrite)}</span>
+            </div>
+          </div>
+
+          <div class="sys-io-card" data-sys-jump="net" title="点击进入网络详情">
+            <div class="sys-io-bg">${buildNumberSparkSvg(netCombHist, netMax, 180, 16, SYS_COLOR.net)}</div>
+            <div class="row-between" style="position:relative;z-index:1">
+              <span style="display:inline-flex;align-items:center;gap:3px;font-size:9.5px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.net}"></span>网络</span>
+              <span class="muted np-mono" style="font-size:8.5px">${data?.net_link_speed_bps ? formatLinkBps(data.net_link_speed_bps) : "网卡"}</span>
+            </div>
+            <div class="row-between np-mono" style="position:relative;z-index:1;font-size:9.5px;font-weight:700">
+              <span><span style="color:${SYS_COLOR.net}">↓</span> ${formatKbps(rx)}</span>
+              <span><span style="color:${SYS_COLOR.net};opacity:0.78">↑</span> ${formatKbps(tx)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="sys-app-table">
+          <div class="sys-app-col">
+            <div class="sys-sec-head"><span style="display:inline-flex;align-items:center;gap:3px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.cpu}"></span>CPU 最高</span><span class="muted" style="cursor:pointer" data-sys-jump="cpu">详情 ›</span></div>
+            <div class="proc-list">${renderProcRows(topCpu, "cpu", maxOverviewCpu, 2, SYS_COLOR.cpu)}</div>
+          </div>
+          <div class="sys-app-col">
+            <div class="sys-sec-head"><span style="display:inline-flex;align-items:center;gap:3px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.mem}"></span>内存最多</span><span class="muted" style="cursor:pointer" data-sys-jump="mem">详情 ›</span></div>
+            <div class="proc-list">${renderProcRows(topMem, "mem", maxOverviewMem, 2, SYS_COLOR.mem)}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    // 5-Tab Detail Strip + Back Button
+    const diskMaxTab = Math.max(1024, ...diskReadHist.map((r, i) => r + (diskWriteHist[i] ?? 0)));
+    const netMaxTab = Math.max(64, ...netRxHist);
+    const tabs: {
+      id: "cpu" | "gpu" | "mem" | "disk" | "net";
+      label: string;
+      val: string;
+      col: string;
+      hist: number[];
+      max: number;
+    }[] = [
+      { id: "cpu", label: "CPU", val: `${cpu.toFixed(0)}%`, col: SYS_COLOR.cpu, hist: cpuHist, max: 100 },
+      {
+        id: "gpu",
+        label: "显卡",
+        val: gpu !== null ? `${gpu.toFixed(0)}%` : "—",
+        col: SYS_COLOR.gpu,
+        hist: gpuHist,
+        max: 100,
+      },
+      { id: "mem", label: "内存", val: `${memPct.toFixed(0)}%`, col: SYS_COLOR.mem, hist: memHist, max: 100 },
+      {
+        id: "disk",
+        label: "磁盘",
+        val: formatKbpsCompact(dRead + dWrite),
+        col: SYS_COLOR.disk,
+        hist: diskReadHist.map((r, i) => r + (diskWriteHist[i] ?? 0)),
+        max: diskMaxTab,
+      },
+      {
+        id: "net",
+        label: "网络",
+        val: formatKbpsCompact(rx),
+        col: SYS_COLOR.net,
+        hist: netRxHist,
+        max: netMaxTab,
+      },
+    ];
+
+    const tabStripHtml = `
+      <div class="sys-tab-strip">
+        <button class="sys-back-btn" data-sys-tab="overview" title="返回系统总览">${icon("chevronLeft", 13)}</button>
+        <div class="sys-mini-tabs">
+          ${tabs
+            .map(
+              (t) => `<button class="sys-mini-tab${sysSubTab === t.id ? " is-active" : ""}" data-sys-tab="${t.id}" style="--tab-col:${t.col}">
+                <div class="sys-mini-tab-top">
+                  <span style="display:inline-flex;align-items:center;gap:2px"><span class="sys-legend-dot" style="background:${t.col}"></span>${t.label}</span>
+                  <span class="sys-mini-tab-val">${t.val}</span>
+                </div>
+                <div class="sys-mini-tab-spark">${buildNumberSparkSvg(t.hist, t.max, 68, 9, t.col)}</div>
+              </button>`
+            )
+            .join("")}
+        </div>
+      </div>
+    `;
+
+    let detailHtml = "";
+    if (sysSubTab === "cpu") {
+      const kernelPct = data?.cpu_kernel_percent;
+      const userPct = kernelPct != null ? Math.max(0, cpu - kernelPct) : null;
+      const busiest = cores.length ? Math.max(...cores) : cpu;
+      const maxCpu = Math.max(10, topCpu[0]?.cpu_percent ?? 10);
+      detailHtml = `
+        <div class="sys-detail-body">
+          <div class="sys-left-hero">
+            <div class="bat-ring-wrap" style="width:62px;height:62px">
+              ${buildRingSvg(cpu, 62, 6, highCpu ? "var(--np-warn)" : SYS_COLOR.cpu, true)}
+              <div class="bat-ring-center">
+                <strong class="np-mono" style="font-size:13.5px">${cpu.toFixed(0)}%</strong>
+                <span class="muted" style="font-size:8px">CPU</span>
+              </div>
+            </div>
+            <div class="sys-hero-rows">
+              <div class="sys-hero-row"><span class="muted">频率</span><strong class="np-mono">${data?.cpu_freq_ghz != null ? `${data.cpu_freq_ghz.toFixed(2)} GHz` : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">用户态</span><strong class="np-mono">${userPct != null ? `${userPct.toFixed(1)}%` : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">内核态</span><strong class="np-mono">${kernelPct != null ? `${kernelPct.toFixed(1)}%` : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">1分峰值</span><strong class="np-mono">${cpuPeak.toFixed(0)}%</strong></div>
+            </div>
+          </div>
+          <div class="sys-right-col">
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">最近 60 秒负载</span><span class="muted np-mono">峰值 ${cpuPeak.toFixed(0)}%</span></div>
+            <div class="np-well" style="padding:3px 5px;border-radius:3px">${buildTrendSvg(cpuHist, 100, 240, 26, highCpu ? "var(--np-warn)" : SYS_COLOR.cpu)}</div>
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">逻辑核心 · ${cores.length || 1}</span><span class="muted np-mono">最忙 ${busiest.toFixed(0)}%</span></div>
+            ${renderSysCoreBars(cores, coresPeak, 24, 20)}
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">CPU 占用 Top 10</span><span class="muted np-mono">${topCpu.length} 项</span></div>
+            <div class="proc-scroll">${renderProcRows(topCpu, "cpu", maxCpu, 10, SYS_COLOR.cpu)}</div>
+          </div>
+        </div>
+      `;
+    } else if (sysSubTab === "gpu") {
+      const engines = data?.gpu_engines ?? [];
+      const vramUsed = data?.gpu_vram_used_mb;
+      const vramTotal = data?.gpu_vram_total_mb;
+      const sharedUsed = data?.gpu_shared_used_mb;
+      const sharedTotal = data?.gpu_shared_total_mb;
+      const vramPct =
+        vramUsed != null && vramTotal != null && vramTotal > 0 ? (vramUsed / vramTotal) * 100 : 0;
+      const sharedPct =
+        sharedUsed != null && sharedTotal != null && sharedTotal > 0
+          ? (sharedUsed / sharedTotal) * 100
+          : 0;
+      detailHtml = `
+        <div class="sys-detail-body">
+          <div class="sys-left-hero">
+            <div class="bat-ring-wrap" style="width:62px;height:62px">
+              ${buildRingSvg(gpu ?? 0, 62, 6, SYS_COLOR.gpu, true)}
+              <div class="bat-ring-center">
+                <strong class="np-mono" style="font-size:13.5px">${gpu !== null ? `${gpu.toFixed(0)}%` : "—"}</strong>
+                <span class="muted" style="font-size:8px">GPU</span>
+              </div>
+            </div>
+            <div class="sys-hero-rows">
+              <div class="sys-hero-row"><span class="muted">温度</span><strong class="np-mono">${data?.gpu_temp_c != null ? `${data.gpu_temp_c.toFixed(0)}°C` : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">专用显存</span><strong class="np-mono">${vramUsed != null ? formatMbShort(vramUsed) : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">共享显存</span><strong class="np-mono">${sharedUsed != null ? formatMbShort(sharedUsed) : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">1分峰值</span><strong class="np-mono">${gpu !== null ? `${gpuPeak.toFixed(0)}%` : "—"}</strong></div>
+            </div>
+          </div>
+          <div class="sys-right-col">
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">最近 60 秒占用</span><span class="muted np-mono">${escapeHtml(shortGpuName(data?.gpu_name ?? "") || "未知显卡")}</span></div>
+            <div class="np-well" style="padding:3px 5px;border-radius:3px">${buildTrendSvg(gpuHist, 100, 240, 26, SYS_COLOR.gpu)}</div>
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">显卡引擎</span><span class="muted np-mono">${engines.length} 项</span></div>
+            <div class="proc-scroll" style="gap:3px">
+              ${
+                engines.length === 0
+                  ? `<div class="muted" style="padding:2px 0">驱动未上报引擎细分</div>`
+                  : engines
+                      .slice(0, 4)
+                      .map(
+                        (e) => `<div style="display:grid;grid-template-columns:54px 1fr 34px;align-items:center;gap:5px;font-size:9px">
+                          <span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(e.name)}</span>
+                          <div class="sys-seg-bar" style="height:7px"><div class="sys-seg-slice" style="width:${Math.min(100, e.percent).toFixed(1)}%;background:${SYS_COLOR.gpu}"></div></div>
+                          <strong class="np-mono" style="text-align:right">${e.percent.toFixed(0)}%</strong>
+                        </div>`
+                      )
+                      .join("")
+              }
+            </div>
+            <div style="display:flex;flex-direction:column;gap:2.5px;flex-shrink:0">
+              <div style="display:grid;grid-template-columns:54px 1fr 66px;align-items:center;gap:5px;font-size:8.5px">
+                <span class="muted">专用显存</span>
+                <div class="sys-seg-bar" style="height:6px"><div class="sys-seg-slice" style="width:${vramPct.toFixed(1)}%;background:${SYS_COLOR.gpu}"></div></div>
+                <span class="np-mono" style="text-align:right">${vramUsed != null && vramTotal != null ? `${formatMbShort(vramUsed)}/${formatMbShort(vramTotal)}` : "—"}</span>
+              </div>
+              <div style="display:grid;grid-template-columns:54px 1fr 66px;align-items:center;gap:5px;font-size:8.5px">
+                <span class="muted">共享显存</span>
+                <div class="sys-seg-bar" style="height:6px"><div class="sys-seg-slice" style="width:${sharedPct.toFixed(1)}%;background:${SYS_COLOR.gpu};opacity:0.72"></div></div>
+                <span class="np-mono" style="text-align:right">${sharedUsed != null && sharedTotal != null ? `${formatMbShort(sharedUsed)}/${formatMbShort(sharedTotal)}` : "—"}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (sysSubTab === "mem") {
+      const totalMb = Math.max(1, data?.memory_total_mb ?? 1);
+      const usedMb = data?.memory_used_mb ?? 0;
+      const appsMb = data?.mem_apps_mb ?? usedMb;
+      const kernelMb = data?.mem_kernel_mb ?? 0;
+      const cacheMb = data?.mem_cache_mb ?? 0;
+      const freeMb = data?.mem_free_mb ?? Math.max(0, totalMb - usedMb);
+      const availMb = Math.max(0, totalMb - usedMb);
+      const appsPct = (appsMb / totalMb) * 100;
+      const kernelPct = (kernelMb / totalMb) * 100;
+      const cachePct = (cacheMb / totalMb) * 100;
+      const freePct = Math.max(0, 100 - appsPct - kernelPct - cachePct);
+      const maxMem = Math.max(128, topMem[0]?.memory_mb ?? 128);
+
+      detailHtml = `
+        <div class="sys-detail-body">
+          <div class="sys-left-hero">
+            <div class="bat-ring-wrap" style="width:62px;height:62px">
+              ${buildRingSvg(memPct, 62, 6, highMem ? "var(--np-warn)" : SYS_COLOR.mem, true)}
+              <div class="bat-ring-center">
+                <strong class="np-mono" style="font-size:13.5px">${memPct.toFixed(0)}%</strong>
+                <span class="muted" style="font-size:8px">已用</span>
+              </div>
+            </div>
+            <div class="sys-hero-rows">
+              <div class="sys-hero-row"><span class="muted">已用</span><strong class="np-mono">${memUsedG}G</strong></div>
+              <div class="sys-hero-row"><span class="muted">可用</span><strong class="np-mono">${formatMbShort(availMb)}</strong></div>
+              <div class="sys-hero-row"><span class="muted">缓存</span><strong class="np-mono">${formatMbShort(cacheMb)}</strong></div>
+              <div class="sys-hero-row"><span class="muted">总量</span><strong class="np-mono">${memTotalG}G</strong></div>
+            </div>
+          </div>
+          <div class="sys-right-col">
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">内存构成</span><span id="mem-hover-note" class="muted np-mono">可用 ${formatMbShort(availMb)}</span></div>
+            <div id="mem-seg-bar" class="sys-seg-bar" style="height:11px">
+              <div class="sys-seg-slice" style="width:${appsPct.toFixed(2)}%;background:${SYS_COLOR.mem}" title="程序 ${formatMbShort(appsMb)}"></div>
+              <div class="sys-seg-slice" style="width:${kernelPct.toFixed(2)}%;background:${SYS_COLOR.kernel}" title="内核 ${formatMbShort(kernelMb)}"></div>
+              <div class="sys-seg-slice" style="width:${cachePct.toFixed(2)}%;background:${SYS_COLOR.cache}" title="缓存 ${formatMbShort(cacheMb)}"></div>
+              <div class="sys-seg-slice" style="width:${freePct.toFixed(2)}%;background:${SYS_COLOR.free}" title="空闲 ${formatMbShort(freeMb)}"></div>
+              <div id="mem-proc-highlight" class="sys-seg-highlight"></div>
+            </div>
+            <div class="sys-legend-row">
+              <span class="sys-legend-item"><span class="sys-legend-dot" style="background:${SYS_COLOR.mem}"></span><span class="muted">程序</span><strong class="np-mono">${formatMbShort(appsMb)}</strong></span>
+              <span class="sys-legend-item"><span class="sys-legend-dot" style="background:${SYS_COLOR.kernel}"></span><span class="muted">内核</span><strong class="np-mono">${formatMbShort(kernelMb)}</strong></span>
+              <span class="sys-legend-item"><span class="sys-legend-dot" style="background:${SYS_COLOR.cache}"></span><span class="muted">缓存</span><strong class="np-mono">${formatMbShort(cacheMb)}</strong></span>
+              <span class="sys-legend-item"><span class="sys-legend-dot" style="background:var(--np-ink-muted)"></span><span class="muted">空闲</span><strong class="np-mono">${formatMbShort(freeMb)}</strong></span>
+            </div>
+            <div class="np-well" style="padding:2px 5px;border-radius:3px">${buildTrendSvg(memHist, 100, 240, 18, highMem ? "var(--np-warn)" : SYS_COLOR.mem)}</div>
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">内存占用 Top 10</span><span class="muted np-mono">${topMem.length} 项</span></div>
+            <div class="proc-scroll">${renderProcRows(topMem, "mem", maxMem, 10, SYS_COLOR.mem)}</div>
+          </div>
+        </div>
+      `;
+    } else if (sysSubTab === "disk") {
+      const activePct = data?.disk_active_percent;
+      const diskScale = Math.max(
+        1024,
+        ...diskReadHist.map((v) => v * 1.15),
+        ...diskWriteHist.map((v) => v * 1.15)
+      );
+      const diskPeak = Math.max(
+        dRead + dWrite,
+        ...diskReadHist.map((r, i) => r + (diskWriteHist[i] ?? 0))
+      );
+      const vols = data?.disk_volumes ?? [];
+      const maxIo = Math.max(64, topIo[0]?.io_kbps ?? 64);
+      detailHtml = `
+        <div class="sys-detail-body">
+          <div class="sys-left-hero">
+            <div class="bat-ring-wrap" style="width:62px;height:62px">
+              ${buildRingSvg(activePct ?? 0, 62, 6, SYS_COLOR.disk, true)}
+              <div class="bat-ring-center">
+                <strong class="np-mono" style="font-size:13.5px">${activePct != null ? `${activePct.toFixed(0)}%` : "—"}</strong>
+                <span class="muted" style="font-size:8px">活动</span>
+              </div>
+            </div>
+            <div class="sys-hero-rows">
+              <div class="sys-hero-row"><span class="muted">读取</span><strong class="np-mono">${formatKbps(dRead)}</strong></div>
+              <div class="sys-hero-row"><span class="muted">写入</span><strong class="np-mono">${formatKbps(dWrite)}</strong></div>
+              <div class="sys-hero-row"><span class="muted">合计</span><strong class="np-mono">${formatKbps(dRead + dWrite)}</strong></div>
+              <div class="sys-hero-row"><span class="muted">1分峰值</span><strong class="np-mono">${formatKbps(diskPeak)}</strong></div>
+            </div>
+          </div>
+          <div class="sys-right-col">
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">读取 ↑   写入 ↓</span><span class="muted np-mono">刻度 ${formatKbps(diskScale)}</span></div>
+            <div class="np-well" style="padding:3px 5px;border-radius:3px">${buildMirrorSvg(diskReadHist, diskWriteHist, diskScale, 240, 32, SYS_COLOR.disk, "rgba(230,126,159,0.68)")}</div>
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">本地分区</span><span class="muted np-mono">${vols.length} 个</span></div>
+            <div style="display:flex;flex-direction:column;gap:2.5px;flex-shrink:0">
+              ${
+                vols.length === 0
+                  ? `<div class="muted">暂无分区信息</div>`
+                  : vols
+                      .slice(0, 3)
+                      .map((v) => {
+                        const pct = v.total_gb > 0 ? Math.min(100, (v.used_gb / v.total_gb) * 100) : 0;
+                        const col = pct >= 90 ? "var(--np-warn)" : SYS_COLOR.disk;
+                        return `<div style="display:grid;grid-template-columns:18px 1fr 78px;align-items:center;gap:5px;font-size:8.5px">
+                          <strong class="np-mono">${escapeHtml(v.letter)}:</strong>
+                          <div class="sys-seg-bar" style="height:6px"><div class="sys-seg-slice" style="width:${pct.toFixed(1)}%;background:${col}"></div></div>
+                          <span class="np-mono" style="text-align:right">${v.used_gb.toFixed(0)}/${v.total_gb.toFixed(0)}G</span>
+                        </div>`;
+                      })
+                      .join("")
+              }
+            </div>
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">读写最多的程序</span><span class="muted np-mono">${topIo.length} 项</span></div>
+            <div class="proc-scroll">${renderProcRows(topIo, "io", maxIo, 5, SYS_COLOR.disk)}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      // Network detail
+      const linkBps = data?.net_link_speed_bps ?? null;
+      const busyPct =
+        linkBps && linkBps > 0
+          ? Math.min(100, (Math.max(rx, tx) * 1024 * 8 * 100) / linkBps)
+          : null;
+      const txBps = Math.max(1000, tx * 1024);
+      const logDial = Math.min(100, Math.max(0, (Math.log10(txBps / 1000) / 6) * 100));
+      const txFormatted = formatKbps(tx).split(" ");
+      const netScale = Math.max(64, ...netRxHist.map((v) => v * 1.15), ...netTxHist.map((v) => v * 1.15));
+      const txPeak = Math.max(tx, ...netTxHist);
+      const rxBytes = data?.net_total_rx_bytes;
+      const txBytes = data?.net_total_tx_bytes;
+      const totBytes =
+        rxBytes != null && txBytes != null ? rxBytes + txBytes : null;
+
+      detailHtml = `
+        <div class="sys-detail-body">
+          <div class="sys-left-hero">
+            <div class="bat-ring-wrap" style="width:62px;height:62px">
+              ${buildRingSvg(logDial, 62, 6, SYS_COLOR.net, true)}
+              <div class="bat-ring-center">
+                <strong class="np-mono" style="font-size:12px">${txFormatted[0]}</strong>
+                <span class="muted" style="font-size:7.5px">${txFormatted[1] ?? ""} 上传</span>
+              </div>
+            </div>
+            <div class="sys-hero-rows">
+              <div class="sys-hero-row"><span class="muted">下载</span><strong class="np-mono">${formatKbps(rx)}</strong></div>
+              <div class="sys-hero-row"><span class="muted">链路</span><strong class="np-mono">${linkBps ? formatLinkBps(linkBps) : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">链路占用</span><strong class="np-mono">${busyPct != null ? `${busyPct.toFixed(0)}%` : "—"}</strong></div>
+              <div class="sys-hero-row"><span class="muted">上传峰值</span><strong class="np-mono">${formatKbps(txPeak)}</strong></div>
+            </div>
+          </div>
+          <div class="sys-right-col">
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">上传 ↑   下载 ↓</span><span class="muted np-mono">刻度 ${formatKbps(netScale)}</span></div>
+            <div class="np-well" style="padding:4px 6px;border-radius:3px;flex:1;display:flex;align-items:center">${buildMirrorSvg(netTxHist, netRxHist, netScale, 240, 56, "rgba(90,168,245,0.72)", SYS_COLOR.net)}</div>
+            <div class="sys-sec-head"><span class="muted" style="font-weight:700">网卡启用以来累计流量</span></div>
+            <div style="display:flex;flex-direction:column;gap:3px;flex-shrink:0">
+              <div class="proc-row"><span class="proc-left"><span class="sys-legend-dot" style="background:rgba(90,168,245,0.75)"></span><span>已发送</span></span><span class="proc-val">${txBytes != null ? formatBytes(txBytes) : "—"}</span></div>
+              <div class="proc-row"><span class="proc-left"><span class="sys-legend-dot" style="background:${SYS_COLOR.net}"></span><span>已接收</span></span><span class="proc-val">${rxBytes != null ? formatBytes(rxBytes) : "—"}</span></div>
+              <div class="proc-row"><span class="proc-left"><span class="sys-legend-dot" style="background:var(--np-ink-muted)"></span><span>合计</span></span><span class="proc-val">${totBytes != null ? formatBytes(totBytes) : "—"}</span></div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    card.innerHTML = `${tabStripHtml}${detailHtml}`;
+  }
+
+  // Restore scroll position in .proc-scroll if staying on same tab
+  if (prevScroll > 0) {
+    const scrollEl = card.querySelector<HTMLElement>(".proc-scroll");
+    if (scrollEl) scrollEl.scrollTop = prevScroll;
+  }
+
+  card.querySelectorAll<HTMLButtonElement>("[data-sys-tab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const next = b.dataset.sysTab as "overview" | "cpu" | "gpu" | "mem" | "disk" | "net";
+      if (next) {
+        sysSubTab = next;
+        renderSysinfoCard(card, mod, true);
+      }
+    });
+  });
+
+  card.querySelectorAll<HTMLElement>("[data-sys-jump]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const next = el.dataset.sysJump as "cpu" | "gpu" | "mem" | "disk" | "net";
+      if (next) {
+        sysSubTab = next;
+        renderSysinfoCard(card, mod, true);
+      }
+    });
+  });
+
+  // Memory process hover -> highlight corresponding slice inside Apps segment
+  if (sysSubTab === "mem" && data) {
+    const totalMb = Math.max(1, data.memory_total_mb);
+    const appsLimitPct = ((data.mem_apps_mb ?? data.memory_used_mb) / totalMb) * 100;
+    const availMb = Math.max(0, data.memory_total_mb - data.memory_used_mb);
+    const hl = card.querySelector<HTMLElement>("#mem-proc-highlight");
+    const note = card.querySelector<HTMLElement>("#mem-hover-note");
+    if (hl && note) {
+      card.querySelectorAll<HTMLElement>("[data-mem-proc-idx]").forEach((row) => {
+        row.addEventListener("mouseenter", () => {
+          const idx = Number(row.dataset.memProcIdx);
+          const proc = topMem[idx];
+          if (!proc) return;
+          const beforeMb = topMem.slice(0, idx).reduce((acc, p) => acc + p.memory_mb, 0);
+          const leftPct = Math.min(appsLimitPct, (beforeMb / totalMb) * 100);
+          const widthPct = Math.max(
+            0.8,
+            Math.min(appsLimitPct - leftPct, (proc.memory_mb / totalMb) * 100)
+          );
+          hl.style.left = `${leftPct.toFixed(2)}%`;
+          hl.style.width = `${widthPct.toFixed(2)}%`;
+          hl.style.opacity = "1";
+          note.textContent = `${proc.name} ${formatMbShort(proc.memory_mb)}`;
+        });
+        row.addEventListener("mouseleave", () => {
+          hl.style.opacity = "0";
+          note.textContent = `可用 ${formatMbShort(availMb)}`;
+        });
+      });
+    }
+  }
+}
+
+/* ================================================================
+   2. WIRELESS BATTERY CARD (Compact Grid + Rings Overview & Detail)
+   ================================================================ */
+
+function renderBatteryCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const data = getModuleData<WirelessBatteryPayload>(mod);
+  const devices = data?.devices ?? [];
+
+  if (!fullPage) {
+    card.classList.add("compact-card");
+    const rows =
+      devices.length === 0
+        ? `<div class="muted">暂无无线电量设备</div>`
+        : `<div class="dev-list">${devices
+            .slice(0, 2)
+            .map((d) => {
+              const col = deviceBatteryColor(d);
+              return `<div class="dev-row">
+                <span style="display:inline-flex;align-items:center;gap:5px;min-width:0">${icon(deviceIconName(d.kind), 11)}<span class="dev-name">${escapeHtml(d.name)}</span></span>
+                <span class="np-mono" style="font-size:10.5px;font-weight:700;color:${col}">${d.charging ? "⚡" : ""}${d.percent}%</span>
+              </div>`;
+            })
+            .join("")}${devices.length > 2 ? `<div class="muted" style="text-align:right">还有 +${devices.length - 2} 台设备</div>` : ""}</div>`;
+    card.innerHTML = `
+      ${compactTitleBar(mod, "battery", "无线设备", `<span class="np-tag">${devices.length} 台</span>`)}
+      ${rows}
+    `;
+    bindCompactExpand(card);
+    return;
+  }
+
+  if (devices.length === 0) {
+    card.innerHTML = `
+      <div class="card-title">
+        <span class="card-title-left">${icon("battery", 13)} <span>无线设备电量</span> <span class="card-code">PWR-02</span></span>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button id="bat-refresh" class="np-btn mini" title="立即扫描">${icon("refresh", 11)}</button>
+          <button id="bat-open-cfg" class="np-btn mini" title="常驻设置">${icon("settings", 11)}</button>
+        </div>
+      </div>
+      <div class="muted np-well" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border-radius:4px">
+        ${icon("battery", 22)}
+        <span>暂未发现蓝牙 / BLE / 无线电量设备</span>
+        <span style="font-size:9.5px">支持蓝牙、罗技 HID++、雷蛇、Xbox/PS 手柄等设备</span>
+      </div>
+    `;
+    card.querySelector("#bat-refresh")?.addEventListener("click", () => {
+      void invoke("wireless_battery_refresh").catch(() => {});
+    });
+    card.querySelector("#bat-open-cfg")?.addEventListener("click", () => {
+      void invoke("open_onboarding", { section: "wireless-battery" }).catch(() => {});
+    });
+    return;
+  }
+
+  const selected: WirelessBatteryDevice | null =
+    devices.length === 1
+      ? devices[0]
+      : batterySelectedId
+        ? devices.find((d) => d.id === batterySelectedId) ?? null
+        : null;
+
+  const pinnedIds = getPinnedBatteryIds();
+
+  if (selected) {
+    const isPinned = pinnedIds.includes(selected.id);
+    const col = deviceBatteryColor(selected);
+    const est =
+      selected.estimated_minutes_left != null
+        ? `约可用 ${formatDurationShort(selected.estimated_minutes_left)}`
+        : selected.charging
+          ? "正在充电中"
+          : "正在统计放电曲线";
+
+    card.innerHTML = `
+      <div class="card-title">
+        <span class="card-title-left">
+          ${devices.length > 1 ? `<button id="bat-back" class="np-btn mini" style="padding:1.5px 6px">‹ 全部设备</button>` : icon("battery", 13)}
+          <span>${devices.length > 1 ? "" : "设备电量详情"}</span>
+        </span>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button id="bat-pin-toggle" class="np-btn mini${isPinned ? " is-active" : ""}">
+            ${icon("pin", 11)} ${isPinned ? "常驻中" : "设为常驻"}
+          </button>
+          <button id="bat-open-cfg" class="np-btn mini" title="常驻样式与位置设置">${icon("settings", 11)}</button>
+        </div>
+      </div>
+      <div class="bat-detail-split">
+        <div style="display:flex;flex-direction:column;align-items:center;gap:5px">
+          <div class="bat-ring-wrap" style="width:82px;height:82px">
+            ${buildRingSvg(selected.percent, 82, 7.5, col)}
+            <div class="bat-ring-center">
+              ${icon(deviceIconName(selected.kind), 18)}
+              <strong class="np-mono" style="font-size:15px;margin-top:2px;color:${col}">${selected.percent}%</strong>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:0">
+          <div>
+            <div style="font-size:13px;font-weight:700;color:var(--np-ink-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(selected.name)}</div>
+            <div class="muted">${escapeHtml(selected.source)} · ${selected.charging ? "⚡ 充电中 · " : ""}${est}</div>
+          </div>
+          <div class="np-well" style="padding:6px 8px;border-radius:4px">
+            <div class="row-between muted" style="margin-bottom:3px"><span>近期电量曲线</span><span>${selected.history?.length ?? 0} 个采样点</span></div>
+            ${
+              selected.history && selected.history.length >= 2
+                ? buildSparklineSvg(selected.history, 260, 34)
+                : `<div class="muted" style="padding:6px 0">持续连接后将绘制放电曲线</div>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+    card.querySelector("#bat-back")?.addEventListener("click", () => {
+      batterySelectedId = null;
+      renderBatteryCard(card, mod, true);
+    });
+    card.querySelector("#bat-pin-toggle")?.addEventListener("click", () => {
+      togglePinnedBatteryId(selected.id);
+      updateCapsuleClockAndChips();
+      renderBatteryCard(card, mod, true);
+    });
+    card.querySelector("#bat-open-cfg")?.addEventListener("click", () => {
+      void invoke("open_onboarding", { section: "wireless-battery" }).catch(() => {});
+    });
+    return;
+  }
+
+  // Multi-device rings grid (4 per page)
+  const pageSize = 4;
+  const totalPages = Math.max(1, Math.ceil(devices.length / pageSize));
+  if (batteryPage >= totalPages) batteryPage = totalPages - 1;
+  const slice = devices.slice(batteryPage * pageSize, batteryPage * pageSize + pageSize);
+
+  card.innerHTML = `
+    <div class="card-title">
+      <span class="card-title-left">${icon("battery", 13)} <span>无线设备电量</span> <span class="card-code">PWR-02</span></span>
+      <div style="display:flex;align-items:center;gap:4px">
+        ${
+          totalPages > 1
+            ? `<button id="bat-prev" class="np-btn mini">‹</button>
+               <span class="muted np-mono">${batteryPage + 1}/${totalPages}</span>
+               <button id="bat-next" class="np-btn mini">›</button>`
+            : `<span class="np-tag">${devices.length} 台</span>`
+        }
+        <button id="bat-refresh" class="np-btn mini" title="立即扫描">${icon("refresh", 11)}</button>
+        <button id="bat-open-cfg" class="np-btn mini" title="常驻设置">${icon("settings", 11)}</button>
+      </div>
+    </div>
+    <div class="bat-rings-grid">
+      ${slice
+        .map((d) => {
+          const col = deviceBatteryColor(d);
+          const isPinned = pinnedIds.includes(d.id);
+          return `
+            <div class="bat-ring-tile" data-bat-select="${escapeHtml(d.id)}" title="${escapeHtml(d.name)} · ${escapeHtml(d.source)} · 点击查看曲线与常驻设置">
+              <div class="bat-ring-wrap">
+                ${buildRingSvg(d.percent, 52, 4.5, col)}
+                <div class="bat-ring-center">
+                  ${icon(deviceIconName(d.kind), 15)}
+                </div>
+              </div>
+              <div class="np-mono" style="font-size:11.5px;font-weight:700;color:${col}">${d.charging ? "⚡" : ""}${d.percent}%${isPinned ? " · 📌" : ""}</div>
+              <div style="font-size:10px;font-weight:600;max-width:84px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(d.name)}</div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+
+  card.querySelector("#bat-refresh")?.addEventListener("click", () => {
+    void invoke("wireless_battery_refresh").catch(() => {});
+  });
+  card.querySelector("#bat-open-cfg")?.addEventListener("click", () => {
+    void invoke("open_onboarding", { section: "wireless-battery" }).catch(() => {});
+  });
+
+  card.querySelector("#bat-prev")?.addEventListener("click", () => {
+    batteryPage = (batteryPage - 1 + totalPages) % totalPages;
+    renderBatteryCard(card, mod, true);
+  });
+  card.querySelector("#bat-next")?.addEventListener("click", () => {
+    batteryPage = (batteryPage + 1) % totalPages;
+    renderBatteryCard(card, mod, true);
+  });
+  card.querySelectorAll<HTMLElement>("[data-bat-select]").forEach((tile) => {
+    tile.addEventListener("click", () => {
+      batterySelectedId = tile.dataset.batSelect ?? null;
+      renderBatteryCard(card, mod, true);
+    });
+  });
+}
+
+/* ================================================================
+   3. MEDIA SMTC CARD (Compact Grid + Interactive Seek & Split Lyrics)
+   ================================================================ */
+
+function findEffectiveLyricIndex(data: MediaSmtcPayload): number | null {
+  if (!data.lyrics || data.lyrics.length === 0) return null;
+  const offset = getLyricOffsetSecs();
+  if (Math.abs(offset) < 0.05 || !data.synced_lyrics) {
+    return data.active_lyric_index;
+  }
+  const target = data.position_secs + offset;
+  let idx = 0;
+  for (let i = 0; i < data.lyrics.length; i++) {
+    if (data.lyrics[i].time_secs <= target) idx = i;
+    else break;
+  }
+  return idx;
+}
+
+function renderMediaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const data = getModuleData<MediaSmtcPayload>(mod);
+
+  if (!fullPage) {
+    card.classList.add("compact-card");
+    if (!data || !data.has_session) {
+      card.innerHTML = `
+        ${compactTitleBar(mod, "music", "媒体控制", `<span class="np-tag">STANDBY</span>`)}
+        <div class="muted" style="padding:4px 0">打开音乐/视频播放器即可同步</div>
+      `;
+      bindCompactExpand(card);
+      return;
+    }
+    const prog =
+      data.duration_secs > 1
+        ? Math.min(100, Math.max(0, (data.position_secs / data.duration_secs) * 100))
+        : 0;
+    card.innerHTML = `
+      ${compactTitleBar(mod, "music", "媒体控制", `<span class="np-tag${data.playing ? " is-live" : ""}">${data.playing ? "PLAY" : "PAUSE"}</span>`)}
+      <div class="media-body">
+        ${data.cover_data_url ? `<img class="cover-art" src="${data.cover_data_url}" alt="cover" />` : `<div class="cover-art">${icon("music", 14)}</div>`}
+        <div class="media-meta">
+          <div class="media-title">${escapeHtml(data.title)}</div>
+          <div style="display:flex;gap:4px;margin-top:3px">
+            <button class="np-btn mini" data-media="prev">${icon("prev", 10)}</button>
+            <button class="np-btn mini is-primary" data-media="play_pause">${data.playing ? icon("pause", 10) : icon("play", 10)}</button>
+            <button class="np-btn mini" data-media="next">${icon("next", 10)}</button>
+          </div>
+        </div>
+      </div>
+      <div class="np-gauge" style="margin-top:2px"><div class="np-gauge-fill" style="width:${prog.toFixed(1)}%"></div></div>
+    `;
+    bindCompactExpand(card);
+    card.querySelectorAll<HTMLButtonElement>("button[data-media]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const action = btn.dataset.media;
+        if (action) void invoke("media_control", { action });
+      });
+    });
+    return;
+  }
+
+  if (!data || !data.has_session) {
+    card.innerHTML = `
+      <div class="card-title">
+        <span class="card-title-left">${icon("music", 13)} <span>媒体控制与歌词</span> <span class="card-code">MED-03</span></span>
+        <span class="np-tag">STANDBY</span>
+      </div>
+      <div class="muted np-well" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border-radius:4px">
+        ${icon("music", 22)}
+        <span>当前无媒体播放会话</span>
+        <span style="font-size:9.5px">打开网易云、QQ音乐、Spotify 或浏览器音视频即可同步</span>
+      </div>
+    `;
+    return;
+  }
+
+  const prog =
+    data.duration_secs > 1
+      ? Math.min(100, Math.max(0, (data.position_secs / data.duration_secs) * 100))
+      : 0;
+  const remainingSecs = Math.max(0, data.duration_secs - data.position_secs);
+  const activeIdx = findEffectiveLyricIndex(data) ?? 0;
+  const islandLyrics = isIslandLyricsEnabled();
+
+  const headerHtml = `
+    <div class="card-title">
+      <span class="card-title-left">${icon("music", 13)} <span>媒体控制</span> <span class="card-code">${escapeHtml(data.source_app || "SMTC")}</span></span>
+      <div style="display:flex;align-items:center;gap:4px">
+        <button id="btn-media-split" class="np-btn mini${mediaLyricsSplit ? " is-active" : ""}" title="切换双栏同步歌词">${icon("lyrics", 11)} 词</button>
+        <button id="btn-island-lyrics" class="np-btn mini${islandLyrics ? " is-active" : ""}" title="收起为胶囊时滚动显示歌词">岛上歌词</button>
+        <span class="np-tag${data.playing ? " is-live" : ""}">${data.playing ? "PLAYING" : "PAUSED"}</span>
+      </div>
+    </div>
+  `;
+
+  let bodyHtml = "";
+  if (mediaLyricsSplit) {
+    const start = Math.max(0, activeIdx - 1);
+    const lines = data.lyrics.slice(start, start + 4);
+    const lyricsPane =
+      lines.length > 0
+        ? `<div class="lyrics-box np-well" style="height:100%;gap:3px">${lines
+            .map((l, i) => {
+              const isAct = start + i === activeIdx && data.synced_lyrics;
+              return `<div class="lyric-line${isAct ? " active" : ""}">${escapeHtml(l.text)}</div>`;
+            })
+            .join("")}</div>`
+        : `<div class="lyrics-box np-well muted" style="height:100%;align-items:center">${data.is_music ? "暂无同步歌词" : "非音乐媒体"}</div>`;
+
+    bodyHtml = `
+      <div class="media-split">
+        <div style="display:flex;flex-direction:column;justify-content:space-between;gap:5px;min-width:0">
+          <div class="media-body">
+            ${data.cover_data_url ? `<img class="cover-art md" src="${data.cover_data_url}" alt="cover" />` : `<div class="cover-art md">${icon("music", 18)}</div>`}
+            <div class="media-meta">
+              <div class="media-title">${escapeHtml(data.title)}</div>
+              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(data.artist || data.album || data.source_app)}</div>
+            </div>
+          </div>
+          <div>
+            <div id="media-seek-bar" class="media-seek-track" title="点击跳转播放进度"><div class="media-seek-fill" style="width:${prog.toFixed(1)}%"></div></div>
+            <div class="row-between muted np-mono" style="margin-top:2px;font-size:9.5px">
+              <span>${formatClock(data.position_secs)}</span>
+              <span>-${formatClock(remainingSecs)}</span>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:center;gap:6px">
+            <button class="np-btn mini" data-media="prev" title="上一曲">${icon("prev", 11)}</button>
+            <button class="np-btn mini is-primary" data-media="play_pause" title="播放/暂停">${data.playing ? icon("pause", 11) : icon("play", 11)}</button>
+            <button class="np-btn mini" data-media="next" title="下一曲">${icon("next", 11)}</button>
+          </div>
+        </div>
+        ${lyricsPane}
+      </div>
+    `;
+  } else {
+    const lines = data.lyrics.slice(Math.max(0, activeIdx), Math.max(0, activeIdx) + 2);
+    const lyricsInline =
+      lines.length > 0
+        ? `<div class="lyrics-box np-well" style="padding:3px 7px">${lines
+            .map((l, i) => `<div class="lyric-line${i === 0 && data.synced_lyrics ? " active" : ""}">${escapeHtml(l.text)}</div>`)
+            .join("")}</div>`
+        : "";
+
+    bodyHtml = `
+      <div class="media-body">
+        ${data.cover_data_url ? `<img class="cover-art lg" src="${data.cover_data_url}" alt="cover" />` : `<div class="cover-art lg">${icon("music", 22)}</div>`}
+        <div class="media-meta" style="display:flex;flex-direction:column;gap:4px">
+          <div>
+            <div class="media-title" style="font-size:13px">${escapeHtml(data.title)}</div>
+            <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(data.artist || data.album || data.source_app)}</div>
+          </div>
+          <div>
+            <div id="media-seek-bar" class="media-seek-track" title="点击跳转播放进度"><div class="media-seek-fill" style="width:${prog.toFixed(1)}%"></div></div>
+            <div class="row-between muted np-mono" style="margin-top:2px;font-size:9.5px">
+              <span>${formatClock(data.position_secs)}</span>
+              <span>-${formatClock(remainingSecs)}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      ${lyricsInline}
+      <div class="row-between">
+        <span class="muted" style="font-size:9.5px">${data.lyrics.length > 0 ? (data.synced_lyrics ? "LRC 同步歌词" : "文本歌词") : "点击「词」切换双栏"}</span>
+        <div style="display:flex;gap:5px">
+          <button class="np-btn mini" data-media="prev" title="上一曲">${icon("prev", 12)}</button>
+          <button class="np-btn mini is-primary" data-media="play_pause" title="播放/暂停">${data.playing ? icon("pause", 12) : icon("play", 12)}</button>
+          <button class="np-btn mini" data-media="next" title="下一曲">${icon("next", 12)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  card.innerHTML = `${headerHtml}${bodyHtml}`;
+
+  card.querySelector("#btn-media-split")?.addEventListener("click", () => {
+    mediaLyricsSplit = !mediaLyricsSplit;
+    renderMediaCard(card, mod, true);
+    syncOpenPanelSize();
+  });
+  card.querySelector("#btn-island-lyrics")?.addEventListener("click", () => {
+    setIslandLyricsEnabled(!islandLyrics);
+    renderMediaCard(card, mod, true);
+  });
+  card.querySelectorAll<HTMLButtonElement>("button[data-media]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.media;
+      if (action) void invoke("media_control", { action });
+    });
+  });
+  const seekBar = card.querySelector<HTMLElement>("#media-seek-bar");
+  seekBar?.addEventListener("click", (e) => {
+    if (data.duration_secs <= 1) return;
+    const rect = seekBar.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    void invoke("media_seek", { positionSecs: ratio * data.duration_secs });
+  });
+}
+
+/* ================================================================
+   4. WEATHER CARD (Compact Grid + 7-Day Band / 12h Hourly / 24h Daylight Arc)
+   ================================================================ */
+
+function parseMinutesHHMM(hhmm: string | null | undefined, fallback: number): number {
+  if (!hhmm) return fallback;
+  const parts = hhmm.split(":");
+  if (parts.length !== 2) return fallback;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (Number.isNaN(h) || Number.isNaN(m)) return fallback;
+  return h * 60 + m;
+}
+
+function windArrow(degrees: number): string {
+  const dirs = ["↓", "↙", "←", "↖", "↑", "↗", "→", "↘"];
+  return dirs[Math.floor((degrees * 2 + 45) / 90) % 8];
+}
+
+function kmhToBeaufort(kmh: number): number {
+  const limits = [1, 5, 11, 19, 28, 38, 49, 61, 74, 88, 102, 117];
+  for (let i = 0; i < limits.length; i++) {
+    if (kmh <= limits[i]) return i;
+  }
+  return 12;
+}
+
+function buildForecastCurveSvg(days: WeatherPayload["forecast"]): string {
+  const slice = days.slice(0, 7);
+  if (slice.length < 2) return "";
+  const w = 420;
+  const h = 28;
+  const allT = slice.flatMap((d) => [d.high_c, d.low_c]);
+  const minT = Math.min(...allT);
+  const maxT = Math.max(...allT);
+  const span = Math.max(1, maxT - minT);
+
+  const coord = (val: number, i: number) => {
+    const x = ((i + 0.5) / slice.length) * w;
+    const y = h - 4 - ((val - minT) / span) * (h - 8);
+    return [x, y] as const;
+  };
+
+  const hiPts = slice.map((d, i) => coord(d.high_c, i));
+  const loPts = slice.map((d, i) => coord(d.low_c, i));
+  const polyHi = hiPts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const polyLo = loPts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const bandPts = [
+    ...hiPts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`),
+    ...[...loPts].reverse().map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`),
+  ].join(" ");
+
+  const hiDots = hiPts
+    .map(([x, y], i) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i === 0 ? 2.6 : 1.9}" fill="#FFC448" />`)
+    .join("");
+  const loDots = loPts
+    .map(([x, y], i) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i === 0 ? 2.6 : 1.9}" fill="#60AAFF" />`)
+    .join("");
+
+  return `<svg width="100%" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="display:block">
+    <defs>
+      <linearGradient id="wxBandGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#FFC448" stop-opacity="0.28" />
+        <stop offset="100%" stop-color="#60AAFF" stop-opacity="0.22" />
+      </linearGradient>
+    </defs>
+    <polygon points="${bandPts}" fill="url(#wxBandGrad)" />
+    <polyline fill="none" stroke="#FFC448" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${polyHi}" />
+    <polyline fill="none" stroke="#60AAFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${polyLo}" />
+    ${hiDots}
+    ${loDots}
+  </svg>`;
+}
+
+function buildHourlyCurveSvg(hours: WeatherHourDto[]): string {
+  const slice = hours.slice(0, 12);
+  if (slice.length === 0) return "";
+  const w = 420;
+  const h = 38;
+  const temps = slice.map((x) => x.temp_c);
+  const minT = Math.min(...temps);
+  const maxT = Math.max(...temps);
+  const span = Math.max(1, maxT - minT);
+
+  const coord = (t: number, i: number) => {
+    const x = ((i + 0.5) / slice.length) * w;
+    const y = h - 5 - ((t - minT) / span) * (h - 20);
+    return [x, y] as const;
+  };
+
+  const pts = slice.map((item, i) => coord(item.temp_c, i));
+  const curvePts: (readonly [number, number])[] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[i + 1];
+    for (let s = 0; s < 6; s++) {
+      const f = s / 6;
+      const smooth = f * f * (3 - 2 * f);
+      curvePts.push([x0 + (x1 - x0) * f, y0 + (y1 - y0) * smooth]);
+    }
+  }
+  curvePts.push(pts[pts.length - 1]);
+
+  const polyLine = curvePts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const firstX = curvePts[0][0].toFixed(1);
+  const lastX = curvePts[curvePts.length - 1][0].toFixed(1);
+  const areaPts = `${firstX},${h} ${polyLine} ${lastX},${h}`;
+
+  const labelsAndDots = pts
+    .map(([x, y], i) => {
+      const lbl = fmtTemp(slice[i].temp_c, false);
+      const dot =
+        i === 0
+          ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="#FFC448" opacity="0.32" /><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="#FFFFFF" stroke="#FFC448" stroke-width="1.2" />`
+          : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.7" fill="#FFC448" />`;
+      return `<text x="${x.toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--np-ink-strong)" font-family="var(--font-mono)">${escapeHtml(lbl)}</text>${dot}`;
+    })
+    .join("");
+
+  return `<svg width="100%" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block;overflow:visible">
+    <defs>
+      <linearGradient id="wxHourGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#FFC448" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="#FFC448" stop-opacity="0" />
+      </linearGradient>
+    </defs>
+    <polygon points="${areaPts}" fill="url(#wxHourGrad)" />
+    <polyline fill="none" stroke="#FFC448" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${polyLine}" />
+    ${labelsAndDots}
+  </svg>`;
+}
+
+function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const data = getModuleData<WeatherPayload>(mod);
+
+  if (!fullPage) {
+    card.classList.add("compact-card");
+    const wxIcon = data ? weatherIconName(data.weather_code, data.is_day) : "sun";
+    card.innerHTML = `
+      ${compactTitleBar(mod, wxIcon, data?.city || "实时天气", `<span class="np-tag">${data ? fmtTemp(data.temp_c) : "--"}</span>`)}
+      ${
+        data
+          ? `<div class="row-between">
+              <strong class="np-mono" style="font-size:15px">${fmtTemp(data.temp_c)} <span style="font-family:var(--font-body);font-size:10.5px;font-weight:600;color:var(--np-ink-subtle)">${escapeHtml(data.condition)}</span></strong>
+              <span class="muted np-mono">湿度 ${data.humidity}%</span>
+            </div>`
+          : `<div class="muted">正在获取天气…</div>`
+      }
+    `;
+    bindCompactExpand(card);
+    return;
+  }
+
+  const existingInput = card.querySelector<HTMLInputElement>("#weather-city-input");
+  if (existingInput && document.activeElement === existingInput) {
+    return;
+  }
+
+  if (data?.city) {
+    recordSavedCity(data.city);
+  }
+
+  const wxIcon = data ? weatherIconName(data.weather_code, data.is_day) : "sun";
+  const inCooldown = Date.now() < weatherCooldownUntil;
+
+  const headerHtml = `
+    <div class="card-title">
+      <span class="card-title-left">
+        ${weatherSunView ? `<button id="wx-back" class="np-btn mini" style="padding:1.5px 6px">‹ 返回天气</button>` : `${icon(wxIcon, 13)} <span>实时天气</span>`}
+      </span>
+      <div style="display:flex;gap:4px;align-items:center">
+        <button id="btn-wx-picker" class="np-btn mini" title="切换城市或自动定位">${escapeHtml(data?.city || "定位中")} ▾</button>
+        <button id="btn-weather-refresh" class="np-btn mini" ${inCooldown ? "disabled" : ""} title="刷新天气">${icon("refresh", 11)}</button>
+      </div>
+    </div>
+  `;
+
+  const pickerHtml = weatherPickerOpen
+    ? `<div class="wx-picker-popover">
+        <div style="display:flex;gap:4px">
+          <input id="weather-city-input" class="np-input mini-input" style="flex:1;min-width:0" placeholder="输入城市名回车" value="" />
+          <button id="btn-wx-apply" class="np-btn mini is-primary">确定</button>
+        </div>
+        <button id="btn-wx-auto" class="wx-city-chip"><span>📍 自动 IP 定位</span><span class="muted">AUTO</span></button>
+        ${getSavedCities()
+          .map(
+            (c) =>
+              `<button class="wx-city-chip" data-wx-pick="${escapeHtml(c)}"><span>${escapeHtml(c)}</span><span class="muted">切换</span></button>`
+          )
+          .join("")}
+      </div>`
+    : "";
+
+  let bodyHtml = "";
+  if (!data) {
+    bodyHtml = `<div class="muted np-well" style="flex:1;display:flex;align-items:center;justify-content:center;border-radius:4px">正在获取实时气象数据…</div>`;
+  } else if (weatherSunView) {
+    const riseMins = parseMinutesHHMM(data.sunrise, 6 * 60 + 15);
+    const setMins = parseMinutesHHMM(data.sunset, 18 * 60 + 25);
+    const noonMins = Math.round((riseMins + setMins) / 2);
+    const noonHhmm = `${String(Math.floor(noonMins / 60)).padStart(2, "0")}:${String(noonMins % 60).padStart(2, "0")}`;
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const daySpan = Math.max(60, setMins - riseMins);
+    const nightSpan = Math.max(0, 1440 - daySpan);
+    const sunProg = Math.max(0, Math.min(1, (nowMins - riseMins) / daySpan));
+    const isDayNow = nowMins >= riseMins && nowMins < setMins;
+    const isBeforeRise = nowMins < riseMins;
+    const arcX = 16 + sunProg * 158;
+    const arcY = 58 - Math.sin(sunProg * Math.PI) * 44;
+    const dayRatioStart = ((riseMins / 1440) * 100).toFixed(1);
+    const dayRatioEnd = ((setMins / 1440) * 100).toFixed(1);
+    const nowPct = ((nowMins / 1440) * 100).toFixed(1);
+    const hhmmNow = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+
+    let sunStatusHtml = "";
+    if (isBeforeRise) {
+      const rem = riseMins - nowMins;
+      sunStatusHtml = `
+        <div class="muted" style="font-size:10px">距离日出</div>
+        <div class="card-metric" style="font-size:24px;line-height:1.1">${String(Math.floor(rem / 60)).padStart(2, "0")}:${String(rem % 60).padStart(2, "0")}</div>
+        <div class="wx-sun-pill">☀ 日出 ${escapeHtml(data.sunrise || "06:15")}</div>
+        <div class="muted" style="font-size:9px">白昼尚未开始</div>
+      `;
+    } else if (isDayNow) {
+      const rem = setMins - nowMins;
+      sunStatusHtml = `
+        <div class="muted" style="font-size:10px">距离日落</div>
+        <div class="card-metric" style="font-size:24px;line-height:1.1">${String(Math.floor(rem / 60)).padStart(2, "0")}:${String(rem % 60).padStart(2, "0")}</div>
+        <div class="wx-sun-pill">☀ 日落 ${escapeHtml(data.sunset || "18:25")}</div>
+        <div class="muted" style="font-size:9px">日照已过 ${Math.round(sunProg * 100)}%</div>
+      `;
+    } else {
+      sunStatusHtml = `
+        <div class="muted" style="font-size:10px">今日已日落</div>
+        <div class="card-metric" style="font-size:24px;line-height:1.1">${escapeHtml(data.sunset || "18:25")}</div>
+        <div class="muted" style="font-size:9.5px">白昼已经结束 · 日照 100%</div>
+      `;
+    }
+
+    bodyHtml = `
+      <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:5px">
+        <div class="wx-sun-split">
+          <div style="display:flex;flex-direction:column;gap:4px">
+            ${sunStatusHtml}
+          </div>
+          <div class="np-well" style="padding:4px 8px;border-radius:5px;display:flex;flex-direction:column;align-items:center">
+            <svg width="190" height="64" viewBox="0 0 190 64">
+              <line x1="10" y1="58" x2="180" y2="58" stroke="var(--np-border)" stroke-dasharray="3 3" />
+              <path d="M 16 58 Q 95 -28 174 58" fill="none" stroke="rgba(255,196,72,0.35)" stroke-width="1.5" stroke-dasharray="3 3" />
+              ${
+                isDayNow
+                  ? `<path d="M 16 58 Q 95 -28 174 58" fill="none" stroke="#FFC448" stroke-width="2" stroke-dasharray="${(sunProg * 210).toFixed(1)} 300" />
+                     <circle cx="${arcX.toFixed(1)}" cy="${arcY.toFixed(1)}" r="8" fill="#FFC448" opacity="0.24" />
+                     <circle cx="${arcX.toFixed(1)}" cy="${arcY.toFixed(1)}" r="4.5" fill="#FFC448" />`
+                  : `<circle cx="95" cy="24" r="6" fill="#96A0FF" opacity="0.25" />
+                     <circle cx="95" cy="24" r="3.8" fill="#F6ECC4" />`
+              }
+            </svg>
+            <div class="row-between" style="width:100%;font-size:9px">
+              <span><span class="muted">日出</span> <strong class="np-mono">${escapeHtml(data.sunrise || "06:15")}</strong></span>
+              <span><span class="muted">中点</span> <strong class="np-mono">${noonHhmm}</strong></span>
+              <span><span class="muted">日落</span> <strong class="np-mono">${escapeHtml(data.sunset || "18:25")}</strong></span>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="row-between muted" style="font-size:9.5px;margin-bottom:2px">
+            <span>白昼 ${Math.floor(daySpan / 60)}小时${String(daySpan % 60).padStart(2, "0")}分</span>
+            <span>夜晚 ${Math.floor(nightSpan / 60)}小时${String(nightSpan % 60).padStart(2, "0")}分</span>
+          </div>
+          <div style="position:relative;height:7px;border-radius:999px;border:1px solid var(--np-border);background:linear-gradient(90deg, #26325c 0%, #26325c ${dayRatioStart}%, #ff8c54 ${dayRatioStart}%, #ffe078 50%, #ff805c ${dayRatioEnd}%, #26325c ${dayRatioEnd}%, #26325c 100%)">
+            <span style="position:absolute;left:${nowPct}%;top:-2.5px;width:6px;height:10px;margin-left:-3px;border-radius:3px;background:#fff;border:1.5px solid #20232a"></span>
+          </div>
+          <div class="row-between muted np-mono" style="margin-top:2px;font-size:9px">
+            <span>0:00</span>
+            <span style="color:var(--np-ink-strong)">现在 ${hhmmNow}</span>
+            <span>24:00</span>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    const today = data.forecast[0];
+    const hours = (data.hourly ?? []).slice(0, 12);
+    const days = data.forecast.slice(0, 7);
+
+    const forecastSectionHtml =
+      weatherForecastMode === "hourly"
+        ? `<div class="wx-forecast-wrap">
+            <div class="wx-forecast-head">
+              <span style="font-weight:700;color:var(--np-ink-strong)">未来 12 小时 <span class="muted np-mono" style="font-weight:500">${data.sunrise ? `· 日出 ${escapeHtml(data.sunrise)}` : ""}${data.sunset ? ` 日落 ${escapeHtml(data.sunset)}` : ""}</span></span>
+              <button id="btn-wx-mode" class="wx-mode-btn">七日预报 ›</button>
+            </div>
+            ${
+              hours.length >= 2
+                ? `<div class="wx-hourly-grid">${hours
+                    .map((h, i) => {
+                      const lbl = i === 0 ? "现在" : h.hour === 0 ? "明0时" : `${h.hour}时`;
+                      const bft = kmhToBeaufort(h.wind_kmh);
+                      const arrow = windArrow(h.wind_dir_deg);
+                      const tip = `${String(h.hour).padStart(2, "0")}:00 · ${fmtTemp(h.temp_c)} · 降水 ${h.rain_prob}% · 风力 ${arrow} ${bft}级`;
+                      return `<div class="wx-hourly-cell" title="${escapeHtml(tip)}">
+                        <span style="font-weight:${i === 0 ? 700 : 500};color:${i === 0 ? "var(--np-ink-strong)" : "var(--np-ink-muted)"}">${lbl}</span>
+                        ${icon(weatherIconName(h.weather_code, h.is_day), 10)}
+                      </div>`;
+                    })
+                    .join("")}</div>
+                  ${buildHourlyCurveSvg(hours)}
+                  <div class="wx-hourly-grid">${hours
+                    .map((h) => {
+                      const wet = h.rain_prob >= 50;
+                      const bft = kmhToBeaufort(h.wind_kmh);
+                      const arrow = windArrow(h.wind_dir_deg);
+                      return `<div class="wx-hourly-cell">
+                        <span class="np-mono" style="color:${wet ? "#60AAFF" : "var(--np-ink-muted)"};font-weight:${wet ? 700 : 500}">${h.rain_prob}%</span>
+                        <span class="muted" style="font-size:7.5px">${arrow}${bft}级</span>
+                      </div>`;
+                    })
+                    .join("")}</div>`
+                : `<div class="muted" style="text-align:center;padding:18px 0">逐小时预报待更新，请点击右上角刷新</div>`
+            }
+          </div>`
+        : days.length > 0
+          ? `<div class="wx-forecast-wrap">
+              <div class="wx-forecast-head">
+                <span style="font-weight:700;color:var(--np-ink-strong)">七日预报</span>
+                <button id="btn-wx-mode" class="wx-mode-btn">未来 12 小时 ›</button>
+              </div>
+              <div class="wx-7-grid">${days
+                .map((d, idx) => {
+                  const mmdd = d.date.length >= 10 ? d.date.slice(5, 10).replace("-", "/") : "--/--";
+                  return `<div class="wx-7-col${idx === 0 ? " today" : ""}" title="${escapeHtml(`${d.label} ${mmdd} · ${d.condition} · ${fmtTemp(d.low_c, false)} ~ ${fmtTemp(d.high_c, false)} · 降水 ${d.rain_prob}%`)}">
+                    <span style="font-size:9px;font-weight:${idx === 0 ? 700 : 500};color:${idx === 0 ? "var(--np-ink-strong)" : "var(--np-ink-subtle)"}">${escapeHtml(d.label)}</span>
+                    <span class="muted np-mono" style="font-size:7.5px">${mmdd}</span>
+                    ${icon(weatherIconName(d.weather_code, true), 11)}
+                    <span class="np-mono" style="font-size:7.5px;min-height:9px;color:#60AAFF;font-weight:700">${d.rain_prob >= 20 ? `${d.rain_prob}%` : ""}</span>
+                    <span class="np-mono" style="font-size:9.5px;font-weight:700;color:var(--np-ink-strong)">${fmtTemp(d.high_c, false)}</span>
+                  </div>`;
+                })
+                .join("")}</div>
+              ${buildForecastCurveSvg(days)}
+              <div class="wx-7-bot">${days
+                .map(
+                  (d) =>
+                    `<span class="muted np-mono" style="font-size:9px">${fmtTemp(d.low_c, false)}</span>`
+                )
+                .join("")}</div>
+            </div>`
+          : "";
+
+    bodyHtml = `
+      <div class="wx-main-top">
+        <div style="display:flex;align-items:center;gap:8px">
+          <div style="color:var(--np-accent)">${icon(wxIcon, 34)}</div>
+          <div>
+            <div class="card-metric" style="font-size:22px;line-height:1.1">${fmtTemp(data.temp_c, false)} <span style="font-family:var(--font-body);font-size:11.5px;font-weight:700;color:var(--np-ink-subtle)">${escapeHtml(data.condition)}</span></div>
+            <div class="muted np-mono" style="margin-top:2px">${today ? `${fmtTemp(today.high_c, false)} / ${fmtTemp(today.low_c, false)}` : ""} ${data.error ? "· 缓存" : ""}</div>
+          </div>
+        </div>
+        <div class="wx-metrics-2x2">
+          <div class="wx-tile"><span class="muted">体感</span><strong class="np-mono" style="font-size:11px">${fmtTemp(data.feels_like_c)}</strong></div>
+          <div class="wx-tile"><span class="muted">湿度</span><strong class="np-mono" style="font-size:11px">${data.humidity}%</strong></div>
+          <div class="wx-tile"><span class="muted">风速</span><strong class="np-mono" style="font-size:11px">${Math.round(data.wind_kmh)} km/h</strong></div>
+          <div id="wx-sun-entry" class="wx-tile sun-entry" title="点击查看 24 小时日照昼夜轨迹">
+            <span class="muted" style="color:var(--np-warn)">日出 ${escapeHtml(data.sunrise || "06:15")} ›</span>
+            <strong class="np-mono" style="font-size:10px">日落 ${escapeHtml(data.sunset || "18:25")}</strong>
+          </div>
+        </div>
+      </div>
+      ${forecastSectionHtml}
+    `;
+  }
+
+  card.innerHTML = `${headerHtml}${pickerHtml}${bodyHtml}`;
+
+  card.querySelector("#wx-back")?.addEventListener("click", () => {
+    weatherSunView = false;
+    renderWeatherCard(card, mod, true);
+  });
+  card.querySelector("#btn-wx-mode")?.addEventListener("click", () => {
+    weatherForecastMode = weatherForecastMode === "daily" ? "hourly" : "daily";
+    renderWeatherCard(card, mod, true);
+  });
+  card.querySelector("#wx-sun-entry")?.addEventListener("click", () => {
+    weatherSunView = true;
+    weatherPickerOpen = false;
+    renderWeatherCard(card, mod, true);
+  });
+  card.querySelector("#btn-wx-picker")?.addEventListener("click", () => {
+    weatherPickerOpen = !weatherPickerOpen;
+    renderWeatherCard(card, mod, true);
+    if (weatherPickerOpen) {
+      window.setTimeout(() => {
+        const inp = card.querySelector<HTMLInputElement>("#weather-city-input");
+        inp?.focus();
+        void invoke("set_island_input_active", { active: true });
+      }, 0);
+    }
+  });
+  card.querySelector("#btn-weather-refresh")?.addEventListener("click", () => {
+    weatherCooldownUntil = Date.now() + 8000;
+    void invoke("weather_refresh");
+    renderWeatherCard(card, mod, true);
+  });
+
+  const cityInput = card.querySelector<HTMLInputElement>("#weather-city-input");
+  const submitCity = (val: string) => {
+    weatherPickerOpen = false;
+    void invoke("set_island_input_active", { active: false });
+    void invoke("weather_set_city", { city: val.trim() });
+    renderWeatherCard(card, mod, true);
+  };
+  cityInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitCity(cityInput.value);
+    } else if (e.key === "Escape") {
+      weatherPickerOpen = false;
+      cityInput.blur();
+      renderWeatherCard(card, mod, true);
+    }
+  });
+  card.querySelector("#btn-wx-apply")?.addEventListener("click", () => {
+    submitCity(cityInput?.value || "");
+  });
+  card.querySelector("#btn-wx-auto")?.addEventListener("click", () => {
+    submitCity("");
+  });
+  card.querySelectorAll<HTMLButtonElement>("[data-wx-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      submitCity(btn.dataset.wxPick || "");
+    });
+  });
+}
+
+/* ================================================================
+   5. POMODORO FOCUS CARD (Dedicated Focus & Break Timer)
+   ================================================================ */
+
+function renderPomodoroCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const data = getModuleData<PomodoroFocusPayload>(mod);
+  const phaseLabel =
+    data?.phase === "focus" ? "FOCUS" : data?.phase === "break" ? "BREAK" : "IDLE";
+  const remaining = data?.remaining_secs ?? 25 * 60;
+  const total = Math.max(1, data?.total_secs ?? 25 * 60);
+  const pct = Math.min(100, Math.max(0, ((total - remaining) / total) * 100));
+
+  if (!fullPage) {
+    card.classList.add("compact-card");
+    card.innerHTML = `
+      ${compactTitleBar(mod, "timer", "番茄专注", `<span class="np-tag${data?.running ? " is-live" : ""}">${phaseLabel}</span>`)}
+      <div class="row-between">
+        <div class="card-metric" style="font-size:16px">${formatClock(remaining)}</div>
+        <button id="btn-pomo-toggle" class="np-btn mini is-primary">${data?.running ? "暂停" : "开始"}</button>
+      </div>
+      <div class="row-between muted np-mono" style="font-size:9.5px">
+        <span>今日完成 ${data?.completed_today ?? 0} 轮</span>
+        <span>累计 ${data?.focus_minutes_today ?? 0} 分钟</span>
+      </div>
+    `;
+    bindCompactExpand(card);
+    card.querySelector("#btn-pomo-toggle")?.addEventListener("click", () => {
+      void invoke("pomodoro_action", { action: data?.running ? "pause" : "start" });
+    });
+    return;
+  }
+
+  const headerHtml = `
+    <div class="card-title">
+      <span class="card-title-left">${icon("timer", 13)} <span>番茄专注</span></span>
+      <span class="np-tag${data?.running ? " is-live" : ""}">${phaseLabel}</span>
+    </div>
+  `;
+
+  const bannerHtml = data?.active_reminder
+    ? `<div class="reminder-banner">
+        <span style="display:inline-flex;align-items:center;gap:4px">${icon("alert", 11)} ${escapeHtml(data.active_reminder)}</span>
+        <button id="btn-pomo-ack" class="np-btn mini">知道了</button>
+      </div>`
+    : "";
+
+  const ringColor = data?.phase === "break" ? "var(--np-accent-2)" : "var(--np-accent)";
+  const bodyHtml = `
+    <div class="pomo-split">
+      <div style="display:flex;flex-direction:column;align-items:center">
+        <div class="bat-ring-wrap" style="width:84px;height:84px">
+          ${buildRingSvg(pct, 84, 7, ringColor)}
+          <div class="bat-ring-center">
+            ${icon(data?.phase === "break" ? "spark" : "timer", 20)}
+            <span class="muted np-mono" style="font-size:9px;margin-top:2px">${phaseLabel}</span>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;justify-content:space-between;gap:6px">
+        <div>
+          <div class="card-metric" style="font-size:26px;line-height:1">${formatClock(remaining)}</div>
+          <div class="muted np-mono" style="margin-top:3px">今日完成 ${data?.completed_today ?? 0} 轮 · 专注 ${data?.focus_minutes_today ?? 0} 分钟</div>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap">
+          <button id="btn-pomo-focus" class="np-btn mini${data?.phase !== "break" ? " is-active" : ""}">专注</button>
+          <button id="btn-pomo-toggle" class="np-btn mini is-primary">${data?.running ? "⏸ 暂停" : "▶ 开始"}</button>
+          <button id="btn-pomo-break" class="np-btn mini${data?.phase === "break" ? " is-active" : ""}">休息</button>
+          <button id="btn-pomo-reset" class="np-btn mini" title="重置">${icon("refresh", 11)}</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  card.innerHTML = `${headerHtml}${bannerHtml}${bodyHtml}`;
+
+  card.querySelector("#btn-pomo-ack")?.addEventListener("click", () => {
+    void invoke("pomodoro_action", { action: "ack_reminder" });
+  });
+  card.querySelector("#btn-pomo-toggle")?.addEventListener("click", () => {
+    void invoke("pomodoro_action", { action: data?.running ? "pause" : "start" });
+  });
+  card.querySelector("#btn-pomo-focus")?.addEventListener("click", () => {
+    void invoke("pomodoro_action", { action: "switch_focus" });
+  });
+  card.querySelector("#btn-pomo-break")?.addEventListener("click", () => {
+    void invoke("pomodoro_action", { action: "switch_break" });
+  });
+  card.querySelector("#btn-pomo-reset")?.addEventListener("click", () => {
+    void invoke("pomodoro_action", { action: "reset" });
+  });
+}
+
+/* ================================================================
+   5b. HEALTH REMINDER CARD (Compact Grid + 2-Tab Water/Sit)
+   ================================================================ */
+
+function renderHealthCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const data = getModuleData<HealthReminderPayload>(mod);
+
+  if (!fullPage) {
+    card.classList.add("compact-card");
+    const ml = data?.water_ml_today ?? 0;
+    const goal = Math.max(500, data?.water_goal_ml ?? 2000);
+    const waterChip =
+      data?.water_pending && data.water_remind_enabled !== false
+        ? "💧待喝水"
+        : `💧${(ml / 1000).toFixed(1)}/${(goal / 1000).toFixed(1)}L`;
+    const sitChip =
+      data?.sedentary_pending && data.sedentary_remind_enabled !== false
+        ? "🪑待活动"
+        : `🪑${Math.ceil((data?.sedentary_next_in_secs ?? 3600) / 60)}m`;
+    card.innerHTML = `
+      ${compactTitleBar(mod, "droplet", "健康提醒", `<span class="np-tag${data?.water_pending || data?.sedentary_pending ? " is-live" : ""}">${Math.min(100, Math.round((ml / goal) * 100))}%</span>`)}
+      <div class="row-between">
+        <div class="card-metric" style="font-size:14px">${waterChip}</div>
+        <button id="btn-health-quick-drink" class="np-btn mini is-primary">+${data?.water_serving_ml ?? 250}ml</button>
+      </div>
+      <div class="row-between muted np-mono" style="font-size:9.5px">
+        <span>${sitChip}</span>
+        <span>${data?.in_lunch_quiet ? "午休免打扰" : data?.in_remind_window === false ? "时段外" : "定时守护中"}</span>
+      </div>
+    `;
+    bindCompactExpand(card);
+    card.querySelector("#btn-health-quick-drink")?.addEventListener("click", () => {
+      capMascot.react("happy");
+      headerMascot.react("happy");
+      void invoke("health_action", { action: "drink_water" });
+    });
+    return;
+  }
+
+  const headerHtml = `
+    <div class="card-title">
+      <div class="seg-pills">
+        <button class="seg-pill${healthSubTab === "water" ? " is-active" : ""}" data-health-tab="water">${icon("droplet", 11)} 喝水提醒</button>
+        <button class="seg-pill${healthSubTab === "sedentary" ? " is-active" : ""}" data-health-tab="sedentary">${icon("chair", 11)} 久坐提醒</button>
+      </div>
+      <span class="np-tag${data?.water_pending || data?.sedentary_pending ? " is-live" : ""}">${data?.in_lunch_quiet ? "午休中" : data?.in_remind_window === false ? "时段外" : "守护中"}</span>
+    </div>
+  `;
+
+  let bodyHtml = "";
+  if (healthSubTab === "water") {
+    const ml = data?.water_ml_today ?? 0;
+    const goal = Math.max(500, data?.water_goal_ml ?? 2000);
+    const wPct = Math.min(100, Math.round((ml / goal) * 100));
+    const nextMins = Math.ceil((data?.water_next_in_secs ?? 2700) / 60);
+    const hourly = data?.water_hourly_ml ?? new Array(12).fill(0);
+    const maxBar = Math.max(250, ...hourly);
+    const waterPending = Boolean(data?.water_pending && data.water_remind_enabled !== false);
+
+    const rightViz =
+      waterChartMode === "ring"
+        ? `<div class="bat-ring-wrap" style="width:78px;height:78px">
+            ${buildRingSvg(wPct, 78, 6.5, "var(--np-accent)", true)}
+            <div class="bat-ring-center">
+              <strong class="np-mono" style="font-size:14px">${wPct}%</strong>
+              <span class="muted" style="font-size:8.5px">目标</span>
+            </div>
+          </div>
+          <span class="muted" style="font-size:9px;margin-top:2px">点击看分时图</span>`
+        : `<div class="muted" style="font-size:9.5px;align-self:flex-start">今日分时饮水</div>
+           <div class="water-bars">${hourly
+             .map((v) => `<div class="water-bar" style="height:${Math.max(4, (v / maxBar) * 100).toFixed(0)}%" title="${v} ml"></div>`)
+             .join("")}</div>
+           <span class="muted" style="font-size:8.5px">点击切回圆环</span>`;
+
+    const waterTail = waterPending
+      ? `今天 · ${wPct}% · 待确认`
+      : ml >= goal
+        ? `今天 · ${wPct}% · 已达标`
+        : data?.water_remind_enabled === false
+          ? `今天 · ${wPct}% · 提醒已关闭`
+          : data?.in_lunch_quiet
+            ? `今天 · ${wPct}% · 午休中`
+            : data?.in_remind_window === false
+              ? `今天 · ${wPct}% · 时段外`
+              : `今天 · ${wPct}% · 下次 ${formatDurationShort(nextMins)}后`;
+
+    const waterHeroHtml = waterPending
+      ? `<div class="card-metric" style="font-size:20px;color:#38BDF8">待喝水</div>
+         <div class="muted">${waterTail}</div>`
+      : `<div class="card-metric" style="font-size:20px">${(ml / 1000).toFixed(2)} <span class="muted np-mono">/ ${(goal / 1000).toFixed(1)} L</span></div>
+         <div class="muted">${waterTail}</div>`;
+
+    bodyHtml = `
+      <div class="health-split">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div>
+            ${waterHeroHtml}
+          </div>
+          <div class="np-gauge"><div class="np-gauge-fill" style="width:${wPct}%"></div></div>
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+            <button id="btn-water-drink" class="np-btn mini is-primary">${icon("droplet", 11)} 喝一口 +${data?.water_serving_ml ?? 250}ml</button>
+            <button id="btn-water-undo" class="np-btn mini" ${ml === 0 ? "disabled" : ""}>${icon("undo", 11)} 撤销</button>
+          </div>
+        </div>
+        <div id="water-viz-toggle" class="health-viz-box" title="点击切换圆环 / 分时柱状图">
+          <div class="viz-dots">
+            <span class="${waterChartMode === "ring" ? "on" : ""}"></span>
+            <span class="${waterChartMode === "chart" ? "on" : ""}"></span>
+          </div>
+          ${rightViz}
+        </div>
+      </div>
+    `;
+  } else {
+    const intervalSecs = Math.max(60, (data?.sedentary_interval_minutes ?? 60) * 60);
+    const nextIn = data?.sedentary_next_in_secs ?? intervalSecs;
+    const elapsed = data?.sedentary_elapsed_secs ?? Math.max(0, intervalSecs - nextIn);
+    const sitOn = data?.sedentary_remind_enabled !== false;
+    const sitPending = Boolean(data?.sedentary_pending && sitOn);
+    const sPct = sitPending ? 100 : Math.min(100, Math.round((elapsed / intervalSecs) * 100));
+    const nextMins = Math.ceil(nextIn / 60);
+    const elapsedMins = Math.floor(elapsed / 60);
+
+    const sitCount = data?.stand_up_count_today ?? 0;
+    const sitSub = sitPending
+      ? `点此或右侧小气泡记录起身 · 今日已起身 ${sitCount} 次`
+      : !sitOn
+        ? `久坐提醒已关闭 · 今日已起身 ${sitCount} 次`
+        : data?.in_lunch_quiet
+          ? `午休中不提醒 · 今日已起身 ${sitCount} 次`
+          : data?.in_remind_window === false
+            ? `${String(data.remind_start_hour).padStart(2, "0")}:00–${String(data.remind_end_hour).padStart(2, "0")}:00 外不提醒 · 今日 ${sitCount} 次`
+            : `已连续坐 ${elapsedMins} 分钟 · 今日已起身 ${sitCount} 次`;
+
+    const sitHeroHtml = sitPending
+      ? `<div class="card-metric" style="font-size:19px;color:#4ADE80">待活动</div>
+         <div class="muted">${sitSub}</div>`
+      : `<div class="card-metric" style="font-size:19px">${sitOn ? `还有 ${nextMins} 分钟提醒` : "已关闭"}</div>
+         <div class="muted">${sitSub}</div>`;
+
+    bodyHtml = `
+      <div class="health-split">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div>
+            ${sitHeroHtml}
+          </div>
+          <div class="np-gauge"><div class="np-gauge-fill${sPct > 85 ? " is-warn" : ""}" style="width:${sPct}%"></div></div>
+          <div>
+            <button id="btn-sit-stand" class="np-btn mini is-primary">${icon("chair", 11)} 起身活动了（重置计时）</button>
+          </div>
+        </div>
+        <div class="health-viz-box" style="cursor:default">
+          <div class="bat-ring-wrap" style="width:78px;height:78px">
+            ${buildRingSvg(sPct, 78, 6.5, sPct > 85 ? "var(--np-warn)" : "var(--np-accent-2)", true)}
+            <div class="bat-ring-center">
+              ${icon("chair", 16)}
+              <span class="np-mono" style="font-size:10px;font-weight:700;margin-top:2px">${sPct}%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  card.innerHTML = `${headerHtml}${bodyHtml}`;
+
+  card.querySelectorAll<HTMLButtonElement>("[data-health-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.healthTab as "water" | "sedentary";
+      if (next) {
+        healthSubTab = next;
+        renderHealthCard(card, mod, true);
+      }
+    });
+  });
+  card.querySelector("#btn-water-drink")?.addEventListener("click", () => {
+    capMascot.react("happy");
+    headerMascot.react("happy");
+    void invoke("health_action", { action: "drink_water" });
+  });
+  card.querySelector("#btn-water-undo")?.addEventListener("click", () => {
+    void invoke("health_action", { action: "undo_water" });
+  });
+  card.querySelector("#water-viz-toggle")?.addEventListener("click", () => {
+    waterChartMode = waterChartMode === "ring" ? "chart" : "ring";
+    renderHealthCard(card, mod, true);
+  });
+  card.querySelector("#btn-sit-stand")?.addEventListener("click", () => {
+    capMascot.react("happy");
+    headerMascot.react("happy");
+    void invoke("health_action", { action: "stand_up" });
+  });
+}
+
+/* ================================================================
+   6. CLIPBOARD & SHELF CARD (Compact Grid + 5-Col Shelf & 2-Step Confirm)
+   ================================================================ */
+
+function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const data = getModuleData<ClipboardShelfPayload>(mod);
+  const clips = data?.clips ?? [];
+  const shelf = data?.shelf ?? [];
+
+  if (!fullPage) {
+    card.classList.add("compact-card");
+    const itemsHtml =
+      clips.length === 0
+        ? `<div class="muted">暂无剪贴板记录 · 拖入文件可暂存</div>`
+        : `<div class="dev-list">${clips
+            .slice(0, 3)
+            .map(
+              (c) => `<div class="clip-row" data-clip-copy="${c.id}" title="点击复制">
+                ${icon(c.kind === "image" ? "image" : "fileText", 11)}
+                <div class="clip-preview">${escapeHtml(c.preview)}</div>
+              </div>`
+            )
+            .join("")}</div>`;
+    card.innerHTML = `
+      ${compactTitleBar(mod, "clipboard", "剪贴板与暂存架", `<span class="np-tag">${clips.length} / ${shelf.length}</span>`)}
+      ${itemsHtml}
+    `;
+    bindCompactExpand(card);
+    card.querySelectorAll<HTMLElement>("[data-clip-copy]").forEach((row) => {
+      row.addEventListener("click", () => {
+        const id = Number(row.dataset.clipCopy);
+        void invoke("clipboard_copy_item", { id }).then(() => {
+          capMascot.react("happy");
+          headerMascot.react("happy");
+        });
+      });
+    });
+    return;
+  }
+
+  const existingSearch = card.querySelector<HTMLInputElement>("#clip-search-input");
+  const keepFocus = existingSearch && document.activeElement === existingSearch;
+  const selStart = existingSearch?.selectionStart ?? null;
+  const searchVal = existingSearch ? existingSearch.value : data?.search_query ?? "";
+
+  const now = Date.now();
+  const shelfConfirming = now < confirmClearShelfUntil;
+  const clipsConfirming = now < confirmClearClipsUntil;
+
+  const headerHtml = `
+    <div class="card-title">
+      <div class="seg-pills">
+        <button id="tab-shelf" class="seg-pill${clipTab === "shelf" ? " is-active" : ""}">${icon("folder", 11)} 暂存架 (${shelf.length})</button>
+        <button id="tab-clips" class="seg-pill${clipTab === "clips" ? " is-active" : ""}">${icon("clipboard", 11)} 剪贴板 (${clips.length})</button>
+      </div>
+      <div style="display:flex;gap:4px;align-items:center">
+        ${clipToast ? `<span class="np-tag is-live">${escapeHtml(clipToast)}</span>` : ""}
+        ${
+          clipTab === "clips"
+            ? `<input id="clip-search-input" class="np-input mini-input" style="width:128px" placeholder="搜索剪贴历史…" value="${escapeHtml(searchVal)}" />
+               <button id="btn-clear-clips" class="np-btn mini${clipsConfirming ? " is-danger" : ""}">${clipsConfirming ? "确认清空?" : "清空"}</button>`
+            : `<span class="muted">拖文件进岛暂存</span>
+               ${shelf.length > 0 ? `<button id="btn-clear-shelf" class="np-btn mini${shelfConfirming ? " is-danger" : ""}">${shelfConfirming ? "确认清空?" : "清空"}</button>` : ""}`
+        }
+      </div>
+    </div>
+  `;
+
+  let bodyHtml = "";
+  if (clipTab === "shelf") {
+    bodyHtml =
+      shelf.length === 0
+        ? `<div class="muted np-well" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border:1px dashed var(--np-border);border-radius:4px">
+            ${icon("folder", 22)}
+            <span>把桌面或资源管理器中的文件拖到这里</span>
+            <span style="font-size:9.5px">仅记录路径不复制原文件 · 点击直接打开</span>
+          </div>`
+        : `<div class="shelf-grid-5">${shelf
+            .map(
+              (s) => `
+              <div class="shelf-card" data-shelf-open="${escapeHtml(s.path)}" title="${escapeHtml(s.path)}">
+                <span style="color:var(--np-accent)">${icon(s.is_dir ? "folder" : "file", 20)}</span>
+                <div class="shelf-card-name">${escapeHtml(s.name)}</div>
+                <div class="muted" style="font-size:8.5px">${s.is_dir ? "文件夹" : formatBytes(s.size_bytes)}</div>
+                <div class="shelf-card-actions">
+                  <button class="shelf-act-btn" data-shelf-reveal="${escapeHtml(s.path)}" title="在文件夹中显示">${icon("externalLink", 9)}</button>
+                  <button class="shelf-act-btn" data-shelf-copy="${escapeHtml(s.path)}" title="复制路径">${icon("copy", 9)}</button>
+                  <button class="shelf-act-btn" data-shelf-del="${s.id}" title="移除">${icon("close", 9)}</button>
+                </div>
+              </div>
+            `
+            )
+            .join("")}</div>`;
+  } else {
+    bodyHtml =
+      clips.length === 0
+        ? `<div class="muted np-well" style="flex:1;display:flex;align-items:center;justify-content:center;border-radius:4px">暂无剪贴板记录 — 复制文字或截图将自动保存</div>`
+        : `<div class="clip-list">${clips
+            .slice(0, 25)
+            .map(
+              (c) => `
+              <div class="clip-row" data-clip-copy="${c.id}" title="${escapeHtml(c.text_content?.slice(0, 300) || c.preview)}">
+                ${
+                  c.kind === "image" && c.image_data_url
+                    ? `<img class="clip-thumb" src="${c.image_data_url}" alt="img" />`
+                    : `<span style="color:var(--np-ink-muted);display:inline-flex">${icon(c.kind === "image" ? "image" : "fileText", 13)}</span>`
+                }
+                <div class="clip-preview">${escapeHtml(c.preview)}</div>
+                <span class="muted np-mono" style="font-size:8.5px;flex-shrink:0">${formatRelativeTime(c.updated_at_ms)}</span>
+                <div style="display:flex;gap:3px">
+                  <button class="np-btn mini${c.pinned ? " is-active" : ""}" data-clip-pin="${c.id}" title="${c.pinned ? "取消置顶" : "置顶"}">${icon("pin", 10)}</button>
+                  <button class="np-btn mini" data-clip-del="${c.id}" title="删除">${icon("close", 10)}</button>
+                </div>
+              </div>
+            `
+            )
+            .join("")}</div>`;
+  }
+
+  card.innerHTML = `${headerHtml}${bodyHtml}`;
+
+  card.querySelector("#tab-clips")?.addEventListener("click", () => {
+    clipTab = "clips";
+    renderClipboardShelfCard(card, mod, true);
+  });
+  card.querySelector("#tab-shelf")?.addEventListener("click", () => {
+    clipTab = "shelf";
+    renderClipboardShelfCard(card, mod, true);
+  });
+
+  const searchInput = card.querySelector<HTMLInputElement>("#clip-search-input");
+  if (keepFocus && searchInput) {
+    searchInput.focus();
+    if (selStart !== null) {
+      searchInput.setSelectionRange(selStart, selStart);
+    }
+  }
+  searchInput?.addEventListener("input", () => {
+    void invoke("clipboard_search", { query: searchInput.value });
+  });
+
+  card.querySelector("#btn-clear-clips")?.addEventListener("click", () => {
+    if (Date.now() < confirmClearClipsUntil) {
+      confirmClearClipsUntil = 0;
+      void invoke("clipboard_clear_recent");
+    } else {
+      confirmClearClipsUntil = Date.now() + 3000;
+      renderClipboardShelfCard(card, mod, true);
+      window.setTimeout(() => {
+        if (Date.now() >= confirmClearClipsUntil && confirmClearClipsUntil > 0) {
+          confirmClearClipsUntil = 0;
+          renderClipboardShelfCard(card, mod, true);
+        }
+      }, 3100);
+    }
+  });
+
+  card.querySelector("#btn-clear-shelf")?.addEventListener("click", () => {
+    if (Date.now() < confirmClearShelfUntil) {
+      confirmClearShelfUntil = 0;
+      void invoke("shelf_clear_all");
+    } else {
+      confirmClearShelfUntil = Date.now() + 3000;
+      renderClipboardShelfCard(card, mod, true);
+      window.setTimeout(() => {
+        if (Date.now() >= confirmClearShelfUntil && confirmClearShelfUntil > 0) {
+          confirmClearShelfUntil = 0;
+          renderClipboardShelfCard(card, mod, true);
+        }
+      }, 3100);
+    }
+  });
+
+  card.querySelectorAll<HTMLElement>("[data-clip-copy]").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      const id = Number(row.dataset.clipCopy);
+      void invoke("clipboard_copy_item", { id }).then(() => {
+        capMascot.react("happy");
+        headerMascot.react("happy");
+        clipToast = "COPIED";
+        renderClipboardShelfCard(card, mod, true);
+        window.setTimeout(() => {
+          clipToast = "";
+          renderClipboardShelfCard(card, mod, true);
+        }, 1200);
+      });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-clip-pin]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void invoke("clipboard_toggle_pin", { id: Number(btn.dataset.clipPin) });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-clip-del]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void invoke("clipboard_delete_item", { id: Number(btn.dataset.clipDel) });
+    });
+  });
+
+  card.querySelectorAll<HTMLElement>("[data-shelf-open]").forEach((tile) => {
+    tile.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      const path = tile.dataset.shelfOpen;
+      if (path) void invoke("shelf_open_item", { path });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-shelf-reveal]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const path = btn.dataset.shelfReveal;
+      if (path) void invoke("shelf_reveal_item", { path });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-shelf-copy]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const path = btn.dataset.shelfCopy;
+      if (path) {
+        void navigator.clipboard.writeText(path).then(() => {
+          clipToast = "PATH COPIED";
+          renderClipboardShelfCard(card, mod, true);
+          window.setTimeout(() => {
+            clipToast = "";
+            renderClipboardShelfCard(card, mod, true);
+          }, 1200);
+        });
+      }
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-shelf-del]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void invoke("shelf_remove_item", { id: Number(btn.dataset.shelfDel) });
+    });
+  });
+}
+
+/* ================================================================
+   CARD ROUTING & PAGER FOOTER
+   ================================================================ */
+
+function ensureCardContainers(enabledModules: ModuleStatus[]) {
+  const key = enabledModules.map((m) => m.manifest.id).join(",");
+  if (key === lastRenderedModuleIds && enabledModules.length > 0) {
+    return;
+  }
+  lastRenderedModuleIds = key;
+
+  if (enabledModules.length === 0) {
+    cardsEl.innerHTML = `
+      <div class="empty-state">
+        <svg width="42" height="42" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="2.5" opacity="0.28" aria-hidden="true">
+          <circle cx="60" cy="60" r="38" stroke-dasharray="6 5"/>
+          <ellipse cx="60" cy="60" rx="52" ry="18" transform="rotate(-18 60 60)"/>
+          <circle cx="60" cy="60" r="8"/>
+        </svg>
+        <div class="np-stencil" style="color:var(--np-ink-subtle)">SUBSYSTEMS // STANDBY</div>
+        <div>当前没有启用任何功能模块（关闭的模块零后台占用）</div>
+        <button id="btn-open-store" class="np-btn is-primary">${icon("settings", 13)} 去开启功能模块</button>
+      </div>
+    `;
+    document.getElementById("btn-open-store")?.addEventListener("click", () => {
+      pinnedOpen = false;
+      updateHeaderButtonIcons();
+      void invoke("open_onboarding", { step: 2, section: "modules" });
+    });
+    return;
+  }
+
+  cardsEl.innerHTML = "";
+  for (const mod of enabledModules) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.dataset.moduleId = mod.manifest.id;
+    cardsEl.appendChild(card);
+  }
+}
+
+function currentLayoutMode(): IslandLayoutMode {
+  return state?.config.general.island_layout === "grid" ? "grid" : "single";
+}
+
+function getEnabledModules(): ModuleStatus[] {
+  if (!state) return [];
+  const order = state.config.general.page_order ?? [];
+  const enabled = state.modules.filter((m) => !m.manifest.coming_soon && m.enabled);
+  if (order.length === 0) return enabled;
+  const rank = new Map(order.map((id, i) => [id, i]));
+  return [...enabled].sort((a, b) => (rank.get(a.manifest.id) ?? 99) - (rank.get(b.manifest.id) ?? 99));
+}
+
+function moduleTabIcon(moduleId: string): IconName {
+  switch (moduleId) {
+    case "sysinfo":
+      return "cpu";
+    case "wireless-battery":
+      return "battery";
+    case "media-smtc":
+      return "music";
+    case "weather":
+      return "sun";
+    case "pomodoro-focus":
+      return "timer";
+    case "health-reminder":
+      return "droplet";
+    case "clipboard-shelf":
+      return "clipboard";
+    default:
+      return "spark";
+  }
+}
+
+function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  card.classList.toggle("compact-card", !fullPage);
+  switch (mod.manifest.id) {
+    case "sysinfo":
+      renderSysinfoCard(card, mod, fullPage);
+      break;
+    case "wireless-battery":
+      renderBatteryCard(card, mod, fullPage);
+      break;
+    case "media-smtc":
+      renderMediaCard(card, mod, fullPage);
+      break;
+    case "weather":
+      renderWeatherCard(card, mod, fullPage);
+      break;
+    case "pomodoro-focus":
+      renderPomodoroCard(card, mod, fullPage);
+      break;
+    case "health-reminder":
+      renderHealthCard(card, mod, fullPage);
+      break;
+    case "clipboard-shelf":
+      renderClipboardShelfCard(card, mod, fullPage);
+      break;
+    default:
+      break;
+  }
+}
+
+function renderCard(mod: ModuleStatus) {
+  const card = cardsEl.querySelector<HTMLElement>(`.card[data-module-id="${mod.manifest.id}"]`);
+  if (!card) return;
+  renderCardInto(card, mod, false);
+}
+
+function renderPagerFooter(enabledModules: ModuleStatus[], activeId: string) {
+  const showShortcuts = state?.config.general.show_page_shortcuts !== false;
+  const key = `${enabledModules.map((m) => m.manifest.id).join(",")}|${activeId}|${showShortcuts}`;
+  if (key === lastPagerFooterKey) {
+    return;
+  }
+  lastPagerFooterKey = key;
+
+  if (enabledModules.length <= 1) {
+    pagerFooter.style.display = "none";
+    pagerFooter.innerHTML = "";
+    return;
+  }
+
+  pagerFooter.style.display = "flex";
+  const dotsHtml = enabledModules
+    .map(
+      (m) =>
+        `<button class="pager-dot${m.manifest.id === activeId ? " is-active" : ""}" data-page-id="${escapeHtml(m.manifest.id)}" title="${escapeHtml(m.manifest.name)}"></button>`
+    )
+    .join("");
+  const tabsHtml = showShortcuts
+    ? enabledModules
+        .map(
+          (m) =>
+            `<button class="pager-tab-btn${m.manifest.id === activeId ? " is-active" : ""}" data-page-id="${escapeHtml(m.manifest.id)}" title="${escapeHtml(m.manifest.name)}">${icon(moduleTabIcon(m.manifest.id), 12)}</button>`
+        )
+        .join("")
+    : "";
+
+  pagerFooter.innerHTML = showShortcuts
+    ? `<div class="pager-dots">${dotsHtml}</div><span class="pager-sep" aria-hidden="true"></span><div class="pager-shortcuts">${tabsHtml}</div>`
+    : `<div class="pager-dots">${dotsHtml}</div>`;
+
+  pagerFooter.querySelectorAll<HTMLButtonElement>("[data-page-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.pageId;
+      if (targetId) {
+        jumpPagerTo(targetId);
+      }
+    });
+  });
+}
+
+function animatePagerSlide(dir: 1 | -1) {
+  pagerCard.getAnimations().forEach((a) => a.cancel());
+  pagerCard.animate(
+    [
+      { opacity: 0.25, transform: `translate3d(${dir * 26}px, 0, 0)` },
+      { opacity: 1, transform: "translate3d(0, 0, 0)" },
+    ],
+    { duration: 220, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+  );
+}
+
+function jumpPagerTo(targetId: string, dirHint?: 1 | -1) {
+  const enabledModules = getEnabledModules();
+  if (enabledModules.length === 0) return;
+  const curIdx = enabledModules.findIndex((m) => m.manifest.id === activePageModuleId);
+  const nextIdx = enabledModules.findIndex((m) => m.manifest.id === targetId);
+  if (nextIdx < 0 || nextIdx === curIdx) return;
+  const dir: 1 | -1 = dirHint ?? (curIdx >= 0 && nextIdx < curIdx ? -1 : 1);
+  activePageModuleId = targetId;
+  renderCards();
+  animatePagerSlide(dir);
+}
+
+function turnPager(dir: 1 | -1) {
+  const enabledModules = getEnabledModules();
+  if (enabledModules.length < 2) return;
+  const curIdx = Math.max(
+    0,
+    enabledModules.findIndex((m) => m.manifest.id === activePageModuleId)
+  );
+  const nextIdx = (curIdx + dir + enabledModules.length) % enabledModules.length;
+  jumpPagerTo(enabledModules[nextIdx].manifest.id, dir);
+}
+
+function renderCards(onlyModuleId?: string) {
+  if (!state) return;
+  const enabledModules = getEnabledModules();
+  const layout = currentLayoutMode();
+  shell.dataset.layout = layout;
+
+  if (enabledModules.length === 0 || layout === "grid") {
+    pagerShell.style.display = "none";
+    cardsEl.style.display = "grid";
+    ensureCardContainers(enabledModules);
+    for (const mod of enabledModules) {
+      if (!onlyModuleId || mod.manifest.id === onlyModuleId) {
+        renderCard(mod);
+      }
+    }
+  } else {
+    cardsEl.style.display = "none";
+    pagerShell.style.display = "flex";
+    const activeMod =
+      enabledModules.find((m) => m.manifest.id === activePageModuleId) ?? enabledModules[0];
+    activePageModuleId = activeMod.manifest.id;
+
+    const showArrows = enabledModules.length > 1 && !state.config.general.hide_page_arrows;
+    pagerPrev.style.display = showArrows ? "inline-flex" : "none";
+    pagerNext.style.display = showArrows ? "inline-flex" : "none";
+    renderPagerFooter(enabledModules, activeMod.manifest.id);
+
+    if (!onlyModuleId || onlyModuleId === activeMod.manifest.id) {
+      pagerCard.dataset.moduleId = activeMod.manifest.id;
+      renderCardInto(pagerCard, activeMod, true);
+    }
+  }
+
+  updateCapsuleClockAndChips();
+  syncOpenPanelSize();
+}
+
+/* ================================================================
+   Daozai-style Second-Order Damped Spring & Two-Stage Morph Engine
+   ================================================================ */
+
+const CAPSULE_HORIZ = { w: 284, h: 32 };
+const CAPSULE_VERT = { w: 36, h: 168 };
+let dynamicCapsuleHorizW = 220;
+let dynamicCapsuleVertH = 168;
+let sentWindowHorizW = CAPSULE_HORIZ.w;
+let sentWindowVertH = CAPSULE_VERT.h;
+let pendingWindowShrink = false;
+const PANEL_SIZE = { w: 480, h: 252 };
+const CANVAS_OPEN = { w: 592, h: 404 };
+const MODULE_PANEL_HEIGHTS: Record<string, number> = {
+  sysinfo: 368,
+  weather: 296,
+  "clipboard-shelf": 288,
+  "wireless-battery": 268,
+  "media-smtc": 252,
+  "pomodoro-focus": 252,
+  "health-reminder": 252,
+};
+const SWELL_RATIO = { along: 1.09, thick: 1.22 };
+const SPRING_OPEN_W = { k: 330, zeta: 0.70 };
+const SPRING_OPEN_H = { k: 290, zeta: 0.74 };
+const SPRING_CLOSE = { k: 620, zeta: 1.0 };
+const SPRING_SWELL = { k: 420, zeta: 0.80 };
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function smoothstep(a: number, b: number, x: number): number {
+  const d = b - a;
+  const t = Math.abs(d) < 1e-6 ? (x >= b ? 1 : 0) : clamp01((x - a) / d);
+  return t * t * (3 - 2 * t);
+}
+
+class Spring {
+  pos: number;
+  vel = 0;
+  target: number;
+  private k = 0;
+  private c = 0;
+
+  constructor(value: number, stiffness: number, zeta: number) {
+    this.pos = value;
+    this.target = value;
+    this.tune(stiffness, zeta);
+  }
+
+  tune(stiffness: number, zeta: number) {
+    this.k = stiffness;
+    this.c = 2 * zeta * Math.sqrt(stiffness);
+  }
+
+  snap(value: number) {
+    this.pos = value;
+    this.target = value;
+    this.vel = 0;
+  }
+
+  step(dt: number) {
+    const clamped = Math.max(0, Math.min(0.1, dt));
+    const n = Math.max(1, Math.ceil(clamped * 480));
+    const h = clamped / n;
+    for (let i = 0; i < n; i++) {
+      const a = -this.k * (this.pos - this.target) - this.c * this.vel;
+      this.vel += a * h;
+      this.pos += this.vel * h;
+    }
+  }
+
+  settled(scale: number): boolean {
+    return (
+      Math.abs(this.pos - this.target) < 0.002 * scale &&
+      Math.abs(this.vel) < 0.02 * scale
+    );
+  }
+}
+
+type MorphPhase = "collapsed" | "swell" | "opening" | "open" | "collapsing";
+
+let morphPhase: MorphPhase = "collapsed";
+let pendingClickKick = false;
+let morphRafId: number | null = null;
+let lastFrameTime = 0;
+let capsuleAnchorInOpen: { x: number; y: number } | null = null;
+
+function currentEdge(): DockEdge {
+  return ((shell.dataset.edge as DockEdge) || "top") as DockEdge;
+}
+
+function isMinimalVisual(): boolean {
+  if (petAnchored) return false;
+  return Boolean(state?.config.general.minimal_capsule || autoAvoiding);
+}
+
+function capsuleBaseSize(edge: DockEdge): { w: number; h: number } {
+  return edge === "left" || edge === "right"
+    ? { w: CAPSULE_VERT.w, h: dynamicCapsuleVertH }
+    : { w: dynamicCapsuleHorizW, h: CAPSULE_HORIZ.h };
+}
+
+function collapsedRestRect(edge: DockEdge): { x: number; y: number; w: number; h: number } {
+  if (isMinimalVisual()) {
+    switch (edge) {
+      case "top":
+        return { x: Math.max(18, (sentWindowHorizW + 36 - 124) * 0.5), y: 6, w: 124, h: 7 };
+      case "bottom":
+        return { x: Math.max(18, (sentWindowHorizW + 36 - 124) * 0.5), y: 39, w: 124, h: 7 };
+      case "left":
+        return { x: 6, y: Math.max(18, (sentWindowVertH + 36 - 100) * 0.5), w: 7, h: 100 };
+      case "right":
+        return { x: 45, y: Math.max(18, (sentWindowVertH + 36 - 100) * 0.5), w: 7, h: 100 };
+    }
+  }
+  switch (edge) {
+    case "top":
+      return { x: 18, y: 6, w: dynamicCapsuleHorizW, h: CAPSULE_HORIZ.h };
+    case "bottom":
+      return { x: 18, y: 14, w: dynamicCapsuleHorizW, h: CAPSULE_HORIZ.h };
+    case "left":
+      return { x: 6, y: 18, w: CAPSULE_VERT.w, h: dynamicCapsuleVertH };
+    case "right":
+      return { x: 16, y: 18, w: CAPSULE_VERT.w, h: dynamicCapsuleVertH };
+  }
+}
+
+function syncDynamicCapsuleSize() {
+  if (!state) return;
+  const edge = currentEdge();
+  const isSide = edge === "left" || edge === "right";
+  const trackRect = capsuleTrack.getBoundingClientRect();
+  const rawW = Math.max(capsuleTrack.scrollWidth, trackRect.width);
+  const rawH = Math.max(capsuleTrack.scrollHeight, trackRect.height);
+  if (rawW <= 2 && rawH <= 2) return;
+
+  const measuredW = isSide
+    ? dynamicCapsuleHorizW
+    : Math.max(140, Math.min(556, Math.ceil(rawW + 20)));
+  const measuredH = isSide
+    ? Math.max(128, Math.min(368, Math.ceil(rawH + 18)))
+    : dynamicCapsuleVertH;
+
+  if (
+    Math.abs(measuredW - dynamicCapsuleHorizW) < 2 &&
+    Math.abs(measuredH - dynamicCapsuleVertH) < 2
+  ) {
+    return;
+  }
+
+  dynamicCapsuleHorizW = measuredW;
+  dynamicCapsuleVertH = measuredH;
+
+  if (petAnchored || isMinimalVisual()) {
+    return;
+  }
+
+  if (morphPhase !== "collapsed") {
+    sentWindowHorizW = dynamicCapsuleHorizW;
+    sentWindowVertH = dynamicCapsuleVertH;
+    pendingWindowShrink = false;
+    void invoke("resize_island_capsule", {
+      horizVisW: dynamicCapsuleHorizW,
+      vertVisH: dynamicCapsuleVertH,
+    }).catch(() => {});
+    return;
+  }
+
+  if (!isSide) {
+    const growing = measuredW > sentWindowHorizW;
+    if (growing) {
+      xSpring.pos += (measuredW - sentWindowHorizW) * 0.5;
+      sentWindowHorizW = measuredW;
+      pendingWindowShrink = false;
+      void invoke("resize_island_capsule", {
+        horizVisW: measuredW,
+        vertVisH: dynamicCapsuleVertH,
+      }).catch(() => {});
+      xSpring.tune(380, 0.86);
+      wSpring.tune(380, 0.86);
+      xSpring.target = 18;
+      wSpring.target = measuredW;
+      ensureMorphLoop();
+    } else {
+      pendingWindowShrink = true;
+      xSpring.tune(380, 0.86);
+      wSpring.tune(380, 0.86);
+      xSpring.target = 18 + (sentWindowHorizW - measuredW) * 0.5;
+      wSpring.target = measuredW;
+      ensureMorphLoop();
+    }
+  } else {
+    const growing = measuredH > sentWindowVertH;
+    if (growing) {
+      ySpring.pos += (measuredH - sentWindowVertH) * 0.5;
+      sentWindowVertH = measuredH;
+      pendingWindowShrink = false;
+      void invoke("resize_island_capsule", {
+        horizVisW: dynamicCapsuleHorizW,
+        vertVisH: measuredH,
+      }).catch(() => {});
+      ySpring.tune(380, 0.86);
+      hSpring.tune(380, 0.86);
+      ySpring.target = 18;
+      hSpring.target = measuredH;
+      ensureMorphLoop();
+    } else {
+      pendingWindowShrink = true;
+      ySpring.tune(380, 0.86);
+      hSpring.tune(380, 0.86);
+      ySpring.target = 18 + (sentWindowVertH - measuredH) * 0.5;
+      hSpring.target = measuredH;
+      ensureMorphLoop();
+    }
+  }
+}
+
+function currentPanelSize(): { w: number; h: number } {
+  if (currentLayoutMode() === "grid") {
+    return { w: PANEL_SIZE.w, h: Math.min(CANVAS_OPEN.h - 12, 312) };
+  }
+  let h = PANEL_SIZE.h;
+  if (activePageModuleId) {
+    if (activePageModuleId === "media-smtc") {
+      h = mediaLyricsSplit ? 284 : (MODULE_PANEL_HEIGHTS["media-smtc"] ?? PANEL_SIZE.h);
+    } else {
+      h = MODULE_PANEL_HEIGHTS[activePageModuleId] ?? PANEL_SIZE.h;
+    }
+  }
+  return { w: PANEL_SIZE.w, h: Math.min(CANVAS_OPEN.h - 12, h) };
+}
+
+function openTargetRect(edge: DockEdge): { x: number; y: number; w: number; h: number } {
+  const panel = currentPanelSize();
+  switch (edge) {
+    case "top":
+      return { x: 56, y: 6, w: panel.w, h: panel.h };
+    case "bottom":
+      return { x: 56, y: CANVAS_OPEN.h - 6 - panel.h, w: panel.w, h: panel.h };
+    case "left":
+      return { x: 6, y: (CANVAS_OPEN.h - panel.h) * 0.5, w: panel.w, h: panel.h };
+    case "right":
+      return {
+        x: CANVAS_OPEN.w - 6 - panel.w,
+        y: (CANVAS_OPEN.h - panel.h) * 0.5,
+        w: panel.w,
+        h: panel.h,
+      };
+  }
+}
+
+function syncOpenPanelSize() {
+  if (morphPhase !== "open" && morphPhase !== "opening") return;
+  const target = openTargetRect(currentEdge());
+  const changed =
+    Math.abs(xSpring.target - target.x) > 0.5 ||
+    Math.abs(ySpring.target - target.y) > 0.5 ||
+    Math.abs(wSpring.target - target.w) > 0.5 ||
+    Math.abs(hSpring.target - target.h) > 0.5;
+  if (!changed) return;
+
+  xSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
+  wSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
+  ySpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
+  hSpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
+  xSpring.target = target.x;
+  ySpring.target = target.y;
+  wSpring.target = target.w;
+  hSpring.target = target.h;
+  ensureMorphLoop();
+}
+
+function defaultCapsuleInOpen(edge: DockEdge): { x: number; y: number } {
+  switch (edge) {
+    case "top":
+      return { x: (CANVAS_OPEN.w - dynamicCapsuleHorizW) * 0.5, y: 6 };
+    case "bottom":
+      return {
+        x: (CANVAS_OPEN.w - dynamicCapsuleHorizW) * 0.5,
+        y: CANVAS_OPEN.h - 6 - CAPSULE_HORIZ.h,
+      };
+    case "left":
+      return { x: 6, y: (CANVAS_OPEN.h - dynamicCapsuleVertH) * 0.5 };
+    case "right":
+      return {
+        x: CANVAS_OPEN.w - 6 - CAPSULE_VERT.w,
+        y: (CANVAS_OPEN.h - dynamicCapsuleVertH) * 0.5,
+      };
+  }
+}
+
+function swelledRect(
+  base: { x: number; y: number; w: number; h: number },
+  edge: DockEdge
+): { x: number; y: number; w: number; h: number } {
+  const alongRatio = isMinimalVisual() ? 1.08 : SWELL_RATIO.along;
+  const thickRatio = isMinimalVisual() ? 1.45 : SWELL_RATIO.thick;
+  if (edge === "left" || edge === "right") {
+    const w = base.w * thickRatio;
+    const h = base.h + Math.min(30, base.h * (alongRatio - 1));
+    const x = edge === "left" ? base.x : base.x - (w - base.w);
+    const y = base.y - (h - base.h) * 0.5;
+    return { x, y, w, h };
+  }
+  const w = base.w + Math.min(30, base.w * (alongRatio - 1));
+  const h = base.h * thickRatio;
+  const x = base.x - (w - base.w) * 0.5;
+  const y = edge === "top" ? base.y : base.y - (h - base.h);
+  return { x, y, w, h };
+}
+
+const initRect = collapsedRestRect("top");
+const xSpring = new Spring(initRect.x, SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+const ySpring = new Spring(initRect.y, SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+const wSpring = new Spring(initRect.w, SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+const hSpring = new Spring(initRect.h, SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+
+function applyMorphDom() {
+  const edge = currentEdge();
+  const base = capsuleBaseSize(edge);
+  const target = openTargetRect(edge);
+  const w = Math.max(5, wSpring.pos);
+  const h = Math.max(5, hSpring.pos);
+  const x = xSpring.pos;
+  const y = ySpring.pos;
+
+  const isSide = edge === "left" || edge === "right";
+  const p =
+    morphPhase === "open"
+      ? 1
+      : clamp01(
+          isSide
+            ? (w - base.w) / (target.w - base.w)
+            : (h - base.h) / (target.h - base.h)
+        );
+
+  const pillRadius = Math.min(w, h) * 0.5;
+  const radius = lerp(pillRadius, 10, smoothstep(0.08, 0.72, p));
+
+  morphEl.style.left = `${x.toFixed(2)}px`;
+  morphEl.style.top = `${y.toFixed(2)}px`;
+  morphEl.style.width = `${w.toFixed(2)}px`;
+  morphEl.style.height = `${h.toFixed(2)}px`;
+  morphEl.style.borderRadius = `${radius.toFixed(2)}px`;
+  morphEl.style.setProperty("--panel-h", `${(morphPhase === "open" ? h : target.h).toFixed(2)}px`);
+  morphEl.classList.toggle("is-minimal-bar", isMinimalVisual() && p < 0.12);
+  morphEl.style.background =
+    p > 0.25 ? "var(--np-island-bg)" : "var(--np-island-capsule-bg)";
+
+  const capOpacity = 1 - smoothstep(0.04, 0.34, p);
+  const opening = morphPhase === "opening" || morphPhase === "open";
+  const reveal = opening ? smoothstep(0.45, 0.96, p) : smoothstep(0.50, 0.92, p);
+  const shiftDist = (1 - reveal) * -6;
+  const shiftX = edge === "left" ? shiftDist : edge === "right" ? -shiftDist : 0;
+  const shiftY = edge === "top" ? shiftDist : edge === "bottom" ? -shiftDist : 0;
+
+  morphEl.style.setProperty("--cap-opacity", capOpacity.toFixed(3));
+  morphEl.style.setProperty("--panel-opacity", reveal.toFixed(3));
+  morphEl.style.setProperty("--panel-shift-x", `${shiftX.toFixed(2)}px`);
+  morphEl.style.setProperty("--panel-shift-y", `${shiftY.toFixed(2)}px`);
+  morphEl.style.setProperty("--grain-opacity", (0.035 * reveal).toFixed(4));
+
+  shell.dataset.interactive = reveal > 0.65 && opening ? "true" : "false";
+  syncSideBubbleGeom(reveal, opening);
+}
+
+function ensureMorphLoop() {
+  if (morphRafId !== null) return;
+  lastFrameTime = performance.now();
+  const tick = (now: number) => {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
+
+    xSpring.step(dt);
+    ySpring.step(dt);
+    wSpring.step(dt);
+    hSpring.step(dt);
+    applyMorphDom();
+
+    const edge = currentEdge();
+    const target = openTargetRect(edge);
+    const settled =
+      xSpring.settled(120) &&
+      ySpring.settled(120) &&
+      wSpring.settled(target.w) &&
+      hSpring.settled(target.h);
+
+    if (morphPhase === "opening" && settled) {
+      morphPhase = "open";
+      syncMascotState();
+    } else if (morphPhase === "collapsing" && settled) {
+      morphPhase = "collapsed";
+      morphEl.classList.remove("is-hover-intent");
+      shell.dataset.open = "false";
+      pendingWindowShrink = false;
+      sentWindowHorizW = dynamicCapsuleHorizW;
+      sentWindowVertH = dynamicCapsuleVertH;
+      const rest = collapsedRestRect(edge);
+      xSpring.snap(rest.x);
+      ySpring.snap(rest.y);
+      wSpring.snap(rest.w);
+      hSpring.snap(rest.h);
+      applyMorphDom();
+      syncMascotState();
+      void invoke("island_collapsed");
+    } else if (morphPhase === "collapsed" && settled && pendingWindowShrink) {
+      pendingWindowShrink = false;
+      sentWindowHorizW = dynamicCapsuleHorizW;
+      sentWindowVertH = dynamicCapsuleVertH;
+      const rest = collapsedRestRect(edge);
+      xSpring.snap(rest.x);
+      ySpring.snap(rest.y);
+      wSpring.snap(rest.w);
+      hSpring.snap(rest.h);
+      applyMorphDom();
+      if (!petAnchored) {
+        void invoke("resize_island_capsule", {
+          horizVisW: dynamicCapsuleHorizW,
+          vertVisH: dynamicCapsuleVertH,
+        }).catch(() => {});
+      }
+    }
+
+    const keepRunning =
+      !settled || morphPhase === "opening" || morphPhase === "collapsing";
+    if (keepRunning) {
+      morphRafId = window.requestAnimationFrame(tick);
+    } else {
+      morphRafId = null;
+    }
+  };
+  morphRafId = window.requestAnimationFrame(tick);
+}
+
+function startStage1Swell() {
+  if (morphPhase !== "collapsed" && morphPhase !== "swell") return;
+  morphPhase = "swell";
+  morphEl.classList.add("is-hover-intent");
+  const edge = currentEdge();
+  const rest = collapsedRestRect(edge);
+  const sw = swelledRect(rest, edge);
+  xSpring.tune(SPRING_SWELL.k, SPRING_SWELL.zeta);
+  ySpring.tune(SPRING_SWELL.k, SPRING_SWELL.zeta);
+  wSpring.tune(SPRING_SWELL.k, SPRING_SWELL.zeta);
+  hSpring.tune(SPRING_SWELL.k, SPRING_SWELL.zeta);
+  xSpring.target = sw.x;
+  ySpring.target = sw.y;
+  wSpring.target = sw.w;
+  hSpring.target = sw.h;
+  ensureMorphLoop();
+}
+
+function cancelStage1Swell() {
+  if (morphPhase !== "swell") return;
+  morphPhase = "collapsed";
+  morphEl.classList.remove("is-hover-intent");
+  const rest = collapsedRestRect(currentEdge());
+  xSpring.tune(SPRING_SWELL.k, 0.88);
+  ySpring.tune(SPRING_SWELL.k, 0.88);
+  wSpring.tune(SPRING_SWELL.k, 0.88);
+  hSpring.tune(SPRING_SWELL.k, 0.88);
+  xSpring.target = rest.x;
+  ySpring.target = rest.y;
+  wSpring.target = rest.w;
+  hSpring.target = rest.h;
+  ensureMorphLoop();
+}
+
+function beginStage2Open(anchorX?: number, anchorY?: number) {
+  const edge = currentEdge();
+  const anchor =
+    anchorX !== undefined && anchorY !== undefined
+      ? { x: anchorX, y: anchorY }
+      : capsuleAnchorInOpen ?? defaultCapsuleInOpen(edge);
+  capsuleAnchorInOpen = anchor;
+
+  if (morphPhase === "opening" || morphPhase === "open") {
+    return;
+  }
+
+  const fromCollapsedWin = morphPhase === "collapsed" || morphPhase === "swell";
+  const base = capsuleBaseSize(edge);
+  if (fromCollapsedWin) {
+    const curW = wSpring.pos;
+    const curH = hSpring.pos;
+    const startX =
+      edge === "left"
+        ? anchor.x
+        : edge === "right"
+          ? anchor.x - (curW - base.w)
+          : anchor.x - (curW - base.w) * 0.5;
+    const startY =
+      edge === "top"
+        ? anchor.y
+        : edge === "bottom"
+          ? anchor.y - (curH - base.h)
+          : anchor.y - (curH - base.h) * 0.5;
+    xSpring.pos = startX;
+    ySpring.pos = startY;
+  }
+
+  morphPhase = "opening";
+  morphEl.classList.remove("is-hover-intent");
+  shell.dataset.open = "true";
+
+  const target = openTargetRect(edge);
+  xSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
+  wSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
+  ySpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
+  hSpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
+
+  xSpring.target = target.x;
+  ySpring.target = target.y;
+  wSpring.target = target.w;
+  hSpring.target = target.h;
+
+  if (pendingClickKick) {
+    pendingClickKick = false;
+    wSpring.vel = Math.max(wSpring.vel, 520);
+    hSpring.vel = Math.max(hSpring.vel, 260);
+  }
+
+  applyMorphDom();
+  syncMascotState();
+  ensureMorphLoop();
+}
+
+function beginCollapseMorph(anchorX?: number, anchorY?: number) {
+  clearTimers();
+  const edge = currentEdge();
+  if (anchorX !== undefined && anchorY !== undefined) {
+    capsuleAnchorInOpen = { x: anchorX, y: anchorY };
+  }
+  if (morphPhase === "collapsed" || morphPhase === "swell") {
+    cancelStage1Swell();
+    return;
+  }
+  if (morphPhase === "collapsing") {
+    return;
+  }
+
+  weatherPickerOpen = false;
+  morphPhase = "collapsing";
+  morphEl.classList.remove("is-hover-intent");
+  shell.dataset.open = "false";
+
+  const anchor = capsuleAnchorInOpen ?? defaultCapsuleInOpen(edge);
+  const base = capsuleBaseSize(edge);
+  const rest = collapsedRestRect(edge);
+  let targetX = anchor.x;
+  let targetY = anchor.y;
+  let targetW = base.w;
+  let targetH = base.h;
+  if (isMinimalVisual()) {
+    targetW = rest.w;
+    targetH = rest.h;
+    if (edge === "top") {
+      targetX = anchor.x + (base.w - rest.w) * 0.5;
+      targetY = 6;
+    } else if (edge === "bottom") {
+      targetX = anchor.x + (base.w - rest.w) * 0.5;
+      targetY = CANVAS_OPEN.h - 6 - rest.h;
+    } else if (edge === "left") {
+      targetX = 6;
+      targetY = anchor.y + (base.h - rest.h) * 0.5;
+    } else {
+      targetX = CANVAS_OPEN.w - 6 - rest.w;
+      targetY = anchor.y + (base.h - rest.h) * 0.5;
+    }
+  }
+
+  xSpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+  ySpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+  wSpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+  hSpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+
+  xSpring.target = targetX;
+  ySpring.target = targetY;
+  wSpring.target = targetW;
+  hSpring.target = targetH;
+
+  syncMascotState();
+  ensureMorphLoop();
+}
+
+function setOpenImmediate(open: boolean) {
+  clearTimers();
+  morphEl.classList.remove("is-hover-intent");
+  const edge = currentEdge();
+  if (!open && !petAnchored && (sentWindowHorizW !== dynamicCapsuleHorizW || sentWindowVertH !== dynamicCapsuleVertH)) {
+    pendingWindowShrink = false;
+    sentWindowHorizW = dynamicCapsuleHorizW;
+    sentWindowVertH = dynamicCapsuleVertH;
+    void invoke("resize_island_capsule", {
+      horizVisW: dynamicCapsuleHorizW,
+      vertVisH: dynamicCapsuleVertH,
+    }).catch(() => {});
+  }
+  const rect = open ? openTargetRect(edge) : collapsedRestRect(edge);
+  morphPhase = open ? "open" : "collapsed";
+  shell.dataset.open = open ? "true" : "false";
+  xSpring.snap(rect.x);
+  ySpring.snap(rect.y);
+  wSpring.snap(rect.w);
+  hSpring.snap(rect.h);
+  applyMorphDom();
+  syncHealthBadges();
+  syncMascotState();
+}
+
+function clearTimers() {
+  if (hoverExpandTimer !== null) {
+    window.clearTimeout(hoverExpandTimer);
+    hoverExpandTimer = null;
+  }
+  if (leaveCollapseTimer !== null) {
+    window.clearTimeout(leaveCollapseTimer);
+    leaveCollapseTimer = null;
+  }
+}
+
+function hasActiveTextInput(): boolean {
+  const active = document.activeElement;
+  return active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+}
+
+function bindDragGesture(el: HTMLElement, ignoreButtons: boolean) {
+  let dragCandidate: { pointerId: number; x: number; y: number; fired: boolean } | null = null;
+
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || petAnchored) return;
+    if (ignoreButtons && (e.target as HTMLElement).closest("button, svg.header-mascot")) return;
+    clearTimers();
+    capsule.classList.remove("hover-intent");
+    dragCandidate = { pointerId: e.pointerId, x: e.screenX, y: e.screenY, fired: false };
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  });
+
+  window.addEventListener(
+    "pointermove",
+    (e) => {
+      if (!dragCandidate || e.pointerId !== dragCandidate.pointerId || dragCandidate.fired) return;
+      if (Math.hypot(e.screenX - dragCandidate.x, e.screenY - dragCandidate.y) >= 5) {
+        dragCandidate.fired = true;
+        suppressCapsuleClickUntil = performance.now() + 500;
+        clearTimers();
+        capsule.classList.remove("hover-intent");
+        void invoke("begin_island_drag");
+      }
+    },
+    { passive: true }
+  );
+
+  const clearCand = (e: PointerEvent) => {
+    if (dragCandidate && e.pointerId === dragCandidate.pointerId) {
+      dragCandidate = null;
+      try {
+        if (el.hasPointerCapture(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+  window.addEventListener("pointerup", clearCand);
+  window.addEventListener("pointercancel", clearCand);
+  el.addEventListener("lostpointercapture", () => {
+    dragCandidate = null;
+  });
+}
+
+function syncCoexistenceChrome() {
+  if (!state) return;
+  const gen = state.config.general;
+  const coexist = Boolean(gen.coexistence_mode);
+  shell.dataset.minimal = isMinimalVisual() ? "true" : "false";
+  shell.dataset.mascot = gen.show_mascot_in_capsule === false ? "false" : "true";
+  shell.dataset.petAnchored = petAnchored ? "true" : "false";
+  syncClockInterval();
+  btnUndock.style.display = coexist || petAnchored ? "none" : "inline-flex";
+  capsule.title = coexist
+    ? "悬停/点击展开 · 沿屏幕边缘拖动切换停靠位置（同时显示模式）"
+    : "悬停/点击展开 · 沿边缘拖动换位 · 向屏幕内拖出变回汉堡";
+  islandHeader.title = coexist
+    ? "拖动顶部栏可沿屏幕边缘切换位置"
+    : "拖动顶部栏可移动或拖出变回汉堡";
+  edgeGrip.title = coexist
+    ? "拖动此侧边把手可沿屏幕边缘切换位置"
+    : "拖动此侧边把手可沿屏幕边缘换位或向桌面拖出变回汉堡";
+}
+
+function handleEvent(ev: AppEvent) {
+  if (!state) return;
+  switch (ev.type) {
+    case "dock_state_changed": {
+      const prevEdge = state.dock_edge;
+      state.docked = ev.payload.docked;
+      state.dock_edge = ev.payload.edge;
+      state.dock_ratio = ev.payload.ratio;
+      state.island_open = ev.payload.open;
+      petAnchored = Boolean(ev.payload.pet_anchored);
+      shell.dataset.edge = ev.payload.edge;
+      syncCoexistenceChrome();
+      if (ev.payload.capsule_x !== undefined && ev.payload.capsule_y !== undefined) {
+        capsuleAnchorInOpen = { x: ev.payload.capsule_x, y: ev.payload.capsule_y };
+      }
+      updateCapsuleClockAndChips();
+      if (petAnchored) {
+        if (ev.payload.open) {
+          beginStage2Open(ev.payload.capsule_x, ev.payload.capsule_y);
+        } else {
+          pinnedOpen = false;
+          updateHeaderButtonIcons();
+          if (morphPhase === "open" || morphPhase === "opening") {
+            beginCollapseMorph(ev.payload.capsule_x, ev.payload.capsule_y);
+          } else {
+            setOpenImmediate(false);
+          }
+        }
+        break;
+      }
+      if (!ev.payload.docked && !state.config.general.coexistence_mode) {
+        pinnedOpen = false;
+        updateHeaderButtonIcons();
+        setOpenImmediate(false);
+        break;
+      }
+      if (prevEdge !== ev.payload.edge && !ev.payload.open) {
+        setOpenImmediate(false);
+        break;
+      }
+      if (ev.payload.open) {
+        beginStage2Open(ev.payload.capsule_x, ev.payload.capsule_y);
+      } else {
+        pinnedOpen = false;
+        updateHeaderButtonIcons();
+        beginCollapseMorph(ev.payload.capsule_x, ev.payload.capsule_y);
+      }
+      break;
+    }
+    case "island_visibility_changed":
+      state.island_open = ev.payload.open;
+      if (petAnchored) {
+        if (ev.payload.open) {
+          beginStage2Open();
+        } else {
+          pinnedOpen = false;
+          updateHeaderButtonIcons();
+          if (morphPhase === "open" || morphPhase === "opening") {
+            beginCollapseMorph();
+          } else {
+            setOpenImmediate(false);
+          }
+        }
+        break;
+      }
+      if (!state.docked && !state.config.general.coexistence_mode) {
+        pinnedOpen = false;
+        updateHeaderButtonIcons();
+        setOpenImmediate(false);
+        break;
+      }
+      if (ev.payload.open) {
+        beginStage2Open();
+      } else {
+        pinnedOpen = false;
+        updateHeaderButtonIcons();
+        beginCollapseMorph();
+      }
+      break;
+    case "pet_mood_changed":
+      state.mood = ev.payload.mood;
+      if (ev.payload.mood === "happy" || ev.payload.mood === "celebrate") {
+        capMascot.react("happy");
+        headerMascot.react("happy");
+      }
+      syncMascotState();
+      break;
+    case "pet_palette_changed":
+      state.config.pet.palette = ev.payload.palette;
+      applyBurgerTheme(ev.payload.palette);
+      break;
+    case "module_data_updated":
+      state.module_data[ev.payload.module_id] = ev.payload.payload;
+      renderCards(ev.payload.module_id);
+      break;
+    case "module_state_changed": {
+      const target = state.modules.find((m) => m.manifest.id === ev.payload.module_id);
+      if (target) {
+        target.enabled = ev.payload.enabled;
+        target.running = ev.payload.running;
+      }
+      if (!ev.payload.enabled) {
+        delete state.module_data[ev.payload.module_id];
+      }
+      lastRenderedModuleIds = "";
+      renderCards();
+      break;
+    }
+    case "config_updated":
+      state.config = ev.payload.config;
+      applyBurgerTheme(state.config.pet.palette);
+      syncCoexistenceChrome();
+      if (morphPhase === "collapsed") {
+        setOpenImmediate(false);
+      }
+      lastRenderedModuleIds = "";
+      lastPagerFooterKey = "";
+      renderCards();
+      break;
+    case "cursor_gaze": {
+      const { gx, gy } = ev.payload;
+      lastInteractionAt = Date.now();
+      capMascot.setGaze(gx * 2.8, gy * 1.4);
+      headerMascot.setGaze(gx * 2.8, gy * 1.4);
+      break;
+    }
+    case "auto_avoid_state_changed":
+      autoAvoiding = Boolean(ev.payload.avoiding);
+      syncCoexistenceChrome();
+      if (morphPhase === "collapsed" || morphPhase === "swell") {
+        const rest = collapsedRestRect(currentEdge());
+        xSpring.tune(SPRING_SWELL.k, 0.88);
+        ySpring.tune(SPRING_SWELL.k, 0.88);
+        wSpring.tune(SPRING_SWELL.k, 0.88);
+        hSpring.tune(SPRING_SWELL.k, 0.88);
+        xSpring.target = rest.x;
+        ySpring.target = rest.y;
+        wSpring.target = rest.w;
+        hSpring.target = rest.h;
+        ensureMorphLoop();
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+function findScrollableAncestor(el: Element | null, boundary: HTMLElement): HTMLElement | null {
+  let cur = el;
+  while (cur && cur !== boundary) {
+    if (cur instanceof HTMLElement) {
+      const ov = getComputedStyle(cur).overflowY;
+      if ((ov === "auto" || ov === "scroll") && cur.scrollHeight > cur.clientHeight + 2) {
+        return cur;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+async function main() {
+  subscribeUiTheme(() => {
+    // CSS tokens react automatically
+  });
+
+  window.addEventListener("storage", (e) => {
+    if (
+      e.key === LS_ISLAND_LYRICS ||
+      e.key === LS_TEMP_UNIT ||
+      e.key === LS_SYS_CAPSULE_MODE ||
+      e.key === LS_LYRIC_OFFSET
+    ) {
+      updateCapsuleClockAndChips();
+      renderCards();
+    } else if (e.key === LS_DEFAULT_LYRICS_SPLIT) {
+      mediaLyricsSplit = localStorage.getItem(LS_DEFAULT_LYRICS_SPLIT) === "1";
+      renderCards("media-smtc");
+    }
+  });
+
+  if (localStorage.getItem(LS_DEFAULT_LYRICS_SPLIT) === "1") {
+    mediaLyricsSplit = true;
+  }
+
+  const markActivity = () => {
+    lastInteractionAt = Date.now();
+    syncMascotState();
+  };
+  window.addEventListener("pointerdown", markActivity, { passive: true });
+  window.addEventListener("keydown", markActivity, { passive: true });
+
+  updateHeaderButtonIcons();
+  syncClockInterval();
+
+  bindDragGesture(capsule, false);
+  bindDragGesture(edgeGrip, false);
+  bindDragGesture(islandHeader, true);
+
+  headerMascotSvg.addEventListener("click", (e) => {
+    e.stopPropagation();
+    headerMascot.react("happy");
+    capMascot.react("happy");
+    void invoke("report_pet_interaction", { action: "poke" });
+  });
+
+  morphEl.addEventListener("mousemove", (e) => {
+    const activeSvg =
+      morphPhase === "open" || morphPhase === "opening" ? headerMascotSvg : capMascotSvg;
+    const rect = activeSvg.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const gx = ((e.clientX - cx) / 28);
+    const gy = ((e.clientY - cy) / 36);
+    capMascot.setGaze(gx, gy);
+    headerMascot.setGaze(gx, gy);
+  });
+
+  pagerPrev.addEventListener("click", () => turnPager(-1));
+  pagerNext.addEventListener("click", () => turnPager(1));
+  pagerShell.addEventListener(
+    "wheel",
+    (e) => {
+      if (currentLayoutMode() !== "single") return;
+      const target = e.target as Element | null;
+      const scrollBox = findScrollableAncestor(target, pagerShell);
+      if (scrollBox && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+        return;
+      }
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(delta) < 12) return;
+      const now = performance.now();
+      if (now - lastWheelTurnAt < 220) return;
+      lastWheelTurnAt = now;
+      turnPager(delta > 0 ? 1 : -1);
+    },
+    { passive: true }
+  );
+
+  morphEl.addEventListener("mouseenter", () => {
+    markActivity();
+    capMascot.setHovered(true);
+    headerMascot.setHovered(true);
+    if (leaveCollapseTimer !== null) {
+      window.clearTimeout(leaveCollapseTimer);
+      leaveCollapseTimer = null;
+    }
+    if (morphPhase === "collapsing") {
+      void invoke("expand_island");
+      return;
+    }
+    if (morphPhase === "open" || morphPhase === "opening") {
+      return;
+    }
+    startStage1Swell();
+    if (hoverExpandTimer !== null) window.clearTimeout(hoverExpandTimer);
+    hoverExpandTimer = window.setTimeout(() => {
+      hoverExpandTimer = null;
+      void invoke("expand_island");
+    }, 200);
+  });
+
+  morphEl.addEventListener("mouseleave", () => {
+    capMascot.setHovered(false);
+    headerMascot.setHovered(false);
+    if (hoverExpandTimer !== null) {
+      window.clearTimeout(hoverExpandTimer);
+      hoverExpandTimer = null;
+    }
+    if (morphPhase === "swell") {
+      cancelStage1Swell();
+      if (!petAnchored) return;
+    }
+    if (petAnchored && !pinnedOpen && !hasActiveTextInput()) {
+      if (leaveCollapseTimer !== null) window.clearTimeout(leaveCollapseTimer);
+      leaveCollapseTimer = window.setTimeout(() => {
+        leaveCollapseTimer = null;
+        if (petAnchored && !pinnedOpen && !hasActiveTextInput()) {
+          void invoke("hover_hide_pet_island", { force: false });
+        }
+      }, 260);
+      return;
+    }
+    if ((morphPhase === "open" || morphPhase === "opening") && !pinnedOpen && !hasActiveTextInput()) {
+      if (leaveCollapseTimer !== null) window.clearTimeout(leaveCollapseTimer);
+      leaveCollapseTimer = window.setTimeout(() => {
+        leaveCollapseTimer = null;
+        if (!pinnedOpen && !hasActiveTextInput()) {
+          void invoke("collapse_island");
+        }
+      }, 150);
+    }
+  });
+
+  capHealthBadges.addEventListener("mouseenter", () => {
+    if (hoverExpandTimer !== null) {
+      window.clearTimeout(hoverExpandTimer);
+      hoverExpandTimer = null;
+    }
+    if (morphPhase === "swell") {
+      cancelStage1Swell();
+    }
+  });
+
+  capHealthBadges.addEventListener("mouseleave", () => {
+    if (morphPhase === "collapsed" && hoverExpandTimer === null) {
+      startStage1Swell();
+      hoverExpandTimer = window.setTimeout(() => {
+        hoverExpandTimer = null;
+        void invoke("expand_island");
+      }, 200);
+    }
+  });
+
+  healthSideBubble.addEventListener("mouseenter", () => {
+    markActivity();
+    if (leaveCollapseTimer !== null) {
+      window.clearTimeout(leaveCollapseTimer);
+      leaveCollapseTimer = null;
+    }
+  });
+
+  healthSideBubble.addEventListener("mouseleave", () => {
+    if (petAnchored && !pinnedOpen && !hasActiveTextInput()) {
+      if (leaveCollapseTimer !== null) window.clearTimeout(leaveCollapseTimer);
+      leaveCollapseTimer = window.setTimeout(() => {
+        leaveCollapseTimer = null;
+        if (petAnchored && !pinnedOpen && !hasActiveTextInput()) {
+          void invoke("hover_hide_pet_island", { force: false });
+        }
+      }, 260);
+      return;
+    }
+    if ((morphPhase === "open" || morphPhase === "opening") && !pinnedOpen && !hasActiveTextInput()) {
+      if (leaveCollapseTimer !== null) window.clearTimeout(leaveCollapseTimer);
+      leaveCollapseTimer = window.setTimeout(() => {
+        leaveCollapseTimer = null;
+        if (!pinnedOpen && !hasActiveTextInput()) {
+          void invoke("collapse_island");
+        }
+      }, 150);
+    }
+  });
+
+  capsule.addEventListener("click", () => {
+    if (performance.now() < suppressCapsuleClickUntil) return;
+    clearTimers();
+    pendingClickKick = true;
+    void invoke("expand_island");
+  });
+
+  btnPin.addEventListener("click", () => {
+    pinnedOpen = !pinnedOpen;
+    updateHeaderButtonIcons();
+  });
+
+  window.addEventListener("contextmenu", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+      e.preventDefault();
+    }
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      void invoke("set_island_input_active", { active: true });
+    }
+  });
+
+  document.addEventListener("focusout", () => {
+    window.setTimeout(() => {
+      if (!hasActiveTextInput()) {
+        void invoke("set_island_input_active", { active: false });
+      }
+    }, 0);
+  });
+
+  btnModules.addEventListener("click", () => {
+    pinnedOpen = false;
+    updateHeaderButtonIcons();
+    const section = currentLayoutMode() === "single" && activePageModuleId ? activePageModuleId : "modules";
+    void invoke("open_onboarding", { step: 2, section });
+  });
+
+  btnUndock.addEventListener("click", () => {
+    pinnedOpen = false;
+    updateHeaderButtonIcons();
+    void invoke("undock_to_pet");
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (weatherPickerOpen) {
+        weatherPickerOpen = false;
+        renderCards("weather");
+        return;
+      }
+      pinnedOpen = false;
+      updateHeaderButtonIcons();
+      void invoke("collapse_island");
+    } else if (
+      currentLayoutMode() === "single" &&
+      (morphPhase === "open" || morphPhase === "opening") &&
+      !hasActiveTextInput()
+    ) {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        turnPager(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        turnPager(1);
+      }
+    }
+  });
+
+  const channel = new Channel<AppEvent>();
+  channel.onmessage = handleEvent;
+
+  state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
+  autoAvoiding = Boolean(state.auto_avoiding);
+  applyBurgerTheme(state.config.pet.palette);
+  shell.dataset.edge = state.dock_edge || "top";
+  syncCoexistenceChrome();
+  setOpenImmediate(state.island_open);
+  renderCards();
+}
+
+main().catch((err) => {
+  console.error("[hanbao-island] init error:", err);
+});

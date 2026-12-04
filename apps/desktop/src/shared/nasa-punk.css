@@ -1,0 +1,551 @@
+/* ================================================================
+   HANBAO DESKTOP // NASAPUNK DESIGN SYSTEM (PRINT + CONSOLE)
+   Default: Light Print Document (--paint #F4F3EF / --ink #20232A)
+   Secondary: Dark Console Mode (--bg-deep #0A1420 / --panel-base #15181C)
+   Accent colors follow the active burger skin (--skin-light-* / --skin-dark-*).
+   ================================================================ */
+
+:root {
+  /* §2 Base Paint & Metal Neutrals (Light Print Default) */
+  --paint: #F4F3EF;
+  --paint-alt: #E9E7E1;
+  --paper-bone: #FBFAF7;
+  --ink: #20232A;
+  --metal-light: #A8ACAF;
+  --metal-mid: #6E7378;
+  --metal-dark: #43484C;
+  --rule: rgba(67, 72, 76, 0.22);
+  --seam: rgba(67, 72, 76, 0.38);
+  --rust: #B55B24;
+
+  /* §2B Console Mode Neutrals */
+  --bg-deep: #0A1420;
+  --panel-base: #15181C;
+  --slate: #35444A;
+  --alert-amber: #E29726;
+  --equipment-cream: #D8D2C0;
+  --equipment-cream-hi: #E8E4DA;
+
+  /* Burger Skin Dynamic Defaults (teal fallback before JS init) */
+  --burger-bun: #FFFBEF;
+  --burger-lettuce: #8CBA67;
+  --burger-accent: #32667B;
+  --burger-grad-0: #8CBA67;
+  --burger-grad-1: #529B7B;
+  --burger-grad-2: #32667B;
+  --burger-arc-gradient: linear-gradient(90deg, #8CBA67 0%, #529B7B 52%, #32667B 100%);
+
+  --skin-light-accent: #2D6670;
+  --skin-light-accent-2: #588C54;
+  --skin-light-soft: rgba(45, 102, 112, 0.10);
+  --skin-light-border: rgba(45, 102, 112, 0.45);
+
+  --skin-dark-accent: #8CBA67;
+  --skin-dark-accent-2: #5EB5A6;
+  --skin-dark-soft: rgba(140, 186, 103, 0.14);
+  --skin-dark-border: rgba(140, 186, 103, 0.55);
+
+  /* §3 Typography */
+  --font-head: "Helvetica Neue", Helvetica, Arial, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
+  --font-body: "Segoe UI Variable", "Microsoft YaHei UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+
+  /* §2 Motion */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --dur-enter: 240ms;
+  --dur-exit: 180ms;
+
+  /* Inline SVG noise & grunge masks (zero external requests) */
+  --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+  --grunge: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.55' numOctaves='3' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.92 0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23g)'/%3E%3C/svg%3E");
+
+  /* Semantic UI Mapping — Default: Light Print Document */
+  --np-bg-chassis: var(--paint);
+  --np-bg-panel: var(--paint-alt);
+  --np-bg-card: var(--paper-bone);
+  --np-bg-card-soft: rgba(233, 231, 225, 0.72);
+  --np-bg-well: #EAE7DF;
+  --np-bg-docbar: var(--metal-dark);
+  --np-ink-docbar: var(--paint-alt);
+  --np-ink: var(--ink);
+  --np-ink-strong: var(--ink);
+  --np-ink-muted: var(--metal-mid);
+  --np-ink-subtle: var(--metal-dark);
+  --np-border: var(--seam);
+  --np-border-strong: var(--ink);
+  --np-rule: var(--rule);
+
+  /* Unified Burger-Driven Accent Tokens */
+  --np-accent: var(--skin-light-accent);
+  --np-accent-2: var(--skin-light-accent-2);
+  --np-accent-soft: var(--skin-light-soft);
+  --np-accent-border: var(--skin-light-border);
+  --np-ink-on-accent: var(--paint);
+
+  --np-warn: var(--rust);
+  --np-warn-soft: rgba(181, 91, 36, 0.12);
+  --np-warn-border: rgba(181, 91, 36, 0.48);
+
+  --np-led-active: var(--np-accent);
+  --np-led-standby: var(--metal-light);
+  --np-gauge-fill: linear-gradient(90deg, var(--np-accent) 0%, var(--np-accent-2) 100%);
+  --np-gauge-track: rgba(32, 35, 42, 0.08);
+
+  --np-island-bg: rgba(244, 243, 239, 0.96);
+  --np-island-capsule-bg: rgba(244, 243, 239, 0.96);
+  --np-island-card: rgba(251, 250, 247, 0.94);
+  --np-island-shadow: 0 8px 22px rgba(32, 35, 42, 0.18), 4px 5px 0 rgba(67, 72, 76, 0.16);
+  --np-plate-shadow: 0 2px 8px rgba(32, 35, 42, 0.06), 3px 4px 0 rgba(67, 72, 76, 0.11);
+  --np-inset-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.72), inset 0 -1px 0 rgba(67, 72, 76, 0.12);
+  --np-well-shadow: inset 0 1px 3px rgba(32, 35, 42, 0.12);
+  --np-grid-line: rgba(36, 35, 31, 0.038);
+  --np-scroll-thumb: rgba(67, 72, 76, 0.28);
+}
+
+/* ================================================================
+   SECONDARY SKIN: DARK CONSOLE MODE (§2B)
+   Flat matte panels over deep-space ground; burger skin accent drives
+   active controls/readouts while alert-amber stays reserved for warnings.
+   ================================================================ */
+:root[data-np-theme="console"],
+html.np-console {
+  --np-bg-chassis: var(--bg-deep);
+  --np-bg-panel: rgba(21, 24, 28, 0.88);
+  --np-bg-card: rgba(21, 24, 28, 0.74);
+  --np-bg-card-soft: rgba(10, 20, 32, 0.56);
+  --np-bg-well: #0D141D;
+  --np-bg-docbar: #15181C;
+  --np-ink-docbar: var(--equipment-cream);
+  --np-ink: var(--equipment-cream);
+  --np-ink-strong: var(--equipment-cream-hi);
+  --np-ink-muted: rgba(216, 210, 192, 0.62);
+  --np-ink-subtle: rgba(216, 210, 192, 0.78);
+  --np-border: rgba(53, 68, 74, 0.92);
+  --np-border-strong: rgba(216, 210, 192, 0.28);
+  --np-rule: rgba(53, 68, 74, 0.65);
+
+  --np-accent: var(--skin-dark-accent);
+  --np-accent-2: var(--skin-dark-accent-2);
+  --np-accent-soft: var(--skin-dark-soft);
+  --np-accent-border: var(--skin-dark-border);
+  --np-ink-on-accent: var(--bg-deep);
+
+  --np-warn: var(--alert-amber);
+  --np-warn-soft: rgba(226, 151, 38, 0.14);
+  --np-warn-border: rgba(226, 151, 38, 0.55);
+
+  --np-led-active: var(--np-accent);
+  --np-led-standby: #2C363C;
+  --np-gauge-fill: linear-gradient(90deg, var(--np-accent) 0%, var(--np-accent-2) 100%);
+  --np-gauge-track: rgba(10, 20, 32, 0.72);
+
+  --np-island-bg: rgba(14, 21, 29, 0.94);
+  --np-island-capsule-bg: rgba(18, 24, 31, 0.94);
+  --np-island-card: rgba(21, 24, 28, 0.8);
+  --np-island-shadow: 0 10px 28px rgba(4, 8, 14, 0.58);
+  --np-plate-shadow: none;
+  --np-inset-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.55);
+  --np-well-shadow: inset 0 1px 4px rgba(4, 8, 14, 0.65);
+  --np-grid-line: rgba(216, 210, 192, 0.035);
+  --np-scroll-thumb: rgba(216, 210, 192, 0.24);
+}
+
+*:focus-visible {
+  outline: 2px solid var(--np-accent);
+  outline-offset: 2px;
+}
+
+.np-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.np-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.np-stencil {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  line-height: 1.35;
+}
+
+/* Burger-Theme Mission Ribbon (replaces noisy 4-color rainbow) */
+.np-sf-stripe {
+  height: 3.5px;
+  width: 100%;
+  flex-shrink: 0;
+  background: var(--burger-arc-gradient);
+}
+
+:root[data-np-theme="console"] .np-sf-stripe {
+  height: 2.5px;
+  opacity: 0.9;
+}
+
+/* Doc-control metadata bar */
+.np-docbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 14px;
+  background: var(--np-bg-docbar);
+  color: var(--np-ink-docbar);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--np-border);
+  flex-shrink: 0;
+}
+
+.np-docbar b {
+  color: var(--burger-bun);
+  font-weight: 700;
+}
+
+:root[data-np-theme="console"] .np-docbar b {
+  color: var(--np-accent);
+}
+
+/* Corner registration L-ticks */
+.np-ticks {
+  position: relative;
+}
+
+.np-ticks::before,
+.np-ticks::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.np-ticks::before {
+  top: 4px;
+  left: 4px;
+  border-top: 1.5px solid var(--np-ink-muted);
+  border-left: 1.5px solid var(--np-ink-muted);
+}
+
+.np-ticks::after {
+  bottom: 4px;
+  right: 4px;
+  border-bottom: 1.5px solid var(--np-ink-muted);
+  border-right: 1.5px solid var(--np-ink-muted);
+}
+
+/* Subtle rivet strip */
+.np-rivets {
+  height: 8px;
+  width: 100%;
+  pointer-events: none;
+  background-image: radial-gradient(
+    circle 2px at 10px 4px,
+    var(--metal-dark) 0 1.2px,
+    rgba(255, 255, 255, 0.55) 1.5px 2px,
+    transparent 2.4px
+  );
+  background-size: 20px 8px;
+  background-repeat: repeat-x;
+  opacity: 0.65;
+}
+
+:root[data-np-theme="console"] .np-rivets {
+  background-image: radial-gradient(
+    circle 2px at 10px 4px,
+    #10141a 0 1.2px,
+    rgba(216, 210, 192, 0.2) 1.5px 2px,
+    transparent 2.4px
+  );
+}
+
+/* Rubber Stamp — follows active burger theme accent */
+.np-stamp {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 2.5px solid var(--np-accent);
+  border-radius: 3px;
+  color: var(--np-accent);
+  font-family: var(--font-head);
+  font-weight: 800;
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  line-height: 1;
+  transform: rotate(-4deg);
+  opacity: 0.85;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+  -webkit-mask-image: var(--grunge);
+  mask-image: var(--grunge);
+  -webkit-mask-size: 120px;
+  mask-size: 120px;
+  position: relative;
+}
+
+.np-stamp::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border: 1px solid currentColor;
+  border-radius: 1px;
+}
+
+:root[data-np-theme="console"] .np-stamp {
+  mix-blend-mode: normal;
+  opacity: 0.78;
+}
+
+/* Recessed readout well */
+.np-well {
+  background: var(--np-bg-well);
+  border: 1px solid var(--np-border);
+  box-shadow: var(--np-well-shadow);
+}
+
+/* Breathing status LED (2.5s sine loop) */
+.np-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--np-led-standby);
+  border: 1px solid var(--np-border);
+  flex-shrink: 0;
+}
+
+.np-led.is-live {
+  background: var(--np-led-active);
+  border-color: transparent;
+}
+
+.np-led.is-warn {
+  background: var(--np-warn);
+  border-color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .np-led.is-breathe {
+    animation: np-breathe 2.5s ease-in-out infinite;
+  }
+}
+
+@keyframes np-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* Segmented telemetry gauge bar */
+.np-gauge {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  background: var(--np-gauge-track);
+  border: 1px solid var(--np-border);
+  overflow: hidden;
+}
+
+.np-gauge-fill {
+  height: 100%;
+  background: var(--np-gauge-fill);
+  transition: width 280ms var(--ease-out);
+}
+
+.np-gauge-fill.is-warn {
+  background: var(--np-warn);
+}
+
+.np-gauge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0 11px,
+    var(--np-bg-card) 11px 13px
+  );
+  opacity: 0.6;
+}
+
+/* Hardware buttons */
+.np-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--np-border-strong);
+  background: var(--np-bg-card);
+  color: var(--np-ink);
+  border-radius: 3px;
+  padding: 6px 12px;
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: var(--np-inset-bevel);
+  transition: background var(--dur-enter) var(--ease-out),
+    border-color var(--dur-enter) var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+
+.np-btn:hover:not(:disabled) {
+  background: var(--np-bg-panel);
+  border-color: var(--np-accent);
+}
+
+.np-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.np-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.np-btn.is-primary {
+  background: var(--np-accent);
+  border-color: var(--np-accent);
+  color: var(--np-ink-on-accent);
+  box-shadow: none;
+}
+
+.np-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+  background: var(--np-accent);
+}
+
+.np-btn.is-active {
+  background: var(--np-accent-soft);
+  border-color: var(--np-accent);
+  color: var(--np-accent);
+}
+
+/* Recessed input */
+.np-input {
+  background: var(--np-bg-well);
+  border: 1px solid var(--np-border);
+  border-radius: 3px;
+  color: var(--np-ink);
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  padding: 4px 8px;
+  box-shadow: var(--np-well-shadow);
+  outline: none;
+  transition: border-color var(--dur-enter) var(--ease-out);
+}
+
+.np-input:focus {
+  border-color: var(--np-accent);
+}
+
+.np-input::placeholder {
+  color: var(--np-ink-muted);
+}
+
+/* Telemetry tag / pill */
+.np-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--np-border);
+  border-radius: 2px;
+  background: var(--np-bg-panel);
+  color: var(--np-ink-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.np-tag.is-live {
+  border-color: var(--np-accent-border);
+  background: var(--np-accent-soft);
+  color: var(--np-accent);
+}
+
+.np-tag.is-warn {
+  border-color: var(--np-warn-border);
+  background: var(--np-warn-soft);
+  color: var(--np-warn);
+}
+
+/* Tactile mechanical switch */
+.np-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--np-border-strong);
+  border-radius: 3px;
+  background: var(--np-bg-well);
+  color: var(--np-ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-enter) var(--ease-out),
+    border-color var(--dur-enter) var(--ease-out),
+    color var(--dur-enter) var(--ease-out);
+}
+
+.np-switch:hover {
+  border-color: var(--np-accent);
+}
+
+.np-switch .np-led {
+  width: 7px;
+  height: 7px;
+}
+
+.np-switch.on {
+  background: var(--np-accent);
+  border-color: var(--np-accent);
+  color: var(--np-ink-on-accent);
+}
+
+.np-switch.on .np-led {
+  background: var(--np-ink-on-accent);
+  border-color: transparent;
+}
+
+:root[data-np-theme="console"] .np-switch.on {
+  background: var(--np-accent-soft);
+  border-color: var(--np-accent);
+  color: var(--np-accent);
+}
+
+:root[data-np-theme="console"] .np-switch.on .np-led {
+  background: var(--np-accent);
+}
+
+/* Reduced motion global kill-switch */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}

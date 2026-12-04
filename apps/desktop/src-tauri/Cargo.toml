@@ -1,0 +1,27 @@
+[package]
+name = "hanbao-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "hanbao_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+hanbao-core = { path = "../../../crates/hanbao-core" }
+hanbao-modules = { path = "../../../crates/hanbao-modules" }
+hanbao-platform = { path = "../../../crates/hanbao-platform" }
+hanbao-storage = { path = "../../../crates/hanbao-storage" }
+raw-window-handle = "0.6"
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,500 @@
+use crate::pet_window::PlatformError;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use tracing::{debug, warn};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR,
+    DWMWA_COLOR_NONE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_NCRENDERING_POLICY, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, MA_NOACTIVATE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE, WM_NCACTIVATE,
+    WM_NCCALCSIZE, WM_NCPAINT, WM_SHOWWINDOW, WM_STYLECHANGING, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
+};
+
+const ISLAND_SUBCLASS_ID: usize = 0x4842_4953; // "HBIS"
+
+static ALLOW_ISLAND_ACTIVATE: AtomicBool = AtomicBool::new(false);
+
+type ForegroundCallback = Arc<dyn Fn() + Send + Sync>;
+
+static FOREGROUND_CB: OnceLock<Mutex<Option<ForegroundCallback>>> = OnceLock::new();
+
+fn cb_slot() -> &'static Mutex<Option<ForegroundCallback>> {
+    FOREGROUND_CB.get_or_init(|| Mutex::new(None))
+}
+
+unsafe extern "system" fn on_foreground_changed(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    if event != EVENT_SYSTEM_FOREGROUND || hwnd.0.is_null() {
+        return;
+    }
+    let mut pid = 0u32;
+    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid != 0 && pid != GetCurrentProcessId() {
+        if let Ok(guard) = cb_slot().lock() {
+            if let Some(cb) = guard.as_ref() {
+                cb();
+            }
+        }
+    }
+}
+
+pub struct ForegroundHookHandle {
+    hook: isize,
+}
+
+pub fn install_foreground_hook<F>(on_external_foreground: F) -> Option<ForegroundHookHandle>
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    if let Ok(mut guard) = cb_slot().lock() {
+        *guard = Some(Arc::new(on_external_foreground));
+    }
+    unsafe {
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(on_foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        if hook.is_invalid() {
+            warn!("failed to install EVENT_SYSTEM_FOREGROUND hook");
+            None
+        } else {
+            debug!("installed EVENT_SYSTEM_FOREGROUND hook");
+            Some(ForegroundHookHandle {
+                hook: hook.0 as isize,
+            })
+        }
+    }
+}
+
+pub fn uninstall_foreground_hook(handle: ForegroundHookHandle) {
+    if handle.hook != 0 {
+        unsafe {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(handle.hook as *mut core::ffi::c_void));
+        }
+    }
+    if let Ok(mut guard) = cb_slot().lock() {
+        *guard = None;
+    }
+}
+
+const STRIP_ISLAND_STYLE_MASK: u32 = WS_CAPTION.0
+    | WS_BORDER.0
+    | WS_DLGFRAME.0
+    | WS_THICKFRAME.0
+    | WS_SYSMENU.0
+    | WS_MINIMIZEBOX.0
+    | WS_MAXIMIZEBOX.0;
+
+const STRIP_ISLAND_EX_MASK: u32 = WS_EX_APPWINDOW.0
+    | WS_EX_WINDOWEDGE.0
+    | WS_EX_CLIENTEDGE.0
+    | WS_EX_DLGMODALFRAME.0;
+
+#[inline]
+fn sanitize_island_style(style: u32) -> u32 {
+    (style | WS_POPUP.0) & !STRIP_ISLAND_STYLE_MASK
+}
+
+#[inline]
+fn sanitize_island_ex_style(ex: u32) -> u32 {
+    let base = (ex | WS_EX_TOOLWINDOW.0) & !STRIP_ISLAND_EX_MASK;
+    if ALLOW_ISLAND_ACTIVATE.load(Ordering::Relaxed) {
+        base & !WS_EX_NOACTIVATE.0
+    } else {
+        base | WS_EX_NOACTIVATE.0
+    }
+}
+
+unsafe fn enforce_island_styles_raw(hwnd: HWND) {
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    let want_style = sanitize_island_style(style);
+    let mut changed = false;
+    if want_style != style {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, want_style as isize);
+        changed = true;
+    }
+
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let want_ex = sanitize_island_ex_style(ex);
+    if want_ex != ex {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
+        changed = true;
+    }
+
+    let ncrp = DWMNCRP_DISABLED;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_NCRENDERING_POLICY,
+        &ncrp as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&ncrp) as u32,
+    );
+    let excluded: i32 = 1;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_EXCLUDED_FROM_PEEK,
+        &excluded as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&excluded) as u32,
+    );
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        &excluded as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&excluded) as u32,
+    );
+    let corner = DWMWCP_DONOTROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&corner) as u32,
+    );
+    let no_border = DWMWA_COLOR_NONE;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR,
+        &no_border as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&no_border) as u32,
+    );
+
+    let flags = if changed {
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
+    } else {
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+    };
+    let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+}
+
+unsafe extern "system" fn island_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+        WM_MOUSEACTIVATE => {
+            if ALLOW_ISLAND_ACTIVATE.load(Ordering::Relaxed) {
+                DefSubclassProc(hwnd, msg, wp, lp)
+            } else {
+                LRESULT(MA_NOACTIVATE as isize)
+            }
+        }
+        WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wp, LPARAM(-1)),
+        WM_NCPAINT => LRESULT(0),
+        WM_STYLECHANGING if lp.0 != 0 => {
+            let ss = &mut *(lp.0 as *mut STYLESTRUCT);
+            if wp.0 as i32 == GWL_STYLE.0 {
+                ss.styleNew = sanitize_island_style(ss.styleNew);
+            } else if wp.0 as i32 == GWL_EXSTYLE.0 {
+                ss.styleNew = sanitize_island_ex_style(ss.styleNew);
+            }
+            LRESULT(0)
+        }
+        WM_SHOWWINDOW if wp.0 != 0 => {
+            let res = DefSubclassProc(hwnd, msg, wp, lp);
+            enforce_island_styles_raw(hwnd);
+            res
+        }
+        _ => DefSubclassProc(hwnd, msg, wp, lp),
+    }
+}
+
+/// Configure frameless `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | HWND_TOPMOST`,
+/// disable DWM NC border/peek/animations, and install a Win32 subclass so Windows/tabbers
+/// never show a caption bar or translucent title tab over the Dynamic Island.
+pub fn configure_island_window(hwnd_raw: isize) -> Result<(), PlatformError> {
+    if hwnd_raw == 0 {
+        return Err(PlatformError::InvalidHwnd);
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        if !SetWindowSubclass(hwnd, Some(island_subclass_proc), ISLAND_SUBCLASS_ID, 0).as_bool() {
+            warn!("SetWindowSubclass failed for island window");
+        }
+        enforce_island_styles_raw(hwnd);
+    }
+
+    Ok(())
+}
+
+pub fn show_island_window_noactivate(hwnd_raw: isize) -> Result<(), PlatformError> {
+    if hwnd_raw == 0 {
+        return Err(PlatformError::InvalidHwnd);
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    ALLOW_ISLAND_ACTIVATE.store(false, Ordering::Relaxed);
+    unsafe {
+        enforce_island_styles_raw(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        enforce_island_styles_raw(hwnd);
+    }
+    Ok(())
+}
+
+pub fn set_island_input_focus(hwnd_raw: isize, active: bool) -> Result<(), PlatformError> {
+    if hwnd_raw == 0 {
+        return Err(PlatformError::InvalidHwnd);
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    ALLOW_ISLAND_ACTIVATE.store(active, Ordering::Relaxed);
+    unsafe {
+        enforce_island_styles_raw(hwnd);
+        if active {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct ForegroundWindowInfo {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub process_name: String,
+    pub rect: (i32, i32, i32, i32),
+    pub is_fullscreen: bool,
+}
+
+fn is_shell_window_class(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    let cls = String::from_utf16_lossy(&buf[..len as usize]);
+    matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
+}
+
+pub fn process_name_from_pid(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&full)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_string())
+    }
+}
+
+fn window_extended_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    let mut rect = RECT::default();
+    unsafe {
+        let dwm_res = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if dwm_res.is_err() && GetWindowRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+    }
+    Some((rect.left, rect.top, rect.right, rect.bottom))
+}
+
+pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return None;
+        }
+        if is_shell_window_class(hwnd) {
+            return None;
+        }
+        let rect = window_extended_rect(hwnd)?;
+        let process_name = process_name_from_pid(pid).unwrap_or_default();
+
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mon_info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let is_fullscreen = if GetMonitorInfoW(hmon, &mut mon_info).as_bool() {
+            let m = mon_info.rcMonitor;
+            rect.0 <= m.left + 2
+                && rect.1 <= m.top + 2
+                && rect.2 >= m.right - 2
+                && rect.3 >= m.bottom - 2
+        } else {
+            false
+        };
+
+        Some(ForegroundWindowInfo {
+            hwnd: hwnd.0 as isize,
+            pid,
+            process_name,
+            rect,
+            is_fullscreen,
+        })
+    }
+}
+
+pub fn list_running_window_apps() -> Vec<(String, String)> {
+    struct EnumCtx {
+        self_pid: u32,
+        seen: HashSet<String>,
+        items: Vec<(String, String)>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumCtx);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        if is_shell_window_class(hwnd) {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == ctx.self_pid {
+            return BOOL(1);
+        }
+        let mut title_buf = [0u16; 256];
+        let title_len = GetWindowTextW(hwnd, &mut title_buf);
+        if title_len <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..title_len as usize])
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return BOOL(1);
+        }
+        let Some(proc_name) = process_name_from_pid(pid) else {
+            return BOOL(1);
+        };
+        let key = proc_name.to_lowercase();
+        if key == "applicationframehost.exe" || !ctx.seen.insert(key) {
+            return BOOL(1);
+        }
+        let stem = std::path::Path::new(&proc_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&title)
+            .to_string();
+        ctx.items.push((proc_name, stem));
+        BOOL(1)
+    }
+
+    let mut ctx = EnumCtx {
+        self_pid: unsafe { GetCurrentProcessId() },
+        seen: HashSet::new(),
+        items: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut EnumCtx as isize));
+    }
+    ctx.items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    ctx.items
+}
+
+pub fn is_browser_process(process_name: &str) -> bool {
+    let lower = process_name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "chrome.exe"
+            | "msedge.exe"
+            | "firefox.exe"
+            | "brave.exe"
+            | "opera.exe"
+            | "vivaldi.exe"
+            | "arc.exe"
+            | "360chrome.exe"
+            | "360se.exe"
+            | "qqbrowser.exe"
+            | "sogouexplorer.exe"
+            | "quark.exe"
+    )
+}
+
+pub fn rects_overlap(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32), margin: i32) -> bool {
+    a.0 < b.2 + margin && a.2 > b.0 - margin && a.1 < b.3 + margin && a.3 > b.1 - margin
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_process_matches_case_insensitively() {
+        assert!(is_browser_process("Chrome.EXE"));
+        assert!(is_browser_process("msedge.exe"));
+        assert!(is_browser_process("firefox.exe"));
+        assert!(!is_browser_process("notepad.exe"));
+        assert!(!is_browser_process(""));
+    }
+
+    #[test]
+    fn rects_overlap_respects_margin() {
+        let island = (800, 0, 1120, 52);
+        let covering = (700, 0, 1400, 900);
+        let beside = (1130, 0, 1500, 600);
+        let just_touching = (1122, 0, 1500, 600);
+        assert!(rects_overlap(covering, island, 4));
+        assert!(!rects_overlap(beside, island, 4));
+        assert!(rects_overlap(just_touching, island, 4));
+        assert!(!rects_overlap(just_touching, island, 0));
+    }
+}

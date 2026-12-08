@@ -453,7 +453,6 @@ fn default_page_order() -> Vec<String> {
         "clipboard-shelf".to_string(),
         "ai-quota".to_string(),
         "live-pay".to_string(),
-        "input-status".to_string(),
         "word-cards".to_string(),
     ]
 }

@@ -65,7 +65,6 @@ type SettingsSectionId =
   | "clipboard-shelf"
   | "ai-quota"
   | "live-pay"
-  | "input-status"
   | "word-cards"
   | "about";
 
@@ -121,12 +120,6 @@ const FEATURE_META: Record<string, SidebarItem> = {
     label: "实时工资",
     iconName: "wallet",
     moduleId: "live-pay",
-  },
-  "input-status": {
-    id: "input-status",
-    label: "输入状态灯",
-    iconName: "keyboard",
-    moduleId: "input-status",
   },
   "word-cards": {
     id: "word-cards",
@@ -262,7 +255,6 @@ function getOrderedFeatureIds(): string[] {
     "clipboard-shelf",
     "ai-quota",
     "live-pay",
-    "input-status",
     "word-cards",
   ];
   const saved = snapshot?.config.general.page_order ?? [];
@@ -384,6 +376,7 @@ function bindAppearanceHandlers(container: HTMLElement) {
 function renderModulesGridHtml(): string {
   if (!snapshot) return "";
   return snapshot.modules
+    .filter((mod) => mod.manifest.id !== "input-status")
     .map((mod) => {
       const statusText = mod.manifest.coming_soon
         ? mod.manifest.phase.toUpperCase()
@@ -543,7 +536,7 @@ function renderWizardView() {
   });
   void mountPreviewBot(p1.querySelector<SVGSVGElement>("#wizard-preview-bot"));
 
-  const availableMods = snapshot.modules.filter((m) => !m.manifest.coming_soon);
+  const availableMods = snapshot.modules.filter((m) => !m.manifest.coming_soon && m.manifest.id !== "input-status");
   const enabledCount = availableMods.filter((m) => m.enabled).length;
   const p2 = document.getElementById("wiz-pane-2") as HTMLElement;
   p2.innerHTML = `
@@ -1408,6 +1401,14 @@ function renderSettingsMain() {
     const hideArrows = Boolean(g.hide_page_arrows);
     const inputStatusMod = modMap.get("input-status");
     const inputStatusEnabled = Boolean(inputStatusMod?.enabled);
+    const inpSaved = (snapshot.config.modules["input-status"]?.settings ?? {}) as Partial<InputStatusPayload>;
+    const inpLive = snapshot.module_data["input-status"] as InputStatusPayload | undefined;
+    const inpShowLang = inpSaved.show_lang_indicator ?? inpLive?.show_lang_indicator ?? true;
+    const inpShowCaps = inpSaved.show_caps_indicator ?? inpLive?.show_caps_indicator ?? true;
+    const inpShowNum = inpSaved.show_num_indicator ?? inpLive?.show_num_indicator ?? false;
+    const inpShowScroll = inpSaved.show_scroll_indicator ?? inpLive?.show_scroll_indicator ?? false;
+    const inpCapsHud = inpSaved.caps_lock_hud ?? inpLive?.caps_lock_hud ?? true;
+    const inpLangHud = inpSaved.input_language_hud ?? inpLive?.input_language_hud ?? true;
 
     const avoidApps = g.avoid_apps ?? [];
     const avoidOn = Boolean(g.auto_avoid);
@@ -1604,18 +1605,63 @@ function renderSettingsMain() {
         </div>
       </div>
 
-      <div class="sec-label">键盘与输入提示</div>
+      <div class="sec-label">键盘与输入状态灯</div>
       <div class="sec-card">
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">输入状态灯（整合大小写与中英文切换）</div>
-            <div class="sec-row-desc">已整合为独立功能模块，支持中/英徽章、Caps / Num / Scroll 锁定灯及切换短提示</div>
+            <div class="sec-row-title">启用输入状态灯</div>
+            <div class="sec-row-desc">在灵动岛最右侧常驻中/英、Caps / Num / Scroll 锁定灯及切换短提示；关闭时后台零钩子</div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px">
-            <span class="np-tag${inputStatusEnabled ? " is-live" : ""}">${inputStatusEnabled ? "已开启" : "未开启"}</span>
-            <button id="btn-goto-input-status" class="np-btn mini is-primary">前往配置</button>
-          </div>
+          ${switchHtml("isl-inp-enabled", inputStatusEnabled, inputStatusEnabled ? "已开启" : "已关闭")}
         </div>
+        ${
+          inputStatusEnabled
+            ? `
+              <div class="sec-row">
+                <div>
+                  <div class="sec-row-title">中 / 英输入模式徽章</div>
+                  <div class="sec-row-desc">在灵动岛最右侧常驻显示当前输入模式（中文显示「中」，英文显示「英」）</div>
+                </div>
+                ${switchHtml("isl-inp-show-lang", inpShowLang, inpShowLang ? "已开启" : "已关闭")}
+              </div>
+              <div class="sec-row">
+                <div>
+                  <div class="sec-row-title">大写锁定（Caps Lock）绿色指示灯</div>
+                  <div class="sec-row-desc">大写开启时，在灵动岛最右侧常驻显示绿色 ↑ 箭头图标</div>
+                </div>
+                ${switchHtml("isl-inp-show-caps", inpShowCaps, inpShowCaps ? "已开启" : "已关闭")}
+              </div>
+              <div class="sec-row">
+                <div>
+                  <div class="sec-row-title">数字小键盘（Num Lock）指示灯</div>
+                  <div class="sec-row-desc">在灵动岛最右侧显示 NUM 状态小灯</div>
+                </div>
+                ${switchHtml("isl-inp-show-num", inpShowNum, inpShowNum ? "已开启" : "已关闭")}
+              </div>
+              <div class="sec-row">
+                <div>
+                  <div class="sec-row-title">滚动锁定（Scroll Lock）指示灯</div>
+                  <div class="sec-row-desc">在灵动岛最右侧显示 SCR 状态小灯</div>
+                </div>
+                ${switchHtml("isl-inp-show-scroll", inpShowScroll, inpShowScroll ? "已开启" : "已关闭")}
+              </div>
+              <div class="sec-row">
+                <div>
+                  <div class="sec-row-title">大写锁定切换提示动画</div>
+                  <div class="sec-row-desc">按下 Caps Lock 时在灵动岛弹出短提示动画（静默模式下自动屏蔽）</div>
+                </div>
+                ${switchHtml("isl-inp-caps-hud", inpCapsHud, inpCapsHud ? "已开启" : "已关闭")}
+              </div>
+              <div class="sec-row">
+                <div>
+                  <div class="sec-row-title">中英文输入法切换提示动画</div>
+                  <div class="sec-row-desc">切换输入语言时在灵动岛弹出短提示动画（静默模式下自动屏蔽）</div>
+                </div>
+                ${switchHtml("isl-inp-lang-hud", inpLangHud, inpLangHud ? "已开启" : "已关闭")}
+              </div>
+            `
+            : ""
+        }
       </div>
 
       <div class="sec-label">展开面板排列与样式</div>
@@ -1830,10 +1876,27 @@ function renderSettingsMain() {
       updateGeneralPatch({ oled_pixel_shift: !g.oled_pixel_shift });
       renderSettingsMain();
     });
-    settingsMain.querySelector("#btn-goto-input-status")?.addEventListener("click", () => {
-      activeSection = "input-status";
-      renderSettingsView();
+    const commitInputStatus = (patch: Record<string, boolean>) => {
+      if (!snapshot) return;
+      const curMod = snapshot.config.modules["input-status"] ?? { enabled: inputStatusEnabled, settings: {} };
+      Object.assign(curMod.settings, patch);
+      snapshot.config.modules["input-status"] = curMod;
+      void invoke("input_status_action", { patch });
+      renderSettingsMain();
+    };
+    settingsMain.querySelector("#isl-inp-enabled")?.addEventListener("click", () => {
+      if (!snapshot) return;
+      const nextEnabled = !inputStatusEnabled;
+      if (inputStatusMod) inputStatusMod.enabled = nextEnabled;
+      void invoke("set_module_enabled", { moduleId: "input-status", enabled: nextEnabled });
+      renderSettingsMain();
     });
+    settingsMain.querySelector("#isl-inp-show-lang")?.addEventListener("click", () => commitInputStatus({ show_lang_indicator: !inpShowLang }));
+    settingsMain.querySelector("#isl-inp-show-caps")?.addEventListener("click", () => commitInputStatus({ show_caps_indicator: !inpShowCaps }));
+    settingsMain.querySelector("#isl-inp-show-num")?.addEventListener("click", () => commitInputStatus({ show_num_indicator: !inpShowNum }));
+    settingsMain.querySelector("#isl-inp-show-scroll")?.addEventListener("click", () => commitInputStatus({ show_scroll_indicator: !inpShowScroll }));
+    settingsMain.querySelector("#isl-inp-caps-hud")?.addEventListener("click", () => commitInputStatus({ caps_lock_hud: !inpCapsHud }));
+    settingsMain.querySelector("#isl-inp-lang-hud")?.addEventListener("click", () => commitInputStatus({ input_language_hud: !inpLangHud }));
 
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-island-layout]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -3902,95 +3965,6 @@ function renderSettingsMain() {
     return;
   }
 
-  if (activeSection === "input-status") {
-    const mod = modMap.get("input-status");
-    if (!mod) return;
-    const saved = (snapshot.config.modules["input-status"]?.settings ?? {}) as Partial<InputStatusPayload>;
-    const inp = snapshot.module_data["input-status"] as InputStatusPayload | undefined;
-    const showLang = saved.show_lang_indicator ?? inp?.show_lang_indicator ?? true;
-    const showCaps = saved.show_caps_indicator ?? inp?.show_caps_indicator ?? true;
-    const showNum = saved.show_num_indicator ?? inp?.show_num_indicator ?? false;
-    const showScroll = saved.show_scroll_indicator ?? inp?.show_scroll_indicator ?? false;
-    const capsHud = saved.caps_lock_hud ?? inp?.caps_lock_hud ?? true;
-    const langHud = saved.input_language_hud ?? inp?.input_language_hud ?? true;
-
-    const commitInputStatus = (patch: Record<string, boolean>) => {
-      const curMod = snapshot!.config.modules["input-status"] ?? { enabled: mod.enabled, settings: {} };
-      Object.assign(curMod.settings, patch);
-      snapshot!.config.modules["input-status"] = curMod;
-      void invoke("input_status_action", { patch });
-      renderSettingsMain();
-    };
-
-    settingsMain.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between">
-        <h2 class="sec-page-title">输入状态灯</h2>
-        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">自动保存 · 关闭模块零钩子</span>
-      </div>
-      ${renderFeatureHeaderCard(mod, "keyboard")}
-      ${mod.enabled ? "" : renderModuleDisabledHint("输入状态灯")}
-
-      <div class="sec-label">灵动岛最右侧常驻指示灯</div>
-      <div class="sec-card">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">中 / 英输入模式徽章</div>
-            <div class="sec-row-desc">在灵动岛最右侧常驻显示当前输入模式（中文显示「中」，英文显示「英」）</div>
-          </div>
-          ${switchHtml("inp-show-lang", showLang, showLang ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">大写锁定（Caps Lock）绿色指示灯</div>
-            <div class="sec-row-desc">大写开启时，在灵动岛最右侧常驻显示绿色 ↑ 箭头 + 下横杠图标</div>
-          </div>
-          ${switchHtml("inp-show-caps", showCaps, showCaps ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">数字小键盘（Num Lock）指示灯</div>
-            <div class="sec-row-desc">在灵动岛最右侧显示 NUM 状态小灯</div>
-          </div>
-          ${switchHtml("inp-show-num", showNum, showNum ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">滚动锁定（Scroll Lock）指示灯</div>
-            <div class="sec-row-desc">在灵动岛最右侧显示 SCR 状态小灯</div>
-          </div>
-          ${switchHtml("inp-show-scroll", showScroll, showScroll ? "已开启" : "已关闭")}
-        </div>
-      </div>
-
-      <div class="sec-label">切换弹出动画通知</div>
-      <div class="sec-card">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">大写锁定切换提示</div>
-            <div class="sec-row-desc">按下 Caps Lock 时在灵动岛弹出短提示动画</div>
-          </div>
-          ${switchHtml("inp-caps-hud", capsHud, capsHud ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">中英文输入法切换提示</div>
-            <div class="sec-row-desc">按 Shift / Ctrl+Shift / Win+Space 切换输入语言时在灵动岛弹出短提示</div>
-          </div>
-          ${switchHtml("inp-lang-hud", langHud, langHud ? "已开启" : "已关闭")}
-        </div>
-      </div>
-    `;
-
-    bindFeatureHeaderToggle("input-status");
-    settingsMain.querySelector("#inp-show-lang")?.addEventListener("click", () => commitInputStatus({ show_lang_indicator: !showLang }));
-    settingsMain.querySelector("#inp-show-caps")?.addEventListener("click", () => commitInputStatus({ show_caps_indicator: !showCaps }));
-    settingsMain.querySelector("#inp-show-num")?.addEventListener("click", () => commitInputStatus({ show_num_indicator: !showNum }));
-    settingsMain.querySelector("#inp-show-scroll")?.addEventListener("click", () => commitInputStatus({ show_scroll_indicator: !showScroll }));
-    settingsMain.querySelector("#inp-caps-hud")?.addEventListener("click", () => commitInputStatus({ caps_lock_hud: !capsHud }));
-    settingsMain.querySelector("#inp-lang-hud")?.addEventListener("click", () => commitInputStatus({ input_language_hud: !langHud }));
-    return;
-  }
-
   if (activeSection === "word-cards") {
     const mod = modMap.get("word-cards");
     if (!mod) return;
@@ -4164,7 +4138,7 @@ function renderSettingsMain() {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
   const upd = snapshot.update;
-  const curVer = upd?.current_version || "1.0.1";
+  const curVer = upd?.current_version || "1.0.2";
   const updStatus = upd?.status ?? "idle";
 
   let updDesc = "自动检测新版发布包，点击即可下载安装并清理旧版本";
@@ -4282,6 +4256,7 @@ function applyTargetFromParams(step?: number, section?: string) {
       appearance: "pet",
       position: "island",
       pages: "modules",
+      "input-status": "island",
     };
     const mapped = legacyMap[section] ?? section;
     const validIds = new Set<SettingsSectionId>([
@@ -4297,7 +4272,6 @@ function applyTargetFromParams(step?: number, section?: string) {
       "clipboard-shelf",
       "ai-quota",
       "live-pay",
-      "input-status",
       "word-cards",
       "about",
     ]);

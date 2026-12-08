@@ -120,6 +120,19 @@ let bentoHeroId: string | null = null;
 let wordCardRevealed = false;
 let wordQuizPickedId: string | null = null;
 let wordQuizWordId: string | null = null;
+let wordComboCount = 0;
+let wordMascotReaction: "idle" | "happy" | "encourage" | "curious" = "idle";
+let wordMascotTimer: number | null = null;
+let livePayMasked = (() => {
+  try {
+    return localStorage.getItem("hanbao.livePayMasked") === "1";
+  } catch {
+    return false;
+  }
+})();
+let prevLivePayDigits = "";
+let livePayConfettiDate = "";
+let livePayExprTick = 0;
 let lastInputLightsKey = "";
 
 const LS_SAVED_CITIES = "hanbao.savedCities";
@@ -3592,7 +3605,9 @@ function currentLayoutMode(): IslandLayoutMode {
 function getEnabledModules(): ModuleStatus[] {
   if (!state) return [];
   const order = state.config.general.page_order ?? [];
-  const enabled = state.modules.filter((m) => !m.manifest.coming_soon && m.enabled);
+  const enabled = state.modules.filter(
+    (m) => !m.manifest.coming_soon && m.enabled && m.manifest.id !== "input-status"
+  );
   if (order.length === 0) return enabled;
   const rank = new Map(order.map((id, i) => [id, i]));
   return [...enabled].sort((a, b) => (rank.get(a.manifest.id) ?? 99) - (rank.get(b.manifest.id) ?? 99));
@@ -3616,8 +3631,6 @@ function moduleTabIcon(moduleId: string): IconName {
       return "spark";
     case "live-pay":
       return "wallet";
-    case "input-status":
-      return "keyboard";
     case "word-cards":
       return "book";
     default:
@@ -3625,9 +3638,145 @@ function moduleTabIcon(moduleId: string): IconName {
   }
 }
 
+type MiniMascotExpr =
+  | "awake"
+  | "happy"
+  | "heart"
+  | "wink"
+  | "glance"
+  | "sleep"
+  | "celebrate"
+  | "encourage";
+
+const LP_WORK_EXPRS: MiniMascotExpr[] = ["awake", "happy", "heart", "wink", "glance"];
+
+function buildMiniMascotSvg(
+  expr: MiniMascotExpr,
+  opts?: { tilted?: boolean; withFlag?: boolean; sparkle?: boolean; accentColor?: string }
+): string {
+  const propColor = opts?.accentColor || "var(--np-accent)";
+  const til = opts?.tilted ? ' transform="rotate(-12 16 15)"' : "";
+  let eyes = "";
+  let extra = "";
+
+  switch (expr) {
+    case "happy":
+    case "celebrate":
+      eyes = `
+        <path d="M9.5 14.5l2.3-2.3 2.3 2.3M17.5 14l2.3-2.3 2.3 2.3" stroke="var(--np-ink-strong)" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      `;
+      extra += `<circle cx="7.6" cy="16.4" r="1.6" fill="var(--np-warn)" opacity="0.45"/><circle cx="24.2" cy="15.8" r="1.6" fill="var(--np-warn)" opacity="0.45"/>`;
+      break;
+    case "heart":
+      eyes = `
+        <path d="M11.6 15.8l-1.9-1.9a1.25 1.25 0 0 1 1.9-1.6 1.25 1.25 0 0 1 1.9 1.6z M19.6 15.3l-1.9-1.9a1.25 1.25 0 0 1 1.9-1.6 1.25 1.25 0 0 1 1.9 1.6z" fill="#FF5C8D"/>
+      `;
+      break;
+    case "wink":
+      eyes = `
+        <rect x="10.2" y="11.2" width="2.8" height="5.2" rx="1.4" fill="var(--np-ink-strong)"/>
+        <path d="M17.6 13.8q2.2-1.8 4.4 0" stroke="var(--np-ink-strong)" stroke-width="1.7" fill="none" stroke-linecap="round"/>
+      `;
+      break;
+    case "glance":
+      eyes = `
+        <rect x="11.6" y="11.3" width="2.8" height="5" rx="1.4" fill="var(--np-ink-strong)"/>
+        <rect x="19" y="11" width="2.8" height="5" rx="1.4" fill="var(--np-ink-strong)"/>
+      `;
+      break;
+    case "sleep":
+      eyes = `
+        <path d="M9.8 14.2q2.1 1.3 4.2 0M17.8 13.8q2.1 1.3 4.2 0" stroke="var(--np-ink-strong)" stroke-width="1.65" fill="none" stroke-linecap="round"/>
+      `;
+      break;
+    case "encourage":
+      eyes = `
+        <path d="M9.8 14.8l2-2.2 2 2.2" stroke="var(--np-ink-strong)" stroke-width="1.65" fill="none" stroke-linecap="round"/>
+        <rect x="17.8" y="11.6" width="2.8" height="4.8" rx="1.4" fill="var(--np-ink-strong)"/>
+        <circle cx="24" cy="15.8" r="1.5" fill="var(--np-warn)" opacity="0.45"/>
+      `;
+      break;
+    default:
+      eyes = `
+        <rect x="10.2" y="11.2" width="2.8" height="5.2" rx="1.4" fill="var(--np-ink-strong)"/>
+        <rect x="17.8" y="10.8" width="2.8" height="5.2" rx="1.4" fill="var(--np-ink-strong)"/>
+      `;
+      break;
+  }
+
+  const sparkle = opts?.sparkle
+    ? `<path d="M27.5 1.2 Q28.1 3.3 30.2 3.9 Q28.1 4.5 27.5 6.6 Q26.9 4.5 24.8 3.9 Q26.9 3.3 27.5 1.2Z" fill="${propColor}"/>`
+    : "";
+  const flag = opts?.withFlag
+    ? `<path d="M28.5 21V5.5" stroke="var(--np-ink-strong)" stroke-width="1.5" stroke-linecap="round"/><path d="M28.5 5.5L33 7.5L28.5 9.6Z" fill="${propColor}"/>`
+    : "";
+
+  return `<svg width="34" height="26" viewBox="0 0 34 26" aria-hidden="true">
+    <g${til}>
+      <rect x="2" y="5.5" width="27" height="17.5" rx="8.5" fill="var(--np-bg-well)" stroke="var(--burger-lettuce)" stroke-width="1.45"/>
+      ${eyes}
+      ${extra}
+    </g>
+    ${sparkle}
+    ${flag}
+  </svg>`;
+}
+
+function buildLivePayDigitsHtml(amtStr: string, masked: boolean, animateRoll: boolean): string {
+  const cleanDigits = amtStr.replace(".", "");
+  const prevClean = prevLivePayDigits;
+  let digitIdx = 0;
+
+  const renderTile = (ch: string, isAccent: boolean) => {
+    const idx = digitIdx++;
+    const display = masked ? "*" : ch;
+    const changed = animateRoll && !masked && prevClean.length === cleanDigits.length && prevClean[idx] !== ch;
+    return `<span class="lp-digit${isAccent ? " is-accent" : ""}" data-lp-didx="${idx}"><span class="lp-digit-val${changed ? " is-roll" : ""}">${display}</span></span>`;
+  };
+
+  const [intPart, decPart] = amtStr.split(".");
+  if (!masked) {
+    prevLivePayDigits = cleanDigits;
+  }
+  return `
+    <span class="lp-yen">¥</span>
+    ${intPart.split("").map((ch) => renderTile(ch, false)).join("")}
+    <span class="lp-dot">.</span>
+    ${renderTile(decPart[0] ?? "0", false)}
+    ${renderTile(decPart[1] ?? "0", true)}
+  `;
+}
+
+function livePayRunnerInnerHtml(lp: LivePayPayload, expr: MiniMascotExpr): string {
+  const isBreak = lp.status === "break_unpaid" || lp.status === "break_paid";
+  const isWorking = lp.status === "working";
+  const isDone = lp.status === "after_work";
+  const bodyCls = isWorking ? "is-run" : isBreak ? "is-sleep" : "is-bob";
+  const activeExpr: MiniMascotExpr = isBreak ? "sleep" : isDone ? "celebrate" : expr;
+  const accent = isBreak ? "var(--np-warn)" : "var(--np-accent)";
+  return `
+    <span class="lp-pet-shadow"></span>
+    <span class="lp-pet-dust d1"></span>
+    <span class="lp-pet-dust d2"></span>
+    <span class="lp-pet-body ${bodyCls}">
+      ${buildMiniMascotSvg(activeExpr, {
+        tilted: isWorking,
+        withFlag: isDone,
+        sparkle: isWorking || isDone,
+        accentColor: accent,
+      })}
+    </span>
+    ${isBreak ? `<span class="lp-runner-zz">Zz</span>` : ""}
+  `;
+}
+
 function renderLivePayCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
   const lp = getModuleData<LivePayPayload>(mod);
   if (!lp || lp.monthly_salary <= 0) {
+    delete card.dataset.lpMode;
+    delete card.dataset.lpStatus;
+    delete card.dataset.lpMasked;
+    delete card.dataset.lpHours;
     card.innerHTML = `
       ${fullPage ? `<div class="card-title"><span class="card-title-left">${icon("wallet", 13)}<span>实时工资</span></span><span class="np-tag">未配置</span></div>` : compactTitleBar(mod, "wallet", "实时工资", `<span class="muted">未配置</span>`)}
       <div class="empty-state" style="padding:14px 12px;margin-top:4px">
@@ -3645,7 +3794,7 @@ function renderLivePayCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
 
   const statusLabelMap: Record<string, string> = {
     working: "打怪赚薪中",
-    break_unpaid: "休息段 · 暂不计薪",
+    break_unpaid: "休息 · 回血暂停",
     break_paid: "带薪休息中",
     after_work: "通关！今日已到手",
     before_work: "尚未上班",
@@ -3655,9 +3804,13 @@ function renderLivePayCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
   const statusLabel = statusLabelMap[lp.status] ?? lp.status;
 
   if (!fullPage) {
+    delete card.dataset.lpMode;
+    delete card.dataset.lpStatus;
+    delete card.dataset.lpMasked;
+    delete card.dataset.lpHours;
     const remTxt = lp.status === "after_work" ? "已通关" : formatHms(lp.remaining_secs);
     card.innerHTML = `
-      ${compactTitleBar(mod, "wallet", "实时工资", `<span class="np-mono" style="color:var(--np-accent)">¥${lp.earned_today.toFixed(2)}</span>`)}
+      ${compactTitleBar(mod, "wallet", "实时工资", `<span class="np-mono" style="color:var(--np-accent)">${livePayMasked ? "¥***.**" : `¥${lp.earned_today.toFixed(2)}`}</span>`)}
       <div class="muted" style="display:flex;justify-content:space-between;font-size:10px;margin-top:2px">
         <span>${escapeHtml(statusLabel)}</span>
         <span class="np-mono">${remTxt}</span>
@@ -3668,21 +3821,98 @@ function renderLivePayCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
   }
 
   const amtStr = lp.earned_today.toFixed(2);
-  const [intPart, decPart] = amtStr.split(".");
-  const digitsHtml = `
-    <span class="lp-yen">¥</span>
-    ${intPart
-      .split("")
-      .map((ch) => `<span class="lp-digit">${ch}</span>`)
-      .join("")}
-    <span class="lp-dot">.</span>
-    <span class="lp-digit">${decPart[0] ?? "0"}</span>
-    <span class="lp-digit is-accent">${decPart[1] ?? "0"}</span>
-  `;
-
   const pct = Math.max(0, Math.min(100, lp.shift_progress * 100));
   const isBreak = lp.status === "break_unpaid" || lp.status === "break_paid";
-  const isFlowing = lp.status === "working" || lp.status === "break_paid";
+  const isWorking = lp.status === "working";
+  const isDone = lp.status === "after_work";
+  const isFlowing = isWorking || lp.status === "break_paid";
+  const lvText = isDone
+    ? `LV.${lp.work_hours_total}`
+    : lp.current_work_hour > 0
+      ? `LV.${lp.current_work_hour}`
+      : "LV.0";
+  const footerLeft = isDone
+    ? `日薪 ¥${lp.daily_pay.toFixed(2)} · 圆满通关`
+    : lp.status === "day_off"
+      ? `本月工作日 ${lp.month_work_days} 天`
+      : lp.status === "before_work"
+        ? `日薪 ¥${lp.daily_pay.toFixed(2)} · 准备开战`
+        : `第 ${lp.current_work_hour} 小时 · 本小时 ¥${livePayMasked ? "**" : lp.earned_this_hour.toFixed(2)}`;
+  const countdownText = isDone
+    ? "已通关"
+    : lp.status === "day_off" || lp.status === "before_work"
+      ? `距离上班 ${formatHms(lp.remaining_secs)}`
+      : `距离通关 ${formatHms(lp.remaining_secs)}`;
+  const nowHm = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+
+  const canPatchInPlace =
+    card.dataset.lpMode === "full" &&
+    card.dataset.lpStatus === lp.status &&
+    card.dataset.lpMasked === (livePayMasked ? "1" : "0") &&
+    card.dataset.lpHours === String(lp.work_hours_total) &&
+    card.querySelector(".lp-wrap") !== null;
+
+  if (canPatchInPlace) {
+    const counterEl = card.querySelector<HTMLElement>(".lp-counter");
+    if (counterEl) {
+      const nextClean = amtStr.replace(".", "");
+      if (livePayMasked || nextClean.length !== prevLivePayDigits.length) {
+        counterEl.innerHTML = buildLivePayDigitsHtml(amtStr, livePayMasked, true);
+      } else {
+        const [intPart, decPart] = amtStr.split(".");
+        const allChars = [...intPart.split(""), decPart[0] ?? "0", decPart[1] ?? "0"];
+        allChars.forEach((ch, idx) => {
+          if (prevLivePayDigits[idx] !== ch) {
+            const valEl = counterEl.querySelector<HTMLElement>(`[data-lp-didx="${idx}"] .lp-digit-val`);
+            if (valEl) {
+              valEl.textContent = ch;
+              valEl.classList.remove("is-roll");
+              void valEl.offsetWidth;
+              valEl.classList.add("is-roll");
+            }
+          }
+        });
+        prevLivePayDigits = nextClean;
+      }
+    }
+    const runnerEl = card.querySelector<HTMLElement>(".lp-runner");
+    if (runnerEl) {
+      runnerEl.style.left = `${pct.toFixed(2)}%`;
+      if (isWorking) {
+        const nextTick = Math.floor(Date.now() / 7000);
+        if (nextTick !== livePayExprTick) {
+          livePayExprTick = nextTick;
+          const expr = LP_WORK_EXPRS[nextTick % LP_WORK_EXPRS.length];
+          runnerEl.innerHTML = livePayRunnerInnerHtml(lp, expr);
+        }
+      }
+    }
+    const fillEl = card.querySelector<HTMLElement>(".lp-xp-fill");
+    if (fillEl) fillEl.style.width = `${pct.toFixed(2)}%`;
+    const pctEl = card.querySelector<HTMLElement>(".lp-pct");
+    if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+    const lvEl = card.querySelector<HTMLElement>(".lp-lv");
+    if (lvEl) lvEl.textContent = lvText;
+    const nowEl = card.querySelector<HTMLElement>(".lp-now-time");
+    if (nowEl) nowEl.textContent = nowHm;
+    const fLeftEl = card.querySelector<HTMLElement>(".lp-footer-left");
+    if (fLeftEl) fLeftEl.textContent = footerLeft;
+    const cdEl = card.querySelector<HTMLElement>(".lp-countdown-text");
+    if (cdEl) cdEl.textContent = countdownText;
+    const rateEl = card.querySelector<HTMLElement>(".lp-rate");
+    if (rateEl) rateEl.textContent = livePayMasked ? "+¥***.***/s" : `+¥${lp.per_second.toFixed(4)}/s`;
+    card.querySelectorAll<HTMLButtonElement>("[data-lp-pinned]").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.lpPinned === lp.pinned_show);
+    });
+    return;
+  }
+
+  card.dataset.lpMode = "full";
+  card.dataset.lpStatus = lp.status;
+  card.dataset.lpMasked = livePayMasked ? "1" : "0";
+  card.dataset.lpHours = String(lp.work_hours_total);
+
+  const digitsHtml = buildLivePayDigitsHtml(amtStr, livePayMasked, false);
   const hourTicks = Array.from({ length: Math.max(0, lp.work_hours_total - 1) }, (_, idx) => {
     const left = ((idx + 1) / lp.work_hours_total) * 100;
     return `<span class="lp-hour-tick" style="left:${left.toFixed(2)}%"></span>`;
@@ -3694,137 +3924,160 @@ function renderLivePayCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
       return `<span class="lp-break-seg" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></span>`;
     })
     .join("");
+  const breakText =
+    lp.breaks && lp.breaks.length > 0
+      ? `休息 ${lp.breaks.map((b) => `${b.from}-${b.to}`).slice(0, 1).join("")}${lp.breaks.length > 1 ? ` +${lp.breaks.length - 1}` : ""}`
+      : "无午休";
 
-  const lvText =
-    lp.status === "after_work"
-      ? `LV.${lp.work_hours_total}`
-      : lp.current_work_hour > 0
-        ? `LV.${lp.current_work_hour}`
-        : "LV.0";
-  const footerLeft =
-    lp.status === "after_work"
-      ? `日薪 ¥${lp.daily_pay.toFixed(2)} · 圆满通关`
-      : lp.status === "day_off"
-        ? `本月工作日 ${lp.month_work_days} 天`
-        : lp.status === "before_work"
-          ? `日薪 ¥${lp.daily_pay.toFixed(2)} · 准备开战`
-          : `第 ${lp.current_work_hour} 小时 · 本小时已赚 ¥${lp.earned_this_hour.toFixed(2)}`;
-  const countdownText =
-    lp.status === "after_work"
-      ? "已通关"
-      : lp.status === "day_off" || lp.status === "before_work"
-        ? `距离上班 ${formatHms(lp.remaining_secs)}`
-        : `距离下班 ${formatHms(lp.remaining_secs)}`;
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const showConfetti = isDone && livePayConfettiDate !== todayKey;
+  if (showConfetti) {
+    livePayConfettiDate = todayKey;
+  }
+  const confettiHtml = showConfetti
+    ? `<div class="lp-confetti-layer">${[
+        ["18%", "-22px", "-28px", "#34D399"],
+        ["32%", "-10px", "-34px", "#FFB547"],
+        ["48%", "6px", "-36px", "#60A5FA"],
+        ["64%", "18px", "-30px", "#F472B6"],
+        ["78%", "-16px", "-26px", "#A78BFA"],
+        ["86%", "22px", "-24px", "#34D399"],
+      ]
+        .map(
+          ([left, tx, ty, col]) =>
+            `<span class="lp-confetti-dot" style="left:${left};background:${col};--tx:${tx};--ty:${ty}"></span>`
+        )
+        .join("")}</div>`
+    : "";
+
+  const expr = LP_WORK_EXPRS[Math.floor(Date.now() / 7000) % LP_WORK_EXPRS.length];
 
   card.innerHTML = `
     <div class="lp-wrap">
       <div class="card-title">
-        <span class="card-title-left">${icon("wallet", 13)}<span>实时工资</span><span class="np-tag">${escapeHtml(statusLabel)}</span></span>
-        <span class="np-mono muted" style="font-size:10px">+¥${lp.per_second.toFixed(3)}/s</span>
-      </div>
-      <div class="lp-top">
-        <div class="lp-counter">${digitsHtml}</div>
-        <button id="btn-lp-cfg" class="np-btn mini">排班设置</button>
-      </div>
-      ${lp.validation_error ? `<div class="reminder-banner"><span>${escapeHtml(lp.validation_error)}</span></div>` : ""}
-      <div style="display:flex;align-items:flex-end;gap:7px">
-        <span class="np-tag is-live" style="flex-shrink:0">${escapeHtml(lvText)}</span>
-        <div class="lp-xp-wrap" style="flex:1;min-width:0">
-          <div class="lp-runner" style="left:${pct.toFixed(2)}%">
-            ${icon("burger", 13)}
-            ${isBreak ? `<span class="lp-runner-zz">Zz</span>` : ""}
-          </div>
-          <div class="lp-xp-track">
-            <div class="lp-xp-fill${isFlowing ? " is-flowing" : ""}${isBreak ? " is-break" : ""}" style="width:${pct.toFixed(2)}%"></div>
-            ${breakSegs}
-            ${hourTicks}
-          </div>
+        <span class="card-title-left">${icon("wallet", 13)}<span>实时工资</span><span class="np-tag${isWorking || isDone ? " is-live" : ""}">${escapeHtml(statusLabel)}</span></span>
+        <div class="lp-header-right">
+          <span class="np-mono muted lp-rate" style="font-size:10px">${livePayMasked ? "+¥***.***/s" : `+¥${lp.per_second.toFixed(4)}/s`}</span>
+          <button id="btn-lp-mask" class="np-btn mini" title="${livePayMasked ? "显示金额" : "隐藏金额"}">${icon("eye", 11)}</button>
+          <button id="btn-lp-cfg" class="np-btn mini">排班</button>
         </div>
-        <span style="color:var(--np-accent);display:inline-flex;flex-shrink:0;padding-bottom:1px">${icon("flag", 13)}</span>
       </div>
+
+      <div class="lp-counter-stage">
+        <div class="lp-counter">${digitsHtml}</div>
+        <span class="muted" style="font-size:10px">今天已赚 · 月工作日 ${lp.month_work_days} 天 · 日薪 ¥${livePayMasked ? "***" : lp.daily_pay.toFixed(0)}</span>
+        ${confettiHtml}
+      </div>
+
+      ${lp.validation_error ? `<div class="reminder-banner"><span>${escapeHtml(lp.validation_error)}</span></div>` : ""}
+
+      <div style="display:flex;flex-direction:column;gap:3px">
+        <div class="lp-xp-row">
+          <span class="np-tag is-live lp-lv" style="flex-shrink:0">${escapeHtml(lvText)}</span>
+          <div class="lp-xp-wrap">
+            <div class="lp-runner${isWorking ? " is-running" : ""}" style="left:${pct.toFixed(2)}%">
+              ${livePayRunnerInnerHtml(lp, expr)}
+            </div>
+            <div class="lp-xp-track">
+              <div class="lp-xp-fill${isFlowing ? " is-flowing" : ""}${isBreak ? " is-break" : ""}" style="width:${pct.toFixed(2)}%"></div>
+              ${breakSegs}
+              ${hourTicks}
+            </div>
+          </div>
+          <span class="np-mono lp-pct" style="font-size:9.5px;color:var(--np-accent);font-weight:800;flex-shrink:0;padding-bottom:1px">${Math.round(pct)}%</span>
+        </div>
+        <div class="lp-timeline">
+          <span>${escapeHtml(lp.work_start)}</span>
+          <span style="color:${lp.breaks?.length ? "var(--np-warn)" : "var(--np-ink-subtle)"}">${escapeHtml(breakText)}</span>
+          <span class="lp-now-time" style="color:var(--np-ink-strong);font-weight:700">${escapeHtml(nowHm)}</span>
+          <span>${escapeHtml(lp.work_end)} 通关</span>
+        </div>
+      </div>
+
       <div class="lp-footer">
-        <span class="muted">${escapeHtml(footerLeft)}</span>
-        <span class="lp-countdown-pill">${icon("flag", 11)}<span>${escapeHtml(countdownText)}</span></span>
+        <span class="muted lp-footer-left" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(footerLeft)}</span>
+        <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+          <div class="lp-pinned-seg" title="收起态胶囊常驻显示">
+            ${(
+              [
+                ["amount", "金额"],
+                ["countdown", "倒计时"],
+                ["rotate", "轮换"],
+              ] as const
+            )
+              .map(
+                ([k, lbl]) =>
+                  `<button type="button" class="lp-pinned-btn${lp.pinned_show === k ? " is-active" : ""}" data-lp-pinned="${k}">${lbl}</button>`
+              )
+              .join("")}
+          </div>
+          <span class="lp-countdown-pill">${icon("flag", 11)}<span class="lp-countdown-text">${escapeHtml(countdownText)}</span></span>
+        </div>
       </div>
     </div>
   `;
+
+  card.querySelector("#btn-lp-mask")?.addEventListener("click", () => {
+    livePayMasked = !livePayMasked;
+    try {
+      localStorage.setItem("hanbao.livePayMasked", livePayMasked ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    renderLivePayCard(card, mod, fullPage);
+  });
   card.querySelector("#btn-lp-cfg")?.addEventListener("click", () => {
     void invoke("open_onboarding", { step: 2, section: "live-pay" });
   });
-}
-
-function renderInputStatusCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
-  const inp = getModuleData<InputStatusPayload>(mod);
-  if (!inp) {
-    card.innerHTML = `${compactTitleBar(mod, "keyboard", "输入状态灯", "")}<div class="muted">正在读取键盘与输入法状态…</div>`;
-    if (!fullPage) bindCompactExpand(card);
-    return;
-  }
-
-  if (!fullPage) {
-    card.innerHTML = `
-      ${compactTitleBar(mod, "keyboard", "输入状态灯", `<span class="np-tag${inp.is_native ? " is-live" : ""}">${escapeHtml(inp.lang_short)}</span>`)}
-      <div style="display:flex;gap:6px;font-size:10px;margin-top:4px">
-        <span class="np-tag${inp.caps_lock ? " is-live" : ""}">CAPS ${inp.caps_lock ? "ON" : "OFF"}</span>
-        <span class="np-tag${inp.num_lock ? " is-live" : ""}">NUM ${inp.num_lock ? "ON" : "OFF"}</span>
-        <span class="np-tag${inp.scroll_lock ? " is-live" : ""}">SCR ${inp.scroll_lock ? "ON" : "OFF"}</span>
-      </div>
-    `;
-    bindCompactExpand(card);
-    return;
-  }
-
-  const toggleItem = (key: string, label: string, on: boolean) =>
-    `<button type="button" class="is-toggle-row" data-inp-toggle="${key}" data-inp-next="${on ? "0" : "1"}">
-      <span>${escapeHtml(label)}</span>
-      <span class="np-led${on ? " is-live" : ""}"></span>
-    </button>`;
-
-  card.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:8px;height:100%">
-      <div class="card-title">
-        <span class="card-title-left">${icon("keyboard", 13)}<span>输入状态灯</span></span>
-        <span class="muted" style="font-size:10px">点击开关即时自动保存</span>
-      </div>
-      <div class="is-led-grid">
-        <div class="is-led-tile${inp.is_native ? " is-on" : ""}">
-          <span style="font-size:15px;font-weight:800;color:var(--np-ink-strong)">${escapeHtml(inp.lang_short)}</span>
-          <span class="muted" style="font-size:9.5px">${escapeHtml(inp.lang_label)}</span>
-        </div>
-        <div class="is-led-tile${inp.caps_lock ? " is-caps-on" : ""}">
-          <span style="color:${inp.caps_lock ? "#34D399" : "var(--np-ink-muted)"}">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 11L12 3L20 11H15V16.5Q15 17 14.5 17H9.5Q9 17 9 16.5V11Z M8.8 19H15.2Q16 19 16 19.8V20.2Q16 21 15.2 21H8.8Q8 21 8 20.2V19.8Q8 19 8.8 19Z"/></svg>
-          </span>
-          <span class="np-mono" style="font-size:9.5px">CAPS ${inp.caps_lock ? "开" : "关"}</span>
-        </div>
-        <div class="is-led-tile${inp.num_lock ? " is-on" : ""}">
-          <span class="np-mono" style="font-size:12px;font-weight:800">123</span>
-          <span class="np-mono" style="font-size:9.5px">NUM ${inp.num_lock ? "开" : "关"}</span>
-        </div>
-        <div class="is-led-tile${inp.scroll_lock ? " is-on" : ""}">
-          <span class="np-mono" style="font-size:12px;font-weight:800">SCR</span>
-          <span class="np-mono" style="font-size:9.5px">SCR ${inp.scroll_lock ? "开" : "关"}</span>
-        </div>
-      </div>
-      <div class="is-toggle-grid">
-        ${toggleItem("show_lang_indicator", "胶囊中/英状态灯", inp.show_lang_indicator)}
-        ${toggleItem("show_caps_indicator", "胶囊绿色大写灯", inp.show_caps_indicator)}
-        ${toggleItem("show_num_indicator", "胶囊数字锁定灯", inp.show_num_indicator)}
-        ${toggleItem("show_scroll_indicator", "胶囊滚动锁定灯", inp.show_scroll_indicator)}
-        ${toggleItem("caps_lock_hud", "大写切换弹出动画", inp.caps_lock_hud)}
-        ${toggleItem("input_language_hud", "输入法切换动画", inp.input_language_hud)}
-      </div>
-    </div>
-  `;
-
-  card.querySelectorAll<HTMLButtonElement>("[data-inp-toggle]").forEach((btn) => {
+  card.querySelectorAll<HTMLButtonElement>("[data-lp-pinned]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const k = btn.dataset.inpToggle;
-      const v = btn.dataset.inpNext === "1";
-      if (!k) return;
-      void invoke("input_status_action", { patch: { [k]: v } });
+      const val = btn.dataset.lpPinned;
+      if (!val || val === lp.pinned_show) return;
+      void invoke("live_pay_action", { patch: { pinned_show: val } });
     });
   });
+}
+
+function speakWordText(text: string, lang: "en" | "ja") {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = lang === "ja" ? "ja-JP" : "en-US";
+    utter.rate = 0.94;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // ignore speech errors
+  }
+}
+
+function triggerWordMascot(
+  card: HTMLElement,
+  reaction: "happy" | "encourage" | "curious"
+) {
+  wordMascotReaction = reaction;
+  if (wordMascotTimer !== null) {
+    window.clearTimeout(wordMascotTimer);
+  }
+  const btn = card.querySelector<HTMLElement>("#btn-wc-mascot");
+  if (btn) {
+    const expr: MiniMascotExpr =
+      reaction === "happy" ? "celebrate" : reaction === "encourage" ? "encourage" : "wink";
+    btn.classList.remove("is-idle", "is-happy", "is-encourage", "is-curious");
+    void btn.offsetWidth;
+    btn.classList.add(`is-${reaction}`);
+    btn.innerHTML = buildMiniMascotSvg(expr, { sparkle: reaction === "happy" });
+  }
+  wordMascotTimer = window.setTimeout(() => {
+    wordMascotTimer = null;
+    wordMascotReaction = "idle";
+    const curBtn = card.querySelector<HTMLElement>("#btn-wc-mascot");
+    if (curBtn) {
+      curBtn.classList.remove("is-happy", "is-encourage", "is-curious");
+      curBtn.classList.add("is-idle");
+      curBtn.innerHTML = buildMiniMascotSvg("awake");
+    }
+  }, 1150);
 }
 
 function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
@@ -3856,6 +4109,16 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     return;
   }
 
+  const goalPct = wc.daily_goal > 0 ? Math.min(100, Math.round((wc.learned_today / wc.daily_goal) * 100)) : 0;
+  const mascotExpr: MiniMascotExpr =
+    wordMascotReaction === "happy" || wc.learned_today >= wc.daily_goal
+      ? "celebrate"
+      : wordMascotReaction === "encourage"
+        ? "encourage"
+        : wordMascotReaction === "curious"
+          ? "wink"
+          : "awake";
+
   const modeSeg = `
     <div class="theme-seg">
       ${(
@@ -3880,7 +4143,17 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     </div>
   `;
 
-  let bodyHtml = `<div class="muted">暂无词条</div>`;
+  const wordStatusTag = cur
+    ? cur.mastered
+      ? `<span class="np-tag is-live">已掌握</span>`
+      : cur.wrong_count > 0
+        ? `<span class="np-tag" style="color:var(--np-warn);border-color:var(--np-warn)">错词×${cur.wrong_count}</span>`
+        : cur.custom
+          ? `<span class="np-tag">生词本</span>`
+          : `<span class="np-tag">新词</span>`
+    : "";
+
+  let bodyHtml = `<div class="wc-flashbox" style="cursor:default;align-items:center"><span class="muted">暂无词条 · 点击右上角「生词本」添加或切换词库</span></div>`;
   if (cur) {
     if (wc.mode === "quiz" && wc.quiz_options.length > 0) {
       const optsHtml = wc.quiz_options
@@ -3894,10 +4167,16 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
         })
         .join("");
       bodyHtml = `
-        <div class="wc-flashbox" style="cursor:default">
-          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px">
-            <span class="wc-word">${escapeHtml(cur.word)}</span>
-            <span class="wc-reading">${escapeHtml(cur.reading)}</span>
+        <div class="wc-flashbox" style="cursor:default;flex:0 0 auto;padding:8px 11px">
+          <div class="wc-word-top">
+            <div style="display:flex;align-items:baseline;gap:8px;min-width:0">
+              <span class="wc-word" style="font-size:18px">${escapeHtml(cur.word)}</span>
+              <span class="wc-reading">${escapeHtml(cur.reading)}</span>
+            </div>
+            <div style="display:inline-flex;align-items:center;gap:5px">
+              ${wordStatusTag}
+              <button type="button" id="btn-wc-speak" class="wc-tts-btn" title="朗读发音">${icon("volume", 12)}</button>
+            </div>
           </div>
           ${wordQuizPickedId !== null ? `<div class="wc-example">${escapeHtml(cur.example)}</div>` : `<div class="muted" style="font-size:10px">请选择最匹配的中文释义：</div>`}
         </div>
@@ -3905,16 +4184,27 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       `;
     } else {
       bodyHtml = `
-        <div id="wc-flash-toggle" class="wc-flashbox" title="点击显示/隐藏释义与例句">
-          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px">
-            <span class="wc-word">${escapeHtml(cur.word)}</span>
-            <span class="wc-reading">${escapeHtml(cur.reading)}</span>
+        <div id="wc-flash-toggle" class="wc-flashbox" title="点击翻面显示/隐藏释义与例句">
+          <div class="wc-word-top">
+            <div style="display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap">
+              <span class="wc-word">${escapeHtml(cur.word)}</span>
+              <span class="wc-reading">${escapeHtml(cur.reading)}</span>
+            </div>
+            <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+              ${wordStatusTag}
+              <button type="button" id="btn-wc-speak" class="wc-tts-btn" title="朗读单词">${icon("volume", 12)}</button>
+            </div>
           </div>
           ${
             wordCardRevealed
-              ? `<div class="wc-meaning">${escapeHtml(cur.meaning)}</div>
-                 <div class="wc-example">${escapeHtml(cur.example)}</div>`
-              : `<div class="muted" style="font-size:10.5px;margin-top:4px">点击卡片查看释义与例句</div>`
+              ? `<div class="wc-reveal">
+                   <div class="wc-meaning">${escapeHtml(cur.meaning)}</div>
+                   <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px">
+                     <div class="wc-example">${escapeHtml(cur.example)}</div>
+                     <button type="button" id="btn-wc-speak-ex" class="wc-tts-btn" style="width:20px;height:20px" title="朗读例句">${icon("volume", 10)}</button>
+                   </div>
+                 </div>`
+              : `<div class="muted" style="font-size:10.5px;margin-top:4px">点击卡片翻面查看释义与例句 · 也可点击右侧喇叭听发音</div>`
           }
         </div>
       `;
@@ -3924,12 +4214,22 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   card.innerHTML = `
     <div class="wc-wrap">
       <div class="card-title">
-        <span class="card-title-left">${icon("book", 13)}<span>随手背词</span><span class="np-mono muted" style="font-size:10px">今日 ${wc.learned_today}/${wc.daily_goal} · 已掌握 ${wc.mastered_count}/${wc.total_words}</span></span>
-        <div style="display:flex;gap:4px">${langSeg}</div>
+        <span class="card-title-left">${icon("book", 13)}<span>随手背词</span>${wordComboCount >= 2 ? `<span class="wc-combo-badge">连对 ×${wordComboCount}</span>` : ""}</span>
+        <div class="wc-header-right">
+          <button type="button" id="btn-wc-mascot" class="wc-pet-btn is-${wordMascotReaction}" title="点我打个招呼">
+            ${buildMiniMascotSvg(mascotExpr, { sparkle: wc.learned_today >= wc.daily_goal || wordMascotReaction === "happy" })}
+          </button>
+          ${langSeg}
+        </div>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
         ${modeSeg}
         <button id="btn-wc-cfg" class="np-btn mini">生词本</button>
+      </div>
+      <div class="wc-goal-row">
+        <span class="np-mono">今日 ${wc.learned_today}/${wc.daily_goal}</span>
+        <div class="wc-goal-bar"><div class="wc-goal-fill" style="width:${goalPct}%"></div></div>
+        <span class="np-mono">掌握 ${wc.mastered_count}/${wc.total_words}</span>
       </div>
       ${bodyHtml}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
@@ -3948,6 +4248,25 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       </div>
     </div>
   `;
+
+  card.querySelector("#btn-wc-mascot")?.addEventListener("click", () => {
+    triggerWordMascot(card, "happy");
+  });
+
+  card.querySelector("#btn-wc-speak")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!cur) return;
+    triggerWordMascot(card, "curious");
+    speakWordText(cur.word, wc.lang);
+  });
+
+  card.querySelector("#btn-wc-speak-ex")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!cur) return;
+    const exText = cur.example.split("/")[0]?.trim() || cur.example;
+    triggerWordMascot(card, "curious");
+    speakWordText(exText, wc.lang);
+  });
 
   card.querySelectorAll<HTMLButtonElement>("[data-wc-lang]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3971,6 +4290,9 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
 
   card.querySelector("#wc-flash-toggle")?.addEventListener("click", () => {
     wordCardRevealed = !wordCardRevealed;
+    if (wordCardRevealed) {
+      wordMascotReaction = "curious";
+    }
     renderWordCardsCard(card, mod, fullPage);
   });
 
@@ -3979,13 +4301,21 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       if (!cur || wordQuizPickedId !== null) return;
       const chosenId = btn.dataset.wcOpt ?? "";
       wordQuizPickedId = chosenId;
+      const correct = chosenId === cur.id;
+      if (correct) {
+        wordComboCount += 1;
+        wordMascotReaction = "happy";
+      } else {
+        wordComboCount = 0;
+        wordMascotReaction = "encourage";
+      }
       renderWordCardsCard(card, mod, fullPage);
       window.setTimeout(() => {
         void invoke("word_cards_action", {
           action: "quiz_answer",
           payload: { id: cur.id, chosen_id: chosenId },
         });
-      }, 520);
+      }, 560);
     });
   });
 
@@ -4003,12 +4333,16 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     if (!cur) return;
     wordCardRevealed = false;
     wordQuizPickedId = null;
+    wordComboCount = 0;
+    triggerWordMascot(card, "encourage");
     void invoke("word_cards_action", { action: "forgot", payload: { id: cur.id } });
   });
   card.querySelector("#btn-wc-know")?.addEventListener("click", () => {
     if (!cur) return;
     wordCardRevealed = false;
     wordQuizPickedId = null;
+    wordComboCount += 1;
+    triggerWordMascot(card, "happy");
     void invoke("word_cards_action", { action: "know", payload: { id: cur.id } });
   });
   card.querySelector("#btn-wc-cfg")?.addEventListener("click", () => {
@@ -4018,6 +4352,12 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
 
 function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
   card.classList.toggle("compact-card", !fullPage);
+  if (mod.manifest.id !== "live-pay") {
+    delete card.dataset.lpMode;
+    delete card.dataset.lpStatus;
+    delete card.dataset.lpMasked;
+    delete card.dataset.lpHours;
+  }
   switch (mod.manifest.id) {
     case "sysinfo":
       renderSysinfoCard(card, mod, fullPage);
@@ -4042,9 +4382,6 @@ function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean)
       break;
     case "live-pay":
       renderLivePayCard(card, mod, fullPage);
-      break;
-    case "input-status":
-      renderInputStatusCard(card, mod, fullPage);
       break;
     case "word-cards":
       renderWordCardsCard(card, mod, fullPage);
@@ -4372,9 +4709,8 @@ const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   "pomodoro-focus": 252,
   "health-reminder": 252,
   "ai-quota": 286,
-  "live-pay": 268,
-  "input-status": 248,
-  "word-cards": 308,
+  "live-pay": 296,
+  "word-cards": 320,
 };
 const SWELL_RATIO = { along: 1.09, thick: 1.22 };
 const SPRING_OPEN_W = { k: 330, zeta: 0.70 };
@@ -4441,21 +4777,17 @@ class Spring {
 
 type MorphPhase = "collapsed" | "swell" | "opening" | "open" | "collapsing";
 
-const PANEL_SHRINK_DELAY_MS = 2000;
+const PANEL_SHRINK_HOVER_GRACE_MS = 2000;
 let morphPhase: MorphPhase = "collapsed";
 let pendingClickKick = false;
 let morphRafId: number | null = null;
 let lastFrameTime = 0;
 let capsuleAnchorInOpen: { x: number; y: number } | null = null;
-let panelShrinkTimer: number | null = null;
-let pendingShrinkTarget: { w: number; h: number } | null = null;
+let panelShrinkGraceUntil = 0;
 
-function clearPanelShrinkTimer() {
-  if (panelShrinkTimer !== null) {
-    window.clearTimeout(panelShrinkTimer);
-    panelShrinkTimer = null;
-  }
-  pendingShrinkTarget = null;
+function leaveCollapseDelayMs(baseMs: number): number {
+  const rem = panelShrinkGraceUntil - performance.now();
+  return rem > baseMs ? Math.ceil(rem) : baseMs;
 }
 
 function currentEdge(): DockEdge {
@@ -4716,56 +5048,15 @@ function openTargetRect(edge: DockEdge): { x: number; y: number; w: number; h: n
   return rectForPanelSize(edge, panel.w, panel.h);
 }
 
-function syncOpenPanelSize(allowShrink = false) {
+function syncOpenPanelSize() {
   if (morphPhase !== "open" && morphPhase !== "opening") {
-    clearPanelShrinkTimer();
     return;
   }
   const edge = currentEdge();
   const target = openTargetRect(edge);
-  const wantsShrinkW = target.w < wSpring.target - 0.5;
-  const wantsShrinkH = target.h < hSpring.target - 0.5;
-
-  if (!allowShrink && (wantsShrinkW || wantsShrinkH)) {
-    const effW = wantsShrinkW ? wSpring.target : target.w;
-    const effH = wantsShrinkH ? hSpring.target : target.h;
-    const eff = rectForPanelSize(edge, effW, effH);
-    const effChanged =
-      Math.abs(xSpring.target - eff.x) > 0.5 ||
-      Math.abs(ySpring.target - eff.y) > 0.5 ||
-      Math.abs(wSpring.target - eff.w) > 0.5 ||
-      Math.abs(hSpring.target - eff.h) > 0.5;
-    if (effChanged) {
-      xSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
-      wSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
-      ySpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
-      hSpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
-      xSpring.target = eff.x;
-      ySpring.target = eff.y;
-      wSpring.target = eff.w;
-      hSpring.target = eff.h;
-      ensureMorphLoop();
-    }
-
-    const targetChanged =
-      !pendingShrinkTarget ||
-      Math.abs(pendingShrinkTarget.w - target.w) > 0.5 ||
-      Math.abs(pendingShrinkTarget.h - target.h) > 0.5;
-    if (panelShrinkTimer === null || targetChanged) {
-      if (panelShrinkTimer !== null) {
-        window.clearTimeout(panelShrinkTimer);
-      }
-      pendingShrinkTarget = { w: target.w, h: target.h };
-      panelShrinkTimer = window.setTimeout(() => {
-        panelShrinkTimer = null;
-        pendingShrinkTarget = null;
-        syncOpenPanelSize(true);
-      }, PANEL_SHRINK_DELAY_MS);
-    }
-    return;
+  if (target.w < wSpring.target - 0.5 || target.h < hSpring.target - 0.5) {
+    panelShrinkGraceUntil = performance.now() + PANEL_SHRINK_HOVER_GRACE_MS;
   }
-
-  clearPanelShrinkTimer();
   const changed =
     Math.abs(xSpring.target - target.x) > 0.5 ||
     Math.abs(ySpring.target - target.y) > 0.5 ||
@@ -4992,7 +5283,7 @@ function cancelStage1Swell() {
 }
 
 function beginStage2Open(anchorX?: number, anchorY?: number) {
-  clearPanelShrinkTimer();
+  panelShrinkGraceUntil = 0;
   clearInputHudNotice(true);
   const edge = currentEdge();
   const anchor =
@@ -5068,6 +5359,7 @@ function beginStage2Open(anchorX?: number, anchorY?: number) {
 }
 
 function beginCollapseMorph(anchorX?: number, anchorY?: number) {
+  panelShrinkGraceUntil = 0;
   clearTimers();
   const edge = currentEdge();
   if (anchorX !== undefined && anchorY !== undefined) {
@@ -5126,6 +5418,7 @@ function beginCollapseMorph(anchorX?: number, anchorY?: number) {
 }
 
 function setOpenImmediate(open: boolean) {
+  panelShrinkGraceUntil = 0;
   clearTimers();
   if (open) {
     clearInputHudNotice(true);
@@ -5157,7 +5450,6 @@ function setOpenImmediate(open: boolean) {
 }
 
 function clearTimers() {
-  clearPanelShrinkTimer();
   if (hoverExpandTimer !== null) {
     window.clearTimeout(hoverExpandTimer);
     hoverExpandTimer = null;
@@ -5667,7 +5959,7 @@ async function main() {
         if (petAnchored && !pinnedOpen && !hasActiveTextInput()) {
           void invoke("hover_hide_pet_island", { force: false });
         }
-      }, 260);
+      }, leaveCollapseDelayMs(260));
       return;
     }
     if ((morphPhase === "open" || morphPhase === "opening") && !pinnedOpen && !hasActiveTextInput()) {
@@ -5677,7 +5969,7 @@ async function main() {
         if (!pinnedOpen && !hasActiveTextInput()) {
           void invoke("collapse_island");
         }
-      }, 150);
+      }, leaveCollapseDelayMs(150));
     }
   });
 
@@ -5719,7 +6011,7 @@ async function main() {
         if (petAnchored && !pinnedOpen && !hasActiveTextInput()) {
           void invoke("hover_hide_pet_island", { force: false });
         }
-      }, 260);
+      }, leaveCollapseDelayMs(260));
       return;
     }
     if ((morphPhase === "open" || morphPhase === "opening") && !pinnedOpen && !hasActiveTextInput()) {
@@ -5729,7 +6021,7 @@ async function main() {
         if (!pinnedOpen && !hasActiveTextInput()) {
           void invoke("collapse_island");
         }
-      }, 150);
+      }, leaveCollapseDelayMs(150));
     }
   });
 
@@ -5834,8 +6126,8 @@ async function main() {
   autoAvoiding = Boolean(state.auto_avoiding);
   capsLockOn = Boolean(state.caps_lock_on);
   syncInputStatusLights();
-  activePageModuleId =
-    state.last_island_page || localStorage.getItem(LS_LAST_PAGE_MODULE) || null;
+  const rawLastPage = state.last_island_page || localStorage.getItem(LS_LAST_PAGE_MODULE) || null;
+  activePageModuleId = rawLastPage === "input-status" ? null : rawLastPage;
   lastSavedPageModuleId = state.last_island_page ?? null;
   applyBurgerTheme(state.config.pet.palette);
   shell.dataset.edge = state.dock_edge || "top";

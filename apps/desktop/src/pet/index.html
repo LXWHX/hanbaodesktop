@@ -41,12 +41,24 @@
       filter: drop-shadow(0 0 10px var(--np-accent));
     }
 
-    .pet-bubble {
+    .pet-bubble-stack {
       position: fixed;
       top: 6px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      pointer-events: none;
+    }
+
+    .pet-bubble-stack[hidden] {
+      display: none !important;
+    }
+
+    .pet-bubble {
+      position: relative;
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -61,16 +73,13 @@
       font-weight: 700;
       white-space: nowrap;
       cursor: pointer;
+      pointer-events: auto;
       backdrop-filter: blur(8px);
       transition: transform 150ms ease, border-color 150ms ease;
     }
 
-    .pet-bubble[hidden] {
-      display: none !important;
-    }
-
     .pet-bubble:hover {
-      transform: translateX(-50%) translateY(-1px);
+      transform: translateY(-1px);
       border-color: var(--np-accent);
     }
 
@@ -92,13 +101,284 @@
     }
 
     #bot {
-      width: 100%;
-      height: 100%;
+      position: relative;
+      z-index: 8;
+      width: var(--burger-size, 100%);
+      height: var(--burger-size, 100%);
       display: block;
       cursor: grab;
       background: transparent;
       touch-action: none;
       overflow: visible;
+    }
+
+    /* ============================================================
+       Orbit Resident Island (Single-Ring Ferris Wheel + Top Portal)
+       ============================================================ */
+    .orbit-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      pointer-events: none;
+      transition: opacity 200ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .orbit-layer[hidden] {
+      display: none !important;
+    }
+
+    .orbit-layer.is-dragging {
+      opacity: 0.36;
+      transform: scale(0.95);
+    }
+
+    .orbit-layer.is-snap-hidden {
+      opacity: 0;
+      transform: scale(0.72);
+    }
+
+    .orbit-track-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    .orbit-track-bg {
+      fill: none;
+      stroke: var(--np-border);
+      stroke-opacity: 0.25;
+      stroke-width: 1.5;
+      stroke-dasharray: 3 5;
+      transition: opacity 140ms ease;
+    }
+
+    .orbit-track-line {
+      fill: none;
+      stroke: var(--np-accent-border);
+      stroke-width: 2;
+      stroke-linecap: round;
+      opacity: 0.72;
+      transition: opacity 140ms ease;
+    }
+
+    .orbit-layer.is-expanded .orbit-track-bg,
+    .orbit-layer.is-expanded .orbit-track-line {
+      opacity: 0;
+    }
+
+    .orbit-units {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    .orbit-unit {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 38px;
+      height: 38px;
+      padding: 0;
+      border-radius: 999px;
+      border: 1px solid var(--np-accent-border);
+      background: var(--np-island-capsule-bg);
+      color: var(--np-ink);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16), var(--np-inset-bevel);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      cursor: pointer;
+      pointer-events: auto;
+      will-change: transform, opacity;
+      transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
+    }
+
+    .orbit-unit:hover {
+      border-color: var(--np-accent);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24), 0 0 0 1px var(--np-accent-soft);
+    }
+
+    .orbit-unit.is-alert {
+      border-color: var(--np-warn);
+      color: var(--np-warn);
+      box-shadow: 0 0 10px var(--np-warn-soft), 0 3px 10px rgba(0, 0, 0, 0.2);
+    }
+
+    .orbit-unit-ring {
+      /* Button is border-box with a 1px border: absolute children anchor to the
+         36x36 padding box, so offset by -1px to center the 38x38 ring on the border box. */
+      position: absolute;
+      top: -1px;
+      left: -1px;
+      width: 38px;
+      height: 38px;
+      transform: rotate(-90deg);
+      pointer-events: none;
+    }
+
+    .orbit-unit-ring-track {
+      fill: none;
+      stroke: var(--np-gauge-track);
+      stroke-width: 1.75;
+    }
+
+    .orbit-unit-ring-fill {
+      fill: none;
+      stroke: var(--np-accent);
+      stroke-width: 2;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 240ms ease;
+    }
+
+    .orbit-unit.is-alert .orbit-unit-ring-fill {
+      stroke: var(--np-warn);
+    }
+
+    .orbit-unit-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+      margin-top: 1px;
+    }
+
+    .orbit-unit-val {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      max-width: 32px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .orbit-tunnel {
+      position: absolute;
+      z-index: 15;
+      transform: translate(-50%, -50%);
+      height: 30px;
+      max-width: min(232px, calc(100% - 14px));
+      min-width: 72px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid var(--np-accent-border);
+      background: var(--np-island-capsule-bg);
+      color: var(--np-ink);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      pointer-events: auto;
+      overflow: hidden;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      transition: transform 90ms cubic-bezier(0.22, 1, 0.36, 1), opacity 90ms ease, border-color 140ms ease, min-width 110ms ease;
+    }
+
+    .orbit-tunnel:hover {
+      border-color: var(--np-accent);
+    }
+
+    .orbit-tunnel.is-alert {
+      border-color: var(--np-warn);
+      color: var(--np-warn);
+    }
+
+    .orbit-layer.is-lifting .orbit-tunnel {
+      transform: translate(-50%, calc(-50% - 6px)) scaleX(1.08);
+      min-width: 184px;
+      height: 32px;
+    }
+
+    .orbit-layer.is-expanded .orbit-tunnel {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .orbit-portal-mouth {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 12px;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .orbit-portal-mouth.is-left {
+      left: 0;
+      background: linear-gradient(90deg, rgba(0, 0, 0, 0.16), transparent);
+      border-right: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .orbit-portal-mouth.is-right {
+      right: 0;
+      background: linear-gradient(270deg, rgba(0, 0, 0, 0.16), transparent);
+      border-left: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .orbit-tunnel-viewport {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 212px;
+      overflow: hidden;
+    }
+
+    .orbit-tunnel-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .orbit-tunnel-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      line-height: 1;
+    }
+
+    .orbit-tunnel-chip.is-alert {
+      color: var(--np-warn);
+    }
+
+    .orbit-marquee-wrap {
+      display: inline-flex;
+      max-width: 66px;
+      overflow: hidden;
+      mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+    }
+
+    .orbit-marquee-track {
+      display: inline-flex;
+      gap: 24px;
+      animation: orbitMarquee 9s linear infinite;
+    }
+
+    @keyframes orbitMarquee {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-50%); }
+    }
+
+    .orbit-tunnel-sep {
+      opacity: 0.45;
+      font-weight: 400;
     }
 
     #bot:active {
@@ -119,7 +399,15 @@
 </head>
 <body>
   <div id="stage" class="pet-stage">
-    <button id="pet-bubble" class="pet-bubble" type="button" hidden></button>
+    <div id="orbit-layer" class="orbit-layer" hidden>
+      <svg id="orbit-track-svg" class="orbit-track-svg" aria-hidden="true">
+        <path class="orbit-track-bg" d=""></path>
+        <path class="orbit-track-line" d=""></path>
+      </svg>
+      <div id="orbit-units" class="orbit-units"></div>
+      <button id="orbit-tunnel" class="orbit-tunnel" type="button" title="点击展开灵动岛"></button>
+    </div>
+    <div id="pet-bubble-stack" class="pet-bubble-stack" hidden></div>
     <svg id="bot" role="img" aria-label="汉堡桌宠"></svg>
   </div>
   <script type="module" src="./burger-host.ts"></script>

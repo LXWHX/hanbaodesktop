@@ -88,10 +88,10 @@ function selectDevices(
       const dev = byId.get(id);
       if (dev) picked.push(dev);
     }
-    if (picked.length > 0) return picked.slice(0, 4);
+    if (picked.length > 0) return picked.slice(0, 8);
   }
   const peripherals = devices.filter((d) => !d.id.startsWith("system:"));
-  return (peripherals.length > 0 ? peripherals : devices).slice(0, 4);
+  return (peripherals.length > 0 ? peripherals : devices).slice(0, 8);
 }
 
 function deviceTooltip(d: WirelessBatteryDevice): string {
@@ -168,7 +168,8 @@ function syncWindowSize() {
     const isVert = snapshot?.config.battery_widget?.style === "vertical";
     const h = isVert ? 36 : 30;
     const rect = root.getBoundingClientRect();
-    const w = Math.max(36, Math.min(420, Math.ceil(rect.width) + 6));
+    const contentW = Math.max(root.scrollWidth, Math.ceil(rect.width));
+    const w = Math.max(36, Math.min(640, contentW + 6));
     if (Math.abs(w - lastSentWidth) >= 2 || h !== lastSentHeight) {
       lastSentWidth = w;
       lastSentHeight = h;
@@ -249,6 +250,12 @@ root.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   void invoke("open_onboarding", { section: "wireless-battery" }).catch(() => {});
 });
+
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => {
+    syncWindowSize();
+  }).observe(root);
+}
 
 async function bootstrap() {
   const ch = new Channel<AppEvent>();

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::{debug, warn};
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR,
     DWMWA_COLOR_NONE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -12,29 +12,39 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetCapture, ReleaseCapture, VK_CONTROL, VK_F1, VK_F10, VK_F11, VK_F12,
+    VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    VK_XBUTTON1, VK_XBUTTON2,
+};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE,
-    HWND_TOPMOST, MA_NOACTIVATE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE, WM_NCACTIVATE,
-    WM_NCCALCSIZE, WM_NCPAINT, WM_SHOWWINDOW, WM_STYLECHANGING, WS_BORDER, WS_CAPTION,
-    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND,
+    GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, MA_NOACTIVATE, SIZE_RESTORED, STYLESTRUCT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+    WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT,
+    WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
+    WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     WS_THICKFRAME,
 };
 
 const ISLAND_SUBCLASS_ID: usize = 0x4842_4953; // "HBIS"
 
 static ALLOW_ISLAND_ACTIVATE: AtomicBool = AtomicBool::new(false);
+static ISLAND_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 
 type ForegroundCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -132,10 +142,15 @@ fn sanitize_island_style(style: u32) -> u32 {
 #[inline]
 fn sanitize_island_ex_style(ex: u32) -> u32 {
     let base = (ex | WS_EX_TOOLWINDOW.0) & !STRIP_ISLAND_EX_MASK;
-    if ALLOW_ISLAND_ACTIVATE.load(Ordering::Relaxed) {
+    let with_act = if ALLOW_ISLAND_ACTIVATE.load(Ordering::Relaxed) {
         base & !WS_EX_NOACTIVATE.0
     } else {
         base | WS_EX_NOACTIVATE.0
+    };
+    if ISLAND_PASSTHROUGH.load(Ordering::Relaxed) {
+        with_act | WS_EX_TRANSPARENT.0
+    } else {
+        with_act & !WS_EX_TRANSPARENT.0
     }
 }
 
@@ -253,6 +268,24 @@ pub fn configure_island_window(hwnd_raw: isize) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Notify the subclassed/WebView2 host window of its exact frameless client area via `WM_SIZE`
+/// so `ICoreWebView2Controller` bounds stay synced with Win32 window bounds.
+pub fn sync_island_webview_size(hwnd_raw: isize) -> Result<(), PlatformError> {
+    if hwnd_raw == 0 {
+        return Err(PlatformError::InvalidHwnd);
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        let mut rc = RECT::default();
+        GetClientRect(hwnd, &mut rc)?;
+        let w = (rc.right - rc.left).max(1) as usize;
+        let h = (rc.bottom - rc.top).max(1) as usize;
+        let lparam = (((h & 0xFFFF) << 16) | (w & 0xFFFF)) as isize;
+        let _ = SendMessageW(hwnd, WM_SIZE, WPARAM(SIZE_RESTORED as usize), LPARAM(lparam));
+    }
+    Ok(())
+}
+
 pub fn show_island_window_noactivate(hwnd_raw: isize) -> Result<(), PlatformError> {
     if hwnd_raw == 0 {
         return Err(PlatformError::InvalidHwnd);
@@ -264,6 +297,7 @@ pub fn show_island_window_noactivate(hwnd_raw: isize) -> Result<(), PlatformErro
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         enforce_island_styles_raw(hwnd);
     }
+    let _ = sync_island_webview_size(hwnd_raw);
     Ok(())
 }
 
@@ -282,22 +316,175 @@ pub fn set_island_input_focus(hwnd_raw: isize, active: bool) -> Result<(), Platf
     Ok(())
 }
 
+pub fn set_island_click_through(
+    hwnd_raw: isize,
+    click_through: bool,
+) -> Result<(), PlatformError> {
+    if hwnd_raw == 0 {
+        return Err(PlatformError::InvalidHwnd);
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    ISLAND_PASSTHROUGH.store(click_through, Ordering::Relaxed);
+    unsafe {
+        if click_through && GetCapture() == hwnd {
+            let _ = ReleaseCapture();
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let want_ex = sanitize_island_ex_style(ex);
+        if want_ex != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
+        }
+    }
+    Ok(())
+}
+
+pub fn passthrough_key_vk(name: &str) -> u16 {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("Alt") {
+        VK_MENU.0
+    } else if trimmed.eq_ignore_ascii_case("Ctrl") {
+        VK_CONTROL.0
+    } else if trimmed.eq_ignore_ascii_case("Shift") {
+        VK_SHIFT.0
+    } else if trimmed.eq_ignore_ascii_case("F1") {
+        VK_F1.0
+    } else if trimmed.eq_ignore_ascii_case("F2") {
+        VK_F2.0
+    } else if trimmed.eq_ignore_ascii_case("F3") {
+        VK_F3.0
+    } else if trimmed.eq_ignore_ascii_case("F4") {
+        VK_F4.0
+    } else if trimmed.eq_ignore_ascii_case("F5") {
+        VK_F5.0
+    } else if trimmed.eq_ignore_ascii_case("F6") {
+        VK_F6.0
+    } else if trimmed.eq_ignore_ascii_case("F7") {
+        VK_F7.0
+    } else if trimmed.eq_ignore_ascii_case("F8") {
+        VK_F8.0
+    } else if trimmed.eq_ignore_ascii_case("F9") {
+        VK_F9.0
+    } else if trimmed.eq_ignore_ascii_case("F10") {
+        VK_F10.0
+    } else if trimmed.eq_ignore_ascii_case("F11") {
+        VK_F11.0
+    } else if trimmed.eq_ignore_ascii_case("F12") {
+        VK_F12.0
+    } else {
+        VK_MENU.0
+    }
+}
+
+pub fn is_vk_down(vk: u16) -> bool {
+    unsafe {
+        if GetAsyncKeyState(i32::from(vk)) < 0 {
+            return true;
+        }
+        match vk {
+            k if k == VK_MENU.0 => {
+                GetAsyncKeyState(i32::from(VK_LMENU.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_RMENU.0)) < 0
+            }
+            k if k == VK_CONTROL.0 => {
+                GetAsyncKeyState(i32::from(VK_LCONTROL.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_RCONTROL.0)) < 0
+            }
+            k if k == VK_SHIFT.0 => {
+                GetAsyncKeyState(i32::from(VK_LSHIFT.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_RSHIFT.0)) < 0
+            }
+            _ => false,
+        }
+    }
+}
+
+pub fn is_any_mouse_button_down() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+        .iter()
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
+}
+
 #[derive(Debug, Clone)]
 pub struct ForegroundWindowInfo {
     pub hwnd: isize,
     pub pid: u32,
     pub process_name: String,
     pub rect: (i32, i32, i32, i32),
+    pub monitor_rect: (i32, i32, i32, i32),
     pub is_fullscreen: bool,
+    pub is_fullscreen_game: bool,
+}
+
+pub fn game_window_hint(class_name: &str, process_name: &str) -> Option<bool> {
+    let exe = process_name.trim().to_ascii_lowercase();
+    if is_browser_process(&exe)
+        || matches!(
+            exe.as_str(),
+            "vlc.exe"
+                | "mpv.exe"
+                | "potplayermini64.exe"
+                | "powerpnt.exe"
+                | "unrealeditor.exe"
+                | "ue4editor.exe"
+                | "unity.exe"
+        )
+    {
+        return Some(false);
+    }
+    let game_class = matches!(
+        class_name,
+        "UnrealWindow"
+            | "UnityWndClass"
+            | "LaunchUnrealUWindowsClient"
+            | "SDL_app"
+            | "GLFW30"
+            | "CryENGINE"
+            | "Valve001"
+            | "D3DWindow"
+            | "RiotWindowClass"
+    );
+    let game_exe = exe.ends_with("-win64-shipping.exe") || exe.ends_with("-wingdk-shipping.exe");
+    if game_class || game_exe {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+pub fn monitor_rect_at_point(phys_x: i32, phys_y: i32) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let hmon = MonitorFromPoint(
+            POINT {
+                x: phys_x,
+                y: phys_y,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut mon_info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mon_info).as_bool() {
+            let m = mon_info.rcMonitor;
+            Some((m.left, m.top, m.right, m.bottom))
+        } else {
+            None
+        }
+    }
+}
+
+fn window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
 }
 
 fn is_shell_window_class(hwnd: HWND) -> bool {
-    let mut buf = [0u16; 64];
-    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
-    if len <= 0 {
-        return false;
-    }
-    let cls = String::from_utf16_lossy(&buf[..len as usize]);
+    let cls = window_class_name(hwnd);
     matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
 }
 
@@ -360,18 +547,31 @@ pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
         }
         let rect = window_extended_rect(hwnd)?;
         let process_name = process_name_from_pid(pid).unwrap_or_default();
+        let class_name = window_class_name(hwnd);
 
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mon_info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let is_fullscreen = if GetMonitorInfoW(hmon, &mut mon_info).as_bool() {
+        let (monitor_rect, is_fullscreen) = if GetMonitorInfoW(hmon, &mut mon_info).as_bool() {
             let m = mon_info.rcMonitor;
-            rect.0 <= m.left + 2
+            let mon_rect = (m.left, m.top, m.right, m.bottom);
+            let fs = rect.0 <= m.left + 2
                 && rect.1 <= m.top + 2
                 && rect.2 >= m.right - 2
-                && rect.3 >= m.bottom - 2
+                && rect.3 >= m.bottom - 2;
+            (mon_rect, fs)
+        } else {
+            ((0, 0, 0, 0), false)
+        };
+
+        let is_fullscreen_game = if is_fullscreen {
+            match game_window_hint(&class_name, &process_name) {
+                Some(is_game) => is_game,
+                None => SHQueryUserNotificationState()
+                    .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN),
+            }
         } else {
             false
         };
@@ -381,7 +581,9 @@ pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
             pid,
             process_name,
             rect,
+            monitor_rect,
             is_fullscreen,
+            is_fullscreen_game,
         })
     }
 }
@@ -496,5 +698,29 @@ mod tests {
         assert!(!rects_overlap(beside, island, 4));
         assert!(rects_overlap(just_touching, island, 4));
         assert!(!rects_overlap(just_touching, island, 0));
+    }
+
+    #[test]
+    fn fullscreen_game_hints_distinguish_games_from_browsers_and_players() {
+        assert_eq!(game_window_hint("UnrealWindow", ""), Some(true));
+        assert_eq!(game_window_hint("UnityWndClass", "Example.exe"), Some(true));
+        assert_eq!(
+            game_window_hint("CustomWindow", "DeltaForceClient-Win64-Shipping.exe"),
+            Some(true)
+        );
+        assert_eq!(game_window_hint("UnrealWindow", "UnrealEditor.exe"), Some(false));
+        assert_eq!(game_window_hint("Chrome_WidgetWin_1", "msedge.exe"), Some(false));
+        assert_eq!(game_window_hint("QtWindow", "vlc.exe"), Some(false));
+        assert_eq!(game_window_hint("CustomWindow", "Viewer.exe"), None);
+    }
+
+    #[test]
+    fn passthrough_key_vk_maps_supported_keys() {
+        assert_eq!(passthrough_key_vk("Alt"), VK_MENU.0);
+        assert_eq!(passthrough_key_vk("ctrl"), VK_CONTROL.0);
+        assert_eq!(passthrough_key_vk("Shift"), VK_SHIFT.0);
+        assert_eq!(passthrough_key_vk("f1"), VK_F1.0);
+        assert_eq!(passthrough_key_vk("F12"), VK_F12.0);
+        assert_eq!(passthrough_key_vk("unknown"), VK_MENU.0);
     }
 }

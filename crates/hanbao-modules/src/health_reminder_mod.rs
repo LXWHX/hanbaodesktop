@@ -318,17 +318,19 @@ impl HealthReminderModule {
                 }
                 "set_settings" | "set_durations" => {
                     if let Some(w) = water_mins {
-                        st.water_interval_minutes = w.clamp(5, 180);
-                        if !st.water_pending {
-                            st.water_next_in_secs =
-                                st.water_next_in_secs.min(st.water_interval_minutes * 60);
+                        let next_w = w.clamp(1, 180);
+                        let changed = next_w != st.water_interval_minutes;
+                        st.water_interval_minutes = next_w;
+                        if !st.water_pending && changed {
+                            st.water_next_in_secs = next_w * 60;
                         }
                     }
                     if let Some(s) = sedentary_mins {
-                        st.sedentary_interval_minutes = s.clamp(15, 180);
-                        if !st.sedentary_pending {
-                            st.sedentary_next_in_secs =
-                                st.sedentary_next_in_secs.min(st.sedentary_interval_minutes * 60);
+                        let next_s = s.clamp(1, 180);
+                        let changed = next_s != st.sedentary_interval_minutes;
+                        st.sedentary_interval_minutes = next_s;
+                        if !st.sedentary_pending && changed {
+                            st.sedentary_next_in_secs = next_s * 60;
                         }
                     }
                     if let Some(g) = water_goal_ml {
@@ -407,6 +409,23 @@ impl HealthReminderModule {
         self.wake.notify_one();
         Ok(())
     }
+
+    pub fn export_settings_json(&self) -> serde_json::Value {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({
+            "water_interval_minutes": st.water_interval_minutes,
+            "sedentary_interval_minutes": st.sedentary_interval_minutes,
+            "water_goal_ml": st.water_goal_ml,
+            "water_serving_ml": st.water_serving_ml,
+            "water_remind_enabled": st.water_remind_enabled,
+            "sedentary_remind_enabled": st.sedentary_remind_enabled,
+            "remind_start_hour": st.remind_start_hour,
+            "remind_end_hour": st.remind_end_hour,
+            "lunch_rest_enabled": st.lunch_rest_enabled,
+            "lunch_start_min": st.lunch_start_min,
+            "lunch_end_min": st.lunch_end_min,
+        })
+    }
 }
 
 impl Default for HealthReminderModule {
@@ -439,11 +458,11 @@ impl Module for HealthReminderModule {
     ) -> BoxModuleFuture {
         let initial_payload = if let Ok(mut st) = self.state.lock() {
             if let Some(w) = settings.get("water_interval_minutes").and_then(|v| v.as_u64()) {
-                st.water_interval_minutes = (w as u32).clamp(5, 180);
+                st.water_interval_minutes = (w as u32).clamp(1, 180);
                 st.water_next_in_secs = st.water_interval_minutes * 60;
             }
             if let Some(s) = settings.get("sedentary_interval_minutes").and_then(|v| v.as_u64()) {
-                st.sedentary_interval_minutes = (s as u32).clamp(15, 180);
+                st.sedentary_interval_minutes = (s as u32).clamp(1, 180);
                 st.sedentary_next_in_secs = st.sedentary_interval_minutes * 60;
             }
             if let Some(g) = settings.get("water_goal_ml").and_then(|v| v.as_u64()) {

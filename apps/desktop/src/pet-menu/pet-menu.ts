@@ -5,8 +5,9 @@ import {
   PALETTES,
   type AppEvent,
   type AppSnapshot,
-  type MediaSmtcPayload,
+  type HealthReminderPayload,
   type PaletteId,
+  type PetIslandMode,
   type PomodoroFocusPayload,
 } from "../shared/types";
 
@@ -63,9 +64,8 @@ function computeRadialKey(): string {
     ? (state.module_data["pomodoro-focus"] as PomodoroFocusPayload | undefined)
     : undefined;
   const healthEnabled = isModuleEnabled("health-reminder");
-  const mediaEnabled = isModuleEnabled("media-smtc");
-  const media = mediaEnabled
-    ? (state.module_data["media-smtc"] as MediaSmtcPayload | undefined)
+  const health = healthEnabled
+    ? (state.module_data["health-reminder"] as HealthReminderPayload | undefined)
     : undefined;
   const clipEnabled = isModuleEnabled("clipboard-shelf");
   return JSON.stringify([
@@ -75,9 +75,10 @@ function computeRadialKey(): string {
     pomoEnabled,
     Boolean(pomo?.running),
     healthEnabled,
-    mediaEnabled,
-    Boolean(media?.has_session),
-    Boolean(media?.playing),
+    Boolean(health?.water_pending),
+    Boolean(health?.sedentary_pending),
+    health?.water_remind_enabled !== false,
+    health?.sedentary_remind_enabled !== false,
     clipEnabled,
   ]);
 }
@@ -132,34 +133,34 @@ function buildRadialNodes(): RadialNodeDef[] {
   }
 
   if (isModuleEnabled("health-reminder")) {
-    dynamicSlots.push({
-      id: "pomo-water",
-      label: "喝水 +1",
-      iconName: "droplet",
-      onClick: () => {
-        void invoke("health_action", { action: "drink_water" });
-        void invoke("close_pet_menu");
-      },
-    });
-  }
-
-  if (isModuleEnabled("media-smtc")) {
-    const media = state?.module_data["media-smtc"] as MediaSmtcPayload | undefined;
-    if (media?.has_session) {
+    const health = state?.module_data["health-reminder"] as HealthReminderPayload | undefined;
+    if (health?.water_remind_enabled !== false) {
       dynamicSlots.push({
-        id: "media-pp",
-        label: media.playing ? "暂停音乐" : "继续播放",
-        iconName: media.playing ? "pause" : "play",
-        active: media.playing,
+        id: "health-water",
+        label: "喝水 +1",
+        iconName: "droplet",
+        active: Boolean(health?.water_pending),
         onClick: () => {
-          void invoke("media_control", { action: "play_pause" });
+          void invoke("health_action", { action: "drink_water" });
+          void invoke("close_pet_menu");
+        },
+      });
+    }
+    if (health?.sedentary_remind_enabled !== false) {
+      dynamicSlots.push({
+        id: "health-sedentary",
+        label: "起身活动",
+        iconName: "chair",
+        active: Boolean(health?.sedentary_pending),
+        onClick: () => {
+          void invoke("health_action", { action: "stand_up" });
           void invoke("close_pet_menu");
         },
       });
     }
   }
 
-  if (isModuleEnabled("clipboard-shelf") && dynamicSlots.length < 3) {
+  if (isModuleEnabled("clipboard-shelf") && dynamicSlots.length < 4) {
     dynamicSlots.push({
       id: "shelf",
       label: "暂存架",
@@ -171,7 +172,7 @@ function buildRadialNodes(): RadialNodeDef[] {
     });
   }
 
-  return [...nodes, ...dynamicSlots.slice(0, 3)];
+  return [...nodes, ...dynamicSlots.slice(0, 4)];
 }
 
 function renderRadial(animateEntrance = false, animateDrawer = false) {
@@ -306,25 +307,39 @@ function renderContext(animateEntrance = false) {
   const coexist = Boolean(cfg?.general.coexistence_mode);
   const sleepy = Boolean(state?.pet_sleep_dnd);
   const sizePx = cfg?.pet.size_px ?? 220;
-  const hoverIsland = cfg?.pet.hover_island_enabled !== false;
-  const autoAvoid = Boolean(cfg?.general.auto_avoid);
+  const currentPal = cfg?.pet.palette || "teal";
+  const petIslandMode: PetIslandMode =
+    cfg?.pet.pet_island_mode ?? (cfg?.pet.hover_island_enabled === false ? "off" : "orbit");
+  const orbitAutoRotate = cfg?.pet.orbit_auto_rotate !== false;
   const hideCap = Boolean(cfg?.general.hide_from_capture);
+  const islandActionLabel =
+    state?.docked || coexist ? "展开 / 收起灵动岛" : "停靠为边缘灵动岛";
 
   const panel = document.createElement("div");
   panel.className = animateEntrance ? "ctx-panel is-entering" : "ctx-panel";
 
+  const orbitRotateRow =
+    petIslandMode === "orbit"
+      ? `
+      <button class="ctx-item" data-cmd="toggle_orbit_rotate">
+        <span class="ctx-left">${icon("refresh", 14)}<span>环轨自动旋转</span></span>
+        <span class="ctx-badge${orbitAutoRotate ? " is-on" : ""}">${orbitAutoRotate ? "ON" : "OFF"}</span>
+      </button>`
+      : "";
+
+  const paletteDotsHtml = PALETTES.map(
+    (pal) =>
+      `<button type="button" class="ctx-pal-dot${pal.id === currentPal ? " is-current" : ""}" data-ctx-palette="${pal.id}" title="${pal.name}" style="background:linear-gradient(135deg, ${pal.bun} 0%, ${pal.lettuce} 55%, ${pal.accent} 100%)"></button>`
+  ).join("");
+
   panel.innerHTML = `
     <div class="ctx-head">
       <span class="ctx-head-accent"><span class="ctx-head-dot"></span>HANBAO // CMD</span>
-      <span>${(cfg?.pet.palette || "teal").toUpperCase()}</span>
+      <span>${currentPal.toUpperCase()}</span>
     </div>
     <div class="ctx-body">
       <button class="ctx-item" data-cmd="toggle_island">
-        <span class="ctx-left">${icon("layout", 14)}<span>展开 / 停靠灵动岛</span></span>
-      </button>
-      <button class="ctx-item" data-cmd="toggle_coexist">
-        <span class="ctx-left">${icon("sliders", 14)}<span>双形态共存模式</span></span>
-        <span class="ctx-badge${coexist ? " is-on" : ""}">${coexist ? "ON" : "OFF"}</span>
+        <span class="ctx-left">${icon("layout", 14)}<span>${islandActionLabel}</span></span>
       </button>
       <button class="ctx-item" data-cmd="toggle_sleep">
         <span class="ctx-left">${icon("moon", 14)}<span>${sleepy ? "唤醒汉堡" : "哄睡勿扰"}</span></span>
@@ -339,14 +354,18 @@ function renderContext(animateEntrance = false) {
           <button class="ctx-seg${sizePx > 250 ? " is-active" : ""}" data-size="280">大</button>
         </div>
       </div>
-      <button class="ctx-item" data-cmd="toggle_hover_island">
-        <span class="ctx-left">${icon("spark", 14)}<span>悬停呼出灵动岛</span></span>
-        <span class="ctx-badge${hoverIsland ? " is-on" : ""}">${hoverIsland ? "ON" : "OFF"}</span>
-      </button>
-      <button class="ctx-item" data-cmd="toggle_avoid">
-        <span class="ctx-left">${icon("eye", 14)}<span>全屏自动避让</span></span>
-        <span class="ctx-badge${autoAvoid ? " is-on" : ""}">${autoAvoid ? "ON" : "OFF"}</span>
-      </button>
+      <div class="ctx-seg-row">
+        <span>汉堡灵动岛</span>
+        <div class="ctx-segs">
+          <button class="ctx-seg${petIslandMode === "off" ? " is-active" : ""}" data-pet-island="off">关</button>
+          <button class="ctx-seg${petIslandMode === "hover" ? " is-active" : ""}" data-pet-island="hover">悬停</button>
+          <button class="ctx-seg${petIslandMode === "orbit" ? " is-active" : ""}" data-pet-island="orbit">环绕</button>
+        </div>
+      </div>${orbitRotateRow}
+      <div class="ctx-palette-row" role="group" aria-label="快捷配色">
+        <span class="ctx-palette-label">配色</span>
+        <div class="ctx-palette-dots">${paletteDotsHtml}</div>
+      </div>
       <button class="ctx-item" data-cmd="toggle_capture">
         <span class="ctx-left">${icon("info", 14)}<span>录屏隐身模式</span></span>
         <span class="ctx-badge${hideCap ? " is-on" : ""}">${hideCap ? "ON" : "OFF"}</span>
@@ -374,6 +393,22 @@ function renderContext(animateEntrance = false) {
     });
   });
 
+  panel.querySelectorAll<HTMLButtonElement>("[data-pet-island]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.petIsland as PetIslandMode;
+      if (!mode) return;
+      void invoke("update_pet_settings", { patch: { pet_island_mode: mode } });
+    });
+  });
+
+  panel.querySelectorAll<HTMLButtonElement>("[data-ctx-palette]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pal = btn.dataset.ctxPalette as PaletteId;
+      if (!pal) return;
+      void invoke("set_palette", { palette: pal });
+    });
+  });
+
   panel.querySelectorAll<HTMLButtonElement>("[data-cmd]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const cmd = btn.dataset.cmd;
@@ -382,27 +417,23 @@ function renderContext(animateEntrance = false) {
           await invoke("close_pet_menu");
           await invoke("toggle_island");
           break;
-        case "toggle_coexist":
-          await invoke("set_coexistence_mode", { enabled: !coexist });
-          break;
         case "toggle_sleep": {
           const next = await invoke<boolean>("toggle_pet_sleep");
           if (state) state.pet_sleep_dnd = next;
           render();
           break;
         }
-        case "toggle_hover_island":
-          await invoke("update_pet_settings", { patch: { hover_island_enabled: !hoverIsland } });
-          break;
-        case "toggle_avoid":
-          await invoke("update_general_settings", { patch: { auto_avoid: !autoAvoid } });
+        case "toggle_orbit_rotate":
+          await invoke("update_pet_settings", {
+            patch: { orbit_auto_rotate: !orbitAutoRotate },
+          });
           break;
         case "toggle_capture":
           await invoke("update_general_settings", { patch: { hide_from_capture: !hideCap } });
           break;
         case "open_settings":
           await invoke("close_pet_menu");
-          await invoke("open_onboarding", { step: 2 });
+          await invoke("open_onboarding", { section: "pet" });
           break;
         case "reset_pos":
           await invoke("close_pet_menu");
@@ -466,8 +497,7 @@ function handleEvent(ev: AppEvent) {
         menuOpen &&
         menuMode === "radial" &&
         (ev.payload.module_id === "pomodoro-focus" ||
-          ev.payload.module_id === "health-reminder" ||
-          ev.payload.module_id === "media-smtc") &&
+          ev.payload.module_id === "health-reminder") &&
         computeRadialKey() !== lastRadialKey
       ) {
         render(false, false);

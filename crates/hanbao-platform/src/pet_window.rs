@@ -1,4 +1,6 @@
 use hanbao_core::DockEdge;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use thiserror::Error;
 use tracing::{debug, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -14,13 +16,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, 
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, SetWindowDisplayAffinity,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
-    MA_NOACTIVATE, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_MOUSEACTIVATE,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_SHOWWINDOW, WM_STYLECHANGING, WS_BORDER,
-    WS_CAPTION, WS_DLGFRAME, WS_EX_ACCEPTFILES, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
-    WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTTRANSPARENT,
+    HWND_TOPMOST, MA_NOACTIVATE, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SHOWWINDOW,
+    WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_ACCEPTFILES, WS_EX_APPWINDOW,
+    WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const PET_SUBCLASS_ID: usize = 0x4842_5045; // "HBPE"
@@ -28,9 +30,11 @@ const PET_SUBCLASS_ID: usize = 0x4842_5045; // "HBPE"
 pub const CAPSULE_PAD_ALONG: f64 = 36.0;
 pub const CAPSULE_HORIZ_W: f64 = 320.0;
 pub const CAPSULE_HORIZ_H: f64 = 52.0;
+pub const CAPSULE_HORIZ_MAX_VIS_W: f64 = 760.0;
 pub const CAPSULE_VERT_W: f64 = 58.0;
 pub const CAPSULE_VERT_H: f64 = 204.0;
-pub const ISLAND_OPEN_W: f64 = 592.0;
+pub const CAPSULE_VERT_MAX_VIS_H: f64 = 640.0;
+pub const ISLAND_OPEN_W: f64 = 800.0;
 pub const ISLAND_OPEN_H: f64 = 404.0;
 pub const CAPSULE_HORIZ_VIS_W: f64 = 284.0;
 pub const CAPSULE_HORIZ_VIS_H: f64 = 32.0;
@@ -39,6 +43,112 @@ pub const CAPSULE_VERT_VIS_H: f64 = 168.0;
 pub const ISLAND_PANEL_W: f64 = 480.0;
 pub const ISLAND_PANEL_H: f64 = 252.0;
 pub const ISLAND_PANEL_MAX_H: f64 = 368.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitHitTestConfig {
+    pub burger_radius: f64,
+    pub ring_inner_r: f64,
+    pub ring_outer_r: f64,
+    pub tunnel_half_w: f64,
+    pub tunnel_center_y_offset: f64,
+    pub tunnel_half_h: f64,
+}
+
+static ORBIT_HIT_TEST_MAP: OnceLock<Mutex<HashMap<isize, OrbitHitTestConfig>>> = OnceLock::new();
+
+fn orbit_hit_test_map() -> &'static Mutex<HashMap<isize, OrbitHitTestConfig>> {
+    ORBIT_HIT_TEST_MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_pet_orbit_hit_test_config(hwnd_raw: isize) -> Option<OrbitHitTestConfig> {
+    orbit_hit_test_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&hwnd_raw).copied())
+}
+
+pub fn set_pet_orbit_hit_test_config(hwnd_raw: isize, cfg: Option<OrbitHitTestConfig>) {
+    if let Ok(mut map) = orbit_hit_test_map().lock() {
+        match cfg {
+            Some(c) => {
+                map.insert(hwnd_raw, c);
+            }
+            None => {
+                map.remove(&hwnd_raw);
+            }
+        }
+    }
+    if cfg.is_none() && hwnd_raw != 0 {
+        let _ = set_pet_click_through(hwnd_raw, false);
+    }
+}
+
+pub fn hit_test_orbit_point(
+    local_x: f64,
+    local_y: f64,
+    win_w: f64,
+    win_h: f64,
+    scale: f64,
+    cfg: &OrbitHitTestConfig,
+) -> bool {
+    let s = scale.max(0.5);
+    let dx = (local_x - win_w * 0.5) / s;
+    let dy = (local_y - win_h * 0.5) / s;
+    let r = dx.hypot(dy);
+    if r <= cfg.burger_radius {
+        return true;
+    }
+    if r >= cfg.ring_inner_r && r <= cfg.ring_outer_r {
+        return true;
+    }
+    dx.abs() <= cfg.tunnel_half_w && (dy - cfg.tunnel_center_y_offset).abs() <= cfg.tunnel_half_h
+}
+
+pub fn set_pet_click_through(hwnd_raw: isize, click_through: bool) -> Result<(), PlatformError> {
+    let hwnd = to_hwnd(hwnd_raw)?;
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let has_trans = (ex & WS_EX_TRANSPARENT.0) != 0;
+        if has_trans == click_through {
+            return Ok(());
+        }
+        let next = if click_through {
+            ex | WS_EX_TRANSPARENT.0
+        } else {
+            ex & !WS_EX_TRANSPARENT.0
+        };
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+    }
+    Ok(())
+}
+
+pub fn update_pet_orbit_click_through(hwnd_raw: isize, cursor_phys_x: i32, cursor_phys_y: i32) {
+    let Some(cfg) = get_pet_orbit_hit_test_config(hwnd_raw) else {
+        let _ = set_pet_click_through(hwnd_raw, false);
+        return;
+    };
+    let Ok((rx, ry, rw, rh)) = get_window_physical_rect(hwnd_raw) else {
+        return;
+    };
+    if cursor_phys_x < rx
+        || cursor_phys_x >= rx + rw
+        || cursor_phys_y < ry
+        || cursor_phys_y >= ry + rh
+    {
+        let _ = set_pet_click_through(hwnd_raw, false);
+        return;
+    }
+    let scale = (window_dpi(hwnd_raw) as f64) / 96.0;
+    let hit = hit_test_orbit_point(
+        (cursor_phys_x - rx) as f64,
+        (cursor_phys_y - ry) as f64,
+        rw as f64,
+        rh as f64,
+        scale,
+        &cfg,
+    );
+    let _ = set_pet_click_through(hwnd_raw, !hit);
+}
 
 #[derive(Debug, Error)]
 pub enum PlatformError {
@@ -161,6 +271,29 @@ unsafe extern "system" fn pet_subclass_proc(
 ) -> LRESULT {
     match msg {
         WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+        WM_NCHITTEST => {
+            if let Some(cfg) = get_pet_orbit_hit_test_config(hwnd.0 as isize) {
+                let sx = (lp.0 & 0xFFFF) as i16 as i32;
+                let sy = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let scale = if dpi == 0 { 1.0 } else { (dpi as f64) / 96.0 };
+                    let hit = hit_test_orbit_point(
+                        (sx - rect.left) as f64,
+                        (sy - rect.top) as f64,
+                        (rect.right - rect.left).max(1) as f64,
+                        (rect.bottom - rect.top).max(1) as f64,
+                        scale,
+                        &cfg,
+                    );
+                    if !hit {
+                        return LRESULT(HTTRANSPARENT as isize);
+                    }
+                }
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wp, LPARAM(-1)),
         WM_NCPAINT => LRESULT(0),
@@ -452,7 +585,8 @@ pub fn move_pet_window_physical_noactivate(
     hwnd_raw: isize,
     cand_phys_x: i32,
     cand_phys_y: i32,
-    pet_logical_size: i32,
+    win_logical_size: i32,
+    burger_logical_size: i32,
 ) -> Result<(i32, i32, MonitorWorkArea), PlatformError> {
     let (_, _, cur_w, cur_h) = get_window_physical_rect(hwnd_raw)?;
     let work = get_monitor_work_area_at_point(
@@ -460,11 +594,14 @@ pub fn move_pet_window_physical_noactivate(
         cand_phys_y + cur_h / 2,
     )?;
     let work_scale = work.scale();
-    let target_phys_size = ((pet_logical_size.max(120) as f64) * work_scale).round() as i32;
+    let win_size = win_logical_size.max(120);
+    let burger_size = burger_logical_size.max(120).min(win_size);
+    let extra_pad = ((win_size - burger_size) as f64) * 0.5;
+    let target_phys_size = ((win_size as f64) * work_scale).round() as i32;
 
-    let side_pad = (38.0 * work_scale).round() as i32;
-    let top_pad = (52.0 * work_scale).round() as i32;
-    let bottom_pad = (28.0 * work_scale).round() as i32;
+    let side_pad = ((38.0 + extra_pad) * work_scale).round() as i32;
+    let top_pad = ((52.0 + extra_pad) * work_scale).round() as i32;
+    let bottom_pad = ((28.0 + extra_pad) * work_scale).round() as i32;
 
     let min_x = work.left - side_pad;
     let max_x = (work.right - target_phys_size + side_pad).max(min_x);
@@ -490,6 +627,7 @@ pub fn move_pet_window_noactivate(
     hwnd_raw: isize,
     logical_x: f64,
     logical_y: f64,
+    burger_logical_size: i32,
 ) -> Result<(f64, f64), PlatformError> {
     let hwnd = to_hwnd(hwnd_raw)?;
     unsafe {
@@ -508,10 +646,12 @@ pub fn move_pet_window_noactivate(
             cand_phys_y + win_h / 2,
         )?;
         let work_scale = work.scale();
+        let win_logical = (win_w as f64) / work_scale;
+        let extra_pad = ((win_logical - (burger_logical_size.max(120) as f64)) * 0.5).max(0.0);
 
-        let side_pad = (38.0 * work_scale).round() as i32;
-        let top_pad = (52.0 * work_scale).round() as i32;
-        let bottom_pad = (28.0 * work_scale).round() as i32;
+        let side_pad = ((38.0 + extra_pad) * work_scale).round() as i32;
+        let top_pad = ((52.0 + extra_pad) * work_scale).round() as i32;
+        let bottom_pad = ((28.0 + extra_pad) * work_scale).round() as i32;
 
         let min_x = work.left - side_pad;
         let max_x = (work.right - win_w + side_pad).max(min_x);
@@ -541,13 +681,16 @@ pub fn evaluate_edge_snap_zone(
     hwnd_raw: isize,
     logical_x: f64,
     logical_y: f64,
-    pet_logical_size: i32,
+    win_logical_size: i32,
+    burger_logical_size: i32,
     current_snap: Option<DockEdge>,
 ) -> (Option<(DockEdge, f64)>, (f64, f64)) {
-    let size = pet_logical_size.max(120) as f64;
+    let win_size = win_logical_size.max(120) as f64;
+    let burger_size = (burger_logical_size.max(120) as f64).min(win_size);
+    let extra_pad = ((win_size - burger_size) * 0.5).max(0.0);
     let dpi = window_dpi(hwnd_raw);
     let scale = (dpi as f64) / 96.0;
-    let half_phys = (size * scale * 0.5).round() as i32;
+    let half_phys = (win_size * scale * 0.5).round() as i32;
     let work = get_monitor_work_area_at_point(
         (logical_x * scale).round() as i32 + half_phys,
         (logical_y * scale).round() as i32 + half_phys,
@@ -565,14 +708,14 @@ pub fn evaluate_edge_snap_zone(
     let ww = w.logical_width();
     let wh = w.logical_height();
 
-    // Visible burger silhouette bounds inside the transparent SVG box.
-    let vis_left = logical_x + size * 0.17;
-    let vis_right = logical_x + size * 0.83;
-    let vis_top = logical_y + size * 0.24;
-    let vis_bottom = logical_y + size * 0.87;
+    // Visible burger silhouette bounds inside the transparent SVG/orbit box.
+    let vis_left = logical_x + extra_pad + burger_size * 0.17;
+    let vis_right = logical_x + extra_pad + burger_size * 0.83;
+    let vis_top = logical_y + extra_pad + burger_size * 0.24;
+    let vis_bottom = logical_y + extra_pad + burger_size * 0.87;
 
-    let cx = logical_x + size * 0.5;
-    let cy = logical_y + size * 0.5;
+    let cx = logical_x + win_size * 0.5;
+    let cy = logical_y + win_size * 0.5;
     let horiz_ratio = ((cx - wl) / ww).clamp(0.08, 0.92);
     let vert_ratio = ((cy - wt) / wh).clamp(0.12, 0.88);
 
@@ -596,8 +739,14 @@ pub fn evaluate_edge_snap_zone(
         None
     };
 
-    let safe_x = logical_x.clamp(wl + 24.0, (wr - size - 24.0).max(wl + 24.0));
-    let safe_y = logical_y.clamp(wt + 64.0, (wb - size - 24.0).max(wt + 64.0));
+    let safe_x = logical_x.clamp(
+        wl + 24.0 - extra_pad,
+        (wr - win_size - 24.0 + extra_pad).max(wl + 24.0 - extra_pad),
+    );
+    let safe_y = logical_y.clamp(
+        wt + 64.0 - extra_pad,
+        (wb - win_size - 24.0 + extra_pad).max(wt + 64.0 - extra_pad),
+    );
     (snap, (safe_x, safe_y))
 }
 
@@ -607,24 +756,27 @@ pub fn evaluate_edge_snap_zone_physical(
     work: MonitorWorkArea,
     phys_x: i32,
     phys_y: i32,
-    pet_logical_size: i32,
+    win_logical_size: i32,
+    burger_logical_size: i32,
     current_snap: Option<DockEdge>,
 ) -> (Option<(DockEdge, f64)>, (i32, i32)) {
-    let size = pet_logical_size.max(120) as f64;
+    let win_size = win_logical_size.max(120) as f64;
+    let burger_size = (burger_logical_size.max(120) as f64).min(win_size);
+    let extra_pad = ((win_size - burger_size) * 0.5).max(0.0);
     let scale = work.scale();
     let lx = ((phys_x - work.left) as f64) / scale;
     let ly = ((phys_y - work.top) as f64) / scale;
     let ww = work.logical_width();
     let wh = work.logical_height();
 
-    // Visible burger silhouette bounds inside the transparent SVG box (monitor-relative logical px).
-    let vis_left = lx + size * 0.17;
-    let vis_right = lx + size * 0.83;
-    let vis_top = ly + size * 0.24;
-    let vis_bottom = ly + size * 0.87;
+    // Visible burger silhouette bounds inside the transparent SVG/orbit box (monitor-relative logical px).
+    let vis_left = lx + extra_pad + burger_size * 0.17;
+    let vis_right = lx + extra_pad + burger_size * 0.83;
+    let vis_top = ly + extra_pad + burger_size * 0.24;
+    let vis_bottom = ly + extra_pad + burger_size * 0.87;
 
-    let cx = lx + size * 0.5;
-    let cy = ly + size * 0.5;
+    let cx = lx + win_size * 0.5;
+    let cy = ly + win_size * 0.5;
     let horiz_ratio = (cx / ww).clamp(0.08, 0.92);
     let vert_ratio = (cy / wh).clamp(0.12, 0.88);
     let snap_mid = |r: f64| if (r - 0.5).abs() < 0.035 { 0.5 } else { r };
@@ -646,8 +798,14 @@ pub fn evaluate_edge_snap_zone_physical(
         None
     };
 
-    let safe_lx = lx.clamp(24.0, (ww - size - 24.0).max(24.0));
-    let safe_ly = ly.clamp(64.0, (wh - size - 24.0).max(64.0));
+    let safe_lx = lx.clamp(
+        24.0 - extra_pad,
+        (ww - win_size - 24.0 + extra_pad).max(24.0 - extra_pad),
+    );
+    let safe_ly = ly.clamp(
+        64.0 - extra_pad,
+        (wh - win_size - 24.0 + extra_pad).max(64.0 - extra_pad),
+    );
     let safe_px = work.left + (safe_lx * scale).round() as i32;
     let safe_py = work.top + (safe_ly * scale).round() as i32;
     (snap, (safe_px, safe_py))
@@ -727,8 +885,8 @@ pub fn compute_docked_island_physical_rect_with_capsule(
     let ww = work.logical_width();
     let wh = work.logical_height();
     let ratio = ratio.clamp(0.05, 0.95);
-    let h_vis = horiz_vis_w.clamp(140.0, 556.0);
-    let v_vis = vert_vis_h.clamp(128.0, 368.0);
+    let h_vis = horiz_vis_w.clamp(140.0, CAPSULE_HORIZ_MAX_VIS_W);
+    let v_vis = vert_vis_h.clamp(128.0, CAPSULE_VERT_MAX_VIS_H);
 
     let (lw, lh) = if open {
         (ISLAND_OPEN_W.min(ww), ISLAND_OPEN_H.min(wh))
@@ -807,8 +965,8 @@ pub fn compute_capsule_in_open_offset_with_capsule(
     let ratio = ratio.clamp(0.05, 0.95);
     let open_w = ISLAND_OPEN_W.min(ww);
     let open_h = ISLAND_OPEN_H.min(wh);
-    let h_vis = horiz_vis_w.clamp(140.0, 556.0);
-    let v_vis = vert_vis_h.clamp(128.0, 368.0);
+    let h_vis = horiz_vis_w.clamp(140.0, CAPSULE_HORIZ_MAX_VIS_W);
+    let v_vis = vert_vis_h.clamp(128.0, CAPSULE_VERT_MAX_VIS_H);
 
     let (cap_w, cap_h) = match edge {
         DockEdge::Top | DockEdge::Bottom => ((h_vis + CAPSULE_PAD_ALONG).min(ww), CAPSULE_HORIZ_H),
@@ -910,9 +1068,52 @@ mod tests {
     fn physical_snap_zone_detects_edges_on_secondary_monitor() {
         let mon2 = MonitorWorkArea { left: 1920, top: 0, right: 4480, bottom: 1400, dpi: 144 };
         let (snap, (safe_x, safe_y)) =
-            evaluate_edge_snap_zone_physical(mon2, 1920 + 600, -78, 220, None);
+            evaluate_edge_snap_zone_physical(mon2, 1920 + 600, -78, 220, 220, None);
         assert!(matches!(snap, Some((DockEdge::Top, _))));
         assert!(safe_x >= mon2.left && safe_y > mon2.top);
+    }
+
+    #[test]
+    fn orbit_hit_test_polar_and_tunnel_regions() {
+        let cfg = OrbitHitTestConfig {
+            burger_radius: 90.0,
+            ring_inner_r: 118.0,
+            ring_outer_r: 164.0,
+            tunnel_half_w: 96.0,
+            tunnel_center_y_offset: -140.0,
+            tunnel_half_h: 22.0,
+        };
+        // 340x340 logical at 150% DPI -> 510x510 physical
+        let w = 510.0;
+        let h = 510.0;
+        let s = 1.5;
+        let to_phys = |dx: f64, dy: f64| (w * 0.5 + dx * s, h * 0.5 + dy * s);
+
+        // Center burger
+        let (bx, by) = to_phys(0.0, 0.0);
+        assert!(hit_test_orbit_point(bx, by, w, h, s, &cfg));
+        // Moat gap between burger and ring (r = 104)
+        let (mx, my) = to_phys(104.0, 0.0);
+        assert!(!hit_test_orbit_point(mx, my, w, h, s, &cfg));
+        // Ring band (r = 140)
+        let (rx, ry) = to_phys(0.0, 140.0);
+        assert!(hit_test_orbit_point(rx, ry, w, h, s, &cfg));
+        // Top tunnel capsule
+        let (tx, ty) = to_phys(72.0, -140.0);
+        assert!(hit_test_orbit_point(tx, ty, w, h, s, &cfg));
+        // Outer transparent corner
+        assert!(!hit_test_orbit_point(8.0, 8.0, w, h, s, &cfg));
+    }
+
+    #[test]
+    fn orbit_mode_snap_zone_uses_inner_burger_silhouette() {
+        let mon = MonitorWorkArea { left: 0, top: 0, right: 1920, bottom: 1040, dpi: 96 };
+        // Orbit window is 340px with inner burger 220px (extra_pad = 60px).
+        // vis_top = ly + 60 + 220*0.24 = ly + 112.8; at ly = -110 -> vis_top = 2.8 <= 4.0 -> Top snap!
+        let (snap, (safe_x, safe_y)) =
+            evaluate_edge_snap_zone_physical(mon, 400, -110, 340, 220, None);
+        assert!(matches!(snap, Some((DockEdge::Top, _))));
+        assert!(safe_x >= 0 && safe_y >= 4);
     }
 
     #[test]

@@ -1,12 +1,16 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { loadBurgerRuntime, type BurgerCharacterInstance } from "../shared/burger-loader";
+import { icon } from "../shared/icons";
 import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
+import { createOrbitRingController } from "./orbit-ring";
 import type {
   AppEvent,
   AppSnapshot,
   HealthReminderPayload,
   PaletteId,
+  PetConfig,
   PetForm,
+  PetIslandMode,
   PomodoroFocusPayload,
   WirelessBatteryPayload,
 } from "../shared/types";
@@ -14,6 +18,7 @@ import type {
 let targetIdleFps = 30;
 let lastActivityMs = performance.now();
 let isDragging = false;
+let nativeDragActive = false;
 let shakePrevSignX = 0;
 let shakePrevSignY = 0;
 let shakeFlipTimes: number[] = [];
@@ -22,12 +27,45 @@ let lastShakeTriggerAt = 0;
 let shookDuringDrag = false;
 let shakeMoodToggle = false;
 let currentMood = "idle";
+let notifyBadgeActive = false;
+let prevHasModuleNotif = false;
 let currentForm: PetForm = "full";
 let petVisible = true;
 let docked = false;
 let coexistenceMode = false;
-let hoverIslandEnabled = true;
+const DEFAULT_ORBIT_RING_MODULES = [
+  "sysinfo",
+  "wireless-battery",
+  "weather",
+  "health-water",
+  "health-sedentary",
+  "pomodoro-focus",
+  "clipboard-shelf",
+  "ai-quota",
+];
+let petIslandMode: PetIslandMode = "orbit";
+let orbitTunnelModules: string[] = ["clock", "pomodoro-focus"];
+let orbitRingModules: string[] = [...DEFAULT_ORBIT_RING_MODULES];
+let orbitAutoRotate = true;
+let burgerSizePx = 220;
 let ambientBubbleEnabled = true;
+
+function resolvePetIslandMode(pet: PetConfig): PetIslandMode {
+  if (pet.pet_island_mode) return pet.pet_island_mode;
+  return pet.hover_island_enabled === false ? "off" : "orbit";
+}
+
+const AMBIENT_FX_BLOCKED_MOODS = new Set([
+  "sleeping",
+  "powering-down",
+  "alerting",
+  "scared",
+  "angry",
+  "sad",
+  "dragging",
+  "spawning",
+  "drowsy",
+]);
 let menuOpen = false;
 let moduleData: Record<string, unknown> = {};
 let enabledModules = new Set<string>();
@@ -80,12 +118,42 @@ async function main() {
   const BurgerCharacter = await loadBurgerRuntime();
   const svg = document.getElementById("bot") as unknown as SVGSVGElement;
   const stage = document.getElementById("stage") as HTMLElement;
-  const bubbleEl = document.getElementById("pet-bubble") as HTMLButtonElement;
+  const bubbleStackEl = document.getElementById("pet-bubble-stack") as HTMLElement;
+  const orbitLayerEl = document.getElementById("orbit-layer") as HTMLElement;
+  const orbitTrackSvgEl = document.getElementById("orbit-track-svg") as unknown as SVGSVGElement;
+  const orbitUnitsEl = document.getElementById("orbit-units") as HTMLElement;
+  const orbitTunnelEl = document.getElementById("orbit-tunnel") as HTMLButtonElement;
+
+  const orbitRing = createOrbitRingController({
+    layerEl: orbitLayerEl,
+    trackSvgEl: orbitTrackSvgEl,
+    unitsEl: orbitUnitsEl,
+    tunnelEl: orbitTunnelEl,
+    onUserActive: markActive,
+  });
+
+  window.addEventListener("resize", () => {
+    orbitRing.resize();
+  });
+
+  function syncBurgerSizing() {
+    stage.style.setProperty(
+      "--burger-size",
+      petIslandMode === "orbit" ? `${burgerSizePx}px` : "100%"
+    );
+  }
 
   let bot: BurgerCharacterInstance | null = null;
   let hoverShowTimer: number | null = null;
   let hoverHideTimer: number | null = null;
-  let bubbleAction: { kind: "water" | "stand" | "pomo_toggle" | "none" } = { kind: "none" };
+
+  function escapeHtml(raw: string): string {
+    return raw
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
 
   function clearHoverTimers() {
     if (hoverShowTimer !== null) {
@@ -105,73 +173,116 @@ async function main() {
     return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
-  function renderAmbientBubble() {
-    if (!ambientBubbleEnabled || !petVisible || isPetSuppressedByDock() || menuOpen) {
-      bubbleEl.hidden = true;
-      bubbleAction = { kind: "none" };
-      return;
-    }
+  function hasActiveModuleNotification(): boolean {
     const health = enabledModules.has("health-reminder")
       ? (moduleData["health-reminder"] as HealthReminderPayload | undefined)
       : undefined;
-    if (health?.water_pending && health.water_remind_enabled !== false) {
-      bubbleAction = { kind: "water" };
-      bubbleEl.classList.remove("is-warn");
-      bubbleEl.innerHTML = `<span class="dot"></span><span>💧 点我喝水</span>`;
-      bubbleEl.hidden = false;
-      return;
-    }
-    if (health?.sedentary_pending && health.sedentary_remind_enabled !== false) {
-      bubbleAction = { kind: "stand" };
-      bubbleEl.classList.remove("is-warn");
-      bubbleEl.innerHTML = `<span class="dot"></span><span>🧘 点我起身</span>`;
-      bubbleEl.hidden = false;
-      return;
+    if (
+      health &&
+      (Boolean(health.active_reminder) ||
+        (Boolean(health.water_pending) && health.water_remind_enabled !== false) ||
+        (Boolean(health.sedentary_pending) && health.sedentary_remind_enabled !== false))
+    ) {
+      return true;
     }
     const pomo = enabledModules.has("pomodoro-focus")
       ? (moduleData["pomodoro-focus"] as PomodoroFocusPayload | undefined)
       : undefined;
     if (pomo?.active_reminder) {
-      bubbleAction = { kind: "none" };
-      bubbleEl.classList.remove("is-warn");
-      bubbleEl.innerHTML = `<span class="dot"></span><span>${pomo.active_reminder.slice(0, 12)}</span>`;
-      bubbleEl.hidden = false;
-      return;
+      return true;
     }
-    if (pomo?.running) {
-      bubbleAction = { kind: "pomo_toggle" };
-      bubbleEl.classList.remove("is-warn");
-      const tag = pomo.phase === "focus" ? "🍅" : "☕";
-      bubbleEl.innerHTML = `<span class="dot"></span><span>${tag} ${formatMmSs(pomo.remaining_secs)}</span>`;
-      bubbleEl.hidden = false;
-      return;
-    }
-    const bat = enabledModules.has("wireless-battery")
-      ? (moduleData["wireless-battery"] as WirelessBatteryPayload | undefined)
-      : undefined;
-    const crit = bat?.devices?.find((d) => d.connected && !d.charging && d.percent <= 10);
-    if (crit) {
-      bubbleAction = { kind: "none" };
-      bubbleEl.classList.add("is-warn");
-      bubbleEl.innerHTML = `<span class="dot"></span><span>⚡ ${crit.percent}%</span>`;
-      bubbleEl.hidden = false;
-      return;
-    }
-    bubbleAction = { kind: "none" };
-    bubbleEl.hidden = true;
+    return false;
   }
 
-  bubbleEl.addEventListener("pointerdown", (e) => {
+  function syncModuleNotificationBadge() {
+    const nowHas = hasActiveModuleNotification();
+    if (!prevHasModuleNotif && nowHas) {
+      notifyBadgeActive = true;
+    } else if (prevHasModuleNotif && !nowHas) {
+      notifyBadgeActive = false;
+      bot?.stop?.("notifying");
+    }
+    prevHasModuleNotif = nowHas;
+  }
+
+  function renderAmbientBubble() {
+    if (
+      !ambientBubbleEnabled ||
+      petIslandMode === "orbit" ||
+      !petVisible ||
+      isPetSuppressedByDock() ||
+      menuOpen
+    ) {
+      bubbleStackEl.hidden = true;
+      bubbleStackEl.innerHTML = "";
+      return;
+    }
+
+    const pills: string[] = [];
+    const health = enabledModules.has("health-reminder")
+      ? (moduleData["health-reminder"] as HealthReminderPayload | undefined)
+      : undefined;
+    if (health?.water_pending && health.water_remind_enabled !== false) {
+      pills.push(
+        `<button type="button" class="pet-bubble" data-bubble-action="water" title="点击记录喝水并重新计时"><span class="dot"></span>${icon("droplet", 11)}<span>点我喝水</span></button>`
+      );
+    }
+    if (health?.sedentary_pending && health.sedentary_remind_enabled !== false) {
+      pills.push(
+        `<button type="button" class="pet-bubble" data-bubble-action="stand" title="点击记录起身活动并重新计时"><span class="dot"></span>${icon("chair", 11)}<span>点我起身</span></button>`
+      );
+    }
+
+    if (pills.length === 0) {
+      const pomo = enabledModules.has("pomodoro-focus")
+        ? (moduleData["pomodoro-focus"] as PomodoroFocusPayload | undefined)
+        : undefined;
+      if (pomo?.active_reminder) {
+        pills.push(
+          `<button type="button" class="pet-bubble" data-bubble-action="none"><span class="dot"></span><span>${escapeHtml(pomo.active_reminder.slice(0, 12))}</span></button>`
+        );
+      } else if (pomo?.running) {
+        const tag = pomo.phase === "focus" ? "🍅" : "☕";
+        pills.push(
+          `<button type="button" class="pet-bubble" data-bubble-action="pomo_toggle"><span class="dot"></span><span>${tag} ${formatMmSs(pomo.remaining_secs)}</span></button>`
+        );
+      } else {
+        const bat = enabledModules.has("wireless-battery")
+          ? (moduleData["wireless-battery"] as WirelessBatteryPayload | undefined)
+          : undefined;
+        const crit = bat?.devices?.find((d) => d.connected && !d.charging && d.percent <= 10);
+        if (crit) {
+          pills.push(
+            `<button type="button" class="pet-bubble is-warn" data-bubble-action="none"><span class="dot"></span><span>⚡ ${crit.percent}%</span></button>`
+          );
+        }
+      }
+    }
+
+    if (pills.length === 0) {
+      bubbleStackEl.hidden = true;
+      bubbleStackEl.innerHTML = "";
+      return;
+    }
+
+    bubbleStackEl.innerHTML = pills.join("");
+    bubbleStackEl.hidden = false;
+  }
+
+  bubbleStackEl.addEventListener("pointerdown", (e) => {
     e.stopPropagation();
   });
-  bubbleEl.addEventListener("click", (e) => {
+  bubbleStackEl.addEventListener("click", (e) => {
     e.stopPropagation();
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-bubble-action]");
+    if (!target) return;
+    const action = target.dataset.bubbleAction;
     markActive();
-    if (bubbleAction.kind === "water") {
-      void invoke("health_action", { action: "drink_water" });
-    } else if (bubbleAction.kind === "stand") {
-      void invoke("health_action", { action: "stand_up" });
-    } else if (bubbleAction.kind === "pomo_toggle") {
+    if (action === "water") {
+      void invoke("health_action", { action: "confirm_water" });
+    } else if (action === "stand") {
+      void invoke("health_action", { action: "confirm_sedentary" });
+    } else if (action === "pomo_toggle") {
       const pomo = moduleData["pomodoro-focus"] as PomodoroFocusPayload | undefined;
       void invoke("pomodoro_action", { action: pomo?.running ? "pause" : "start" });
     }
@@ -180,6 +291,7 @@ async function main() {
   function applyForm(form: PetForm) {
     currentForm = form;
     markActive();
+    orbitRing.setForm(form);
     if (!bot) return;
     if (form === "dot") {
       stage.classList.add("is-snap-preview");
@@ -213,6 +325,17 @@ async function main() {
   function updatePauseState() {
     bot?.setPaused(!petVisible || isPetSuppressedByDock() || document.hidden);
     renderAmbientBubble();
+    orbitRing.updateState({
+      mode: petIslandMode,
+      tunnelModules: orbitTunnelModules,
+      burgerSizePx,
+      petVisible,
+      docked,
+      coexistenceMode,
+      menuOpen,
+      enabledModules,
+      moduleData,
+    });
   }
 
   function applyPetAction(action: string, arg?: string, value?: number) {
@@ -245,6 +368,9 @@ async function main() {
   function handleEvent(ev: AppEvent) {
     switch (ev.type) {
       case "pet_mood_changed":
+        if (ev.payload.mood === "notifying") {
+          notifyBadgeActive = true;
+        }
         applyMood(ev.payload.mood, ev.payload.transient);
         break;
       case "pet_form_requested":
@@ -252,13 +378,15 @@ async function main() {
         break;
       case "pet_drag_motion": {
         const now = performance.now();
+        nativeDragActive = ev.payload.active;
         isDragging = ev.payload.active;
+        orbitRing.setDragging(isDragging);
         markActive();
         if (ev.payload.active) {
           const vx = ev.payload.vx;
           const vy = ev.payload.vy;
-          const signX = Math.abs(vx) >= 0.38 ? Math.sign(vx) : 0;
-          const signY = Math.abs(vy) >= 0.38 ? Math.sign(vy) : 0;
+          const signX = Math.abs(vx) >= 0.22 ? Math.sign(vx) : 0;
+          const signY = Math.abs(vy) >= 0.22 ? Math.sign(vy) : 0;
           if (
             (signX !== 0 && shakePrevSignX !== 0 && signX !== shakePrevSignX) ||
             (signY !== 0 && shakePrevSignY !== 0 && signY !== shakePrevSignY)
@@ -267,7 +395,7 @@ async function main() {
           }
           if (signX !== 0) shakePrevSignX = signX;
           if (signY !== 0) shakePrevSignY = signY;
-          shakeFlipTimes = shakeFlipTimes.filter((t) => now - t <= 900);
+          shakeFlipTimes = shakeFlipTimes.filter((t) => now - t <= 1100);
 
           if (shakeFlipTimes.length >= 3 && now - lastShakeTriggerAt >= 1200) {
             lastShakeTriggerAt = now;
@@ -292,6 +420,7 @@ async function main() {
           if (hadShake) {
             bot?.hop(0.55);
             bot?.emote("heart");
+            bot?.play("happy", { hold: 2000, force: true });
             void invoke("trigger_pet_toy", { toy: "poke_mood", mood: "happy" });
             void invoke("report_pet_interaction", { action: "poke" });
           }
@@ -318,14 +447,34 @@ async function main() {
         } else {
           stage.classList.remove("is-snap-preview");
         }
+        orbitRing.onDockStateChanged(ev.payload);
         updatePauseState();
         break;
       case "config_updated":
         targetIdleFps = ev.payload.config.pet.idle_fps || 30;
         coexistenceMode = Boolean(ev.payload.config.general.coexistence_mode);
-        hoverIslandEnabled = ev.payload.config.pet.hover_island_enabled !== false;
+        petIslandMode = resolvePetIslandMode(ev.payload.config.pet);
+        orbitTunnelModules = ev.payload.config.pet.orbit_tunnel_modules ?? [
+          "clock",
+          "pomodoro-focus",
+        ];
+        orbitRingModules = ev.payload.config.pet.orbit_ring_modules ?? DEFAULT_ORBIT_RING_MODULES;
+        orbitAutoRotate = ev.payload.config.pet.orbit_auto_rotate !== false;
+        burgerSizePx = ev.payload.config.pet.size_px || 220;
         ambientBubbleEnabled = ev.payload.config.pet.ambient_bubble_enabled !== false;
+        if (petIslandMode !== "hover") clearHoverTimers();
+        syncBurgerSizing();
         applyPalette(ev.payload.config.pet.palette);
+        orbitRing.updateState({
+          mode: petIslandMode,
+          tunnelModules: orbitTunnelModules,
+          ringModules: orbitRingModules,
+          autoRotate: orbitAutoRotate,
+          burgerSizePx,
+          coexistenceMode,
+          clock12h: Boolean(ev.payload.config.general.clock_12h),
+          clockSeconds: Boolean(ev.payload.config.general.clock_seconds),
+        });
         updatePauseState();
         break;
       case "pet_action_requested":
@@ -334,14 +483,16 @@ async function main() {
       case "pet_menu_state_changed":
         menuOpen = ev.payload.open;
         if (menuOpen) clearHoverTimers();
-        renderAmbientBubble();
+        updatePauseState();
         break;
       case "pet_drag_drop_hover":
         stage.classList.toggle("is-drop-target", ev.payload.hovering);
         break;
       case "module_data_updated":
         moduleData[ev.payload.module_id] = ev.payload.payload;
+        syncModuleNotificationBadge();
         renderAmbientBubble();
+        orbitRing.refreshData();
         break;
       case "module_state_changed":
         if (ev.payload.enabled) enabledModules.add(ev.payload.module_id);
@@ -349,7 +500,9 @@ async function main() {
           enabledModules.delete(ev.payload.module_id);
           delete moduleData[ev.payload.module_id];
         }
+        syncModuleNotificationBadge();
         renderAmbientBubble();
+        orbitRing.refreshData();
         break;
       case "cursor_gaze": {
         if (!bot || !petVisible || isPetSuppressedByDock() || isDragging) break;
@@ -379,12 +532,39 @@ async function main() {
   petVisible = snapshot.pet_visible;
   docked = snapshot.docked;
   coexistenceMode = Boolean(snapshot.config.general.coexistence_mode);
-  hoverIslandEnabled = snapshot.config.pet.hover_island_enabled !== false;
+  petIslandMode = resolvePetIslandMode(snapshot.config.pet);
+  orbitTunnelModules = snapshot.config.pet.orbit_tunnel_modules ?? [
+    "clock",
+    "pomodoro-focus",
+  ];
+  orbitRingModules = snapshot.config.pet.orbit_ring_modules ?? DEFAULT_ORBIT_RING_MODULES;
+  orbitAutoRotate = snapshot.config.pet.orbit_auto_rotate !== false;
+  burgerSizePx = snapshot.config.pet.size_px || 220;
   ambientBubbleEnabled = snapshot.config.pet.ambient_bubble_enabled !== false;
   moduleData = { ...(snapshot.module_data || {}) };
   enabledModules = new Set(snapshot.modules.filter((m) => m.enabled).map((m) => m.manifest.id));
+  prevHasModuleNotif = hasActiveModuleNotification();
+  if (prevHasModuleNotif) {
+    notifyBadgeActive = true;
+  }
+  syncBurgerSizing();
   applyBurgerTheme(snapshot.config.pet.palette);
   renderAmbientBubble();
+  orbitRing.updateState({
+    mode: petIslandMode,
+    tunnelModules: orbitTunnelModules,
+    ringModules: orbitRingModules,
+    autoRotate: orbitAutoRotate,
+    burgerSizePx,
+    petVisible,
+    docked,
+    coexistenceMode,
+    menuOpen,
+    clock12h: Boolean(snapshot.config.general.clock_12h),
+    clockSeconds: Boolean(snapshot.config.general.clock_seconds),
+    enabledModules,
+    moduleData,
+  });
 
   const willBootSpawn = petVisible && !isPetSuppressedByDock() && currentForm === "full";
 
@@ -395,6 +575,11 @@ async function main() {
     nativeDrag: true,
     paused: !petVisible || isPetSuppressedByDock(),
     pauseOffscreen: true,
+    onFrame: (_ms, inst) => {
+      if (notifyBadgeActive && inst.engine?.notify) {
+        inst.engine.notify.t = 1;
+      }
+    },
   });
 
   if (willBootSpawn) {
@@ -403,6 +588,65 @@ async function main() {
   } else if (currentForm !== "full") {
     applyForm(currentForm);
   }
+
+  let ambientFxTimer: number | null = null;
+  function triggerAmbientParticleShow() {
+    if (
+      !bot ||
+      !petVisible ||
+      isPetSuppressedByDock() ||
+      document.hidden ||
+      isDragging ||
+      menuOpen ||
+      currentForm !== "full" ||
+      bot.formKind !== "full" ||
+      AMBIENT_FX_BLOCKED_MOODS.has(currentMood)
+    ) {
+      return;
+    }
+    markActive();
+    const roll = Math.random();
+    if (roll < 0.35) {
+      const count = 14 + Math.floor(Math.random() * 10);
+      bot.hop(0.42);
+      bot.burst?.(count, "confetti");
+      bot.fx?.sparkles?.(512, 390, { n: 5, r0: 190, r1: 310 });
+    } else if (roll < 0.6) {
+      const count = 6 + Math.floor(Math.random() * 4);
+      bot.fx?.sparkles?.(512, 400, { n: count, r0: 180, r1: 320 });
+      bot.emote(Math.random() < 0.5 ? "sparkle" : "heart");
+      bot.hop(0.3);
+    } else if (roll < 0.8) {
+      const count = 10 + Math.floor(Math.random() * 8);
+      bot.spinOnce(Math.random() < 0.5 ? 1 : -1);
+      bot.burst?.(count, "confetti");
+    } else if (roll < 0.92) {
+      if (currentMood === "idle") {
+        bot.play("celebrate", { hold: 2600 });
+      } else {
+        bot.burst?.(14, "confetti");
+        bot.fx?.sparkles?.(512, 395, { n: 5, r0: 190, r1: 310 });
+      }
+    } else {
+      bot.wiggle();
+      bot.fx?.sparkles?.(512, 410, { n: 5, r0: 200, r1: 300 });
+    }
+  }
+
+  function scheduleNextAmbientFx(initial = false) {
+    if (ambientFxTimer !== null) {
+      window.clearTimeout(ambientFxTimer);
+    }
+    const delayMs = initial
+      ? 6000 + Math.random() * 6000
+      : 10000 + Math.random() * 12000;
+    ambientFxTimer = window.setTimeout(() => {
+      ambientFxTimer = null;
+      triggerAmbientParticleShow();
+      scheduleNextAmbientFx(false);
+    }, delayMs);
+  }
+  scheduleNextAmbientFx(true);
 
   document.addEventListener("visibilitychange", updatePauseState);
 
@@ -431,21 +675,32 @@ async function main() {
     stage.classList.remove("is-pressing");
   }
 
-  function resetDragState() {
+  function resetPointerState() {
     clearPressTimers();
     if (!pointerState) {
-      isDragging = false;
-      resetShakeState();
+      if (!nativeDragActive) {
+        isDragging = false;
+        resetShakeState();
+      }
       return;
     }
     const wasDragging = pointerState.startedDrag;
     const wasLongPress = pointerState.longPressTriggered;
     pointerState = null;
-    isDragging = false;
-    resetShakeState();
+    if (!nativeDragActive) {
+      isDragging = false;
+      resetShakeState();
+    }
     if (wasDragging || wasLongPress) {
       suppressClickUntil = performance.now() + 450;
     }
+  }
+
+  function resetDragState() {
+    nativeDragActive = false;
+    isDragging = false;
+    resetShakeState();
+    resetPointerState();
   }
 
   svg.addEventListener("pointerdown", (e) => {
@@ -494,6 +749,7 @@ async function main() {
         clearHoverTimers();
         resetShakeState();
         pointerState.startedDrag = true;
+        nativeDragActive = true;
         isDragging = true;
         suppressClickUntil = performance.now() + 600;
         const initScale = Math.max(8, Math.hypot(totalDx, totalDy));
@@ -516,13 +772,13 @@ async function main() {
     } catch {
       // ignore
     }
-    resetDragState();
+    resetPointerState();
   };
 
   window.addEventListener("pointerup", endDrag);
   window.addEventListener("pointercancel", endDrag);
-  svg.addEventListener("lostpointercapture", resetDragState);
-  window.addEventListener("blur", resetDragState);
+  svg.addEventListener("lostpointercapture", resetPointerState);
+  window.addEventListener("blur", resetPointerState);
 
   function triggerPokeCombo() {
     const now = performance.now();
@@ -537,6 +793,7 @@ async function main() {
       mood = pokeComboCount % 2 === 0 ? "angry" : "surprised";
     } else if (pokeComboCount >= 3) {
       mood = pokeComboCount % 2 === 0 ? "laughing" : "shy";
+      bot?.fx?.sparkles?.(512, 390, { n: 5, r0: 190, r1: 300 });
     } else {
       const mild = ["happy", "playful", "curious"];
       mood = mild[Math.floor(Math.random() * mild.length)];
@@ -553,6 +810,10 @@ async function main() {
       void invoke("close_pet_menu");
       return;
     }
+    if (notifyBadgeActive) {
+      notifyBadgeActive = false;
+      bot?.stop?.("notifying");
+    }
     triggerPokeCombo();
   });
 
@@ -561,6 +822,7 @@ async function main() {
     markActive();
     if (performance.now() < suppressClickUntil) return;
     bot?.spinOnce();
+    bot?.burst?.(12, "confetti");
     void invoke("report_pet_interaction", { action: "poke" });
   });
 
@@ -574,7 +836,7 @@ async function main() {
   });
 
   svg.addEventListener("pointerenter", () => {
-    if (!hoverIslandEnabled || isDragging || menuOpen || isPetSuppressedByDock()) return;
+    if (petIslandMode !== "hover" || isDragging || menuOpen || isPetSuppressedByDock()) return;
     if (hoverHideTimer !== null) {
       window.clearTimeout(hoverHideTimer);
       hoverHideTimer = null;

@@ -1,4 +1,5 @@
 pub mod global_hotkey;
+pub mod input_monitor;
 pub mod island_window;
 pub mod pet_window;
 pub mod taskbar_window;
@@ -6,11 +7,16 @@ pub mod taskbar_window;
 pub use global_hotkey::{
     install_toggle_island_hotkey, shell_open_path, shell_reveal_path, GlobalHotkeyHandle,
 };
+pub use input_monitor::{
+    install_input_monitor, is_caps_lock_on, read_lock_keys, InputMonitor, InputMonitorEvent,
+    InputMonitorHandle, InputState, SwitchKeys,
+};
 pub use island_window::{
-    configure_island_window, get_foreground_window_info, install_foreground_hook,
-    is_browser_process, list_running_window_apps, process_name_from_pid, rects_overlap,
-    set_island_input_focus, show_island_window_noactivate, uninstall_foreground_hook,
-    ForegroundHookHandle, ForegroundWindowInfo,
+    configure_island_window, game_window_hint, get_foreground_window_info, install_foreground_hook,
+    is_any_mouse_button_down, is_browser_process, is_vk_down, list_running_window_apps,
+    monitor_rect_at_point, passthrough_key_vk, process_name_from_pid, rects_overlap,
+    set_island_click_through, set_island_input_focus, show_island_window_noactivate,
+    sync_island_webview_size, uninstall_foreground_hook, ForegroundHookHandle, ForegroundWindowInfo,
 };
 pub use pet_window::{
     clear_pet_region, compute_capsule_in_open_offset, compute_capsule_in_open_offset_with_capsule,
@@ -18,13 +24,16 @@ pub use pet_window::{
     compute_docked_island_rect, configure_pet_window, cursor_screen_physical,
     evaluate_capsule_drag_point, evaluate_edge_snap_zone, evaluate_edge_snap_zone_physical,
     get_monitor_work_area, get_monitor_work_area_at_point, get_monitor_work_area_at_window_center,
-    get_window_physical_rect, hide_window_raw, is_primary_mouse_down, move_pet_window_noactivate,
-    move_pet_window_physical_noactivate, set_pet_logical_size_noactivate, set_pet_topmost_noactivate,
+    get_window_physical_rect, hide_window_raw, hit_test_orbit_point, is_primary_mouse_down,
+    move_pet_window_noactivate, move_pet_window_physical_noactivate, set_pet_click_through,
+    set_pet_logical_size_noactivate, set_pet_orbit_hit_test_config, set_pet_topmost_noactivate,
     set_window_exclude_from_capture, set_window_logical_bounds_noactivate,
     set_window_physical_bounds_noactivate, show_pet_window_noactivate, show_window_noactivate,
-    window_dpi, MonitorWorkArea, CAPSULE_HORIZ_H, CAPSULE_HORIZ_VIS_H, CAPSULE_HORIZ_VIS_W,
-    CAPSULE_HORIZ_W, CAPSULE_PAD_ALONG, CAPSULE_VERT_H, CAPSULE_VERT_VIS_H, CAPSULE_VERT_VIS_W,
-    CAPSULE_VERT_W, ISLAND_OPEN_H, ISLAND_OPEN_W, ISLAND_PANEL_H, ISLAND_PANEL_W,
+    update_pet_orbit_click_through, window_dpi, MonitorWorkArea, OrbitHitTestConfig,
+    CAPSULE_HORIZ_H, CAPSULE_HORIZ_MAX_VIS_W, CAPSULE_HORIZ_VIS_H, CAPSULE_HORIZ_VIS_W,
+    CAPSULE_HORIZ_W, CAPSULE_PAD_ALONG, CAPSULE_VERT_H, CAPSULE_VERT_MAX_VIS_H,
+    CAPSULE_VERT_VIS_H, CAPSULE_VERT_VIS_W, CAPSULE_VERT_W, ISLAND_OPEN_H, ISLAND_OPEN_W,
+    ISLAND_PANEL_H, ISLAND_PANEL_W,
 };
 pub use taskbar_window::{
     configure_taskbar_widget_window, is_taskbar_light_theme,

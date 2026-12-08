@@ -61,7 +61,10 @@ export type IconName =
   | "arrowDown"
   | "grip"
   | "hardDrive"
-  | "network";
+  | "network"
+  | "wallet"
+  | "flag"
+  | "book";
 
 const ICON_PATHS: Record<IconName, string> = {
   cpu: `<rect x="6" y="6" width="12" height="12" rx="1"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>`,
@@ -109,7 +112,7 @@ const ICON_PATHS: Record<IconName, string> = {
   chevronRight: `<polyline points="9 6 15 12 9 18"/>`,
   sunrise: `<path d="M12 3v5M5.2 10.2l2.1 2.1M18.8 10.2l-2.1 2.1M3 17h18M7 17a5 5 0 0 1 10 0"/>`,
   sunset: `<path d="M12 8V3M9.5 5.5L12 8l2.5-2.5M3 17h18M7 17a5 5 0 0 1 10 0"/>`,
-  chair: `<path d="M7 4v7h10V4"/><path d="M6 11h12v3H6z"/><path d="M7 14v6M17 14v6"/>`,
+  chair: `<path d="M7 4v8"/><path d="M6.5 12h10.5v2.5H6.5z"/><path d="M7.5 14.5v5.5M16.5 14.5v5.5"/>`,
   lyrics: `<path d="M4 6h10M4 10h8M4 14h6"/><circle cx="17.5" cy="15.5" r="2.5"/><path d="M20 15.5V7l-4 1"/>`,
   copy: `<rect x="9" y="9" width="11" height="11" rx="1.5"/><path d="M5 15H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h9.5A1.5 1.5 0 0 1 15 4v1"/>`,
   trash: `<polyline points="3 6 5 6 21 6"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20L5 6"/>`,
@@ -127,6 +130,9 @@ const ICON_PATHS: Record<IconName, string> = {
   grip: `<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>`,
   hardDrive: `<line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/>`,
   network: `<circle cx="12" cy="12" r="9"/><path d="M2.5 12h19M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>`,
+  wallet: `<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M16 12h5.5M17.5 12h.01M6 5.5l9-2.5 2 2.5"/>`,
+  flag: `<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>`,
+  book: `<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>`,
 };
 
 export function icon(name: IconName, size = 14, className = ""): string {

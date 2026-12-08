@@ -1,18 +1,26 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { aiAccentColor, aiProviderIcon, getAiProviderMeta } from "../shared/ai-icons";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { icon, type IconName } from "../shared/icons";
+import { DEFAULT_PERF_CUSTOM_METRICS, renderPerfBarHtml } from "../shared/perf-resident";
 import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
 import {
+  type AiQuotaAccountDto,
+  type AiQuotaPayload,
+  type AiQuotaWindowDto,
   type AppEvent,
   type AppSnapshot,
   type BatteryHistorySampleDto,
   type BatteryResidentStyle,
   type BatteryWidgetConfig,
+  type ClipboardShelfLayout,
   type ClipboardShelfPayload,
   type DockEdge,
   type HealthReminderPayload,
+  type InputStatusPayload,
   type IslandLayoutMode,
-  type MediaSmtcPayload,
+  type IslandPanelStyle,
+  type LivePayPayload,
   type ModuleStatus,
   type PomodoroFocusPayload,
   type ProcMetricDto,
@@ -21,6 +29,7 @@ import {
   type WeatherPayload,
   type WirelessBatteryDevice,
   type WirelessBatteryPayload,
+  type WordCardsPayload,
 } from "../shared/types";
 import { MascotFace, type MascotState } from "./mascot-face";
 
@@ -30,18 +39,29 @@ const capsule = document.getElementById("capsule") as HTMLElement;
 const edgeGrip = document.getElementById("edge-grip") as HTMLElement;
 const islandHeader = document.getElementById("island-header") as HTMLElement;
 const capClock = document.getElementById("cap-clock") as HTMLElement;
+const capDivider = document.querySelector(".capsule-divider") as HTMLElement | null;
 const capsuleTrack = document.getElementById("capsule-track") as HTMLElement;
+const capChipsPre = document.getElementById("cap-chips-pre") as HTMLElement;
 const capChips = document.getElementById("cap-chips") as HTMLElement;
 const capHealthBadges = document.getElementById("cap-health-badges") as HTMLElement;
+const capInputLights = document.getElementById("cap-input-lights") as HTMLElement;
+const capHudNotice = document.getElementById("cap-hud-notice") as HTMLElement;
 const healthSideBubble = document.getElementById("health-side-bubble") as HTMLElement;
 const capMascotSvg = document.getElementById("cap-mascot") as unknown as SVGSVGElement;
 const headerMascotSvg = document.getElementById("header-mascot") as unknown as SVGSVGElement;
 const cardsEl = document.getElementById("cards") as HTMLElement;
+const sidebarShell = document.getElementById("sidebar-shell") as HTMLElement;
+const sidebarRail = document.getElementById("sidebar-rail") as HTMLElement;
+const sidebarCard = document.getElementById("sidebar-card") as HTMLElement;
+const tabsShell = document.getElementById("tabs-shell") as HTMLElement;
+const tabsStrip = document.getElementById("tabs-strip") as HTMLElement;
+const tabsCard = document.getElementById("tabs-card") as HTMLElement;
 const pagerShell = document.getElementById("pager-shell") as HTMLElement;
 const pagerPrev = document.getElementById("pager-prev") as HTMLButtonElement;
 const pagerNext = document.getElementById("pager-next") as HTMLButtonElement;
 const pagerCard = document.getElementById("pager-card") as HTMLElement;
 const pagerFooter = document.getElementById("pager-footer") as HTMLElement;
+const btnLayoutCycle = document.getElementById("btn-layout-cycle") as HTMLButtonElement | null;
 const btnPin = document.getElementById("btn-pin") as HTMLButtonElement;
 const btnModules = document.getElementById("btn-modules") as HTMLButtonElement;
 const btnUndock = document.getElementById("btn-undock") as HTMLButtonElement;
@@ -51,11 +71,19 @@ const headerMascot = new MascotFace(headerMascotSvg);
 
 let state: AppSnapshot | null = null;
 let hoverExpandTimer: number | null = null;
+let pendingHoverModuleId: string | null = null;
 let leaveCollapseTimer: number | null = null;
 let pinnedOpen = false;
 let lastRenderedModuleIds = "";
 let lastPagerFooterKey = "";
+let lastSidebarModulesKey = "";
+let lastTabsModulesKey = "";
+let headerStaticIconsReady = false;
+let lastHeaderLayout: IslandLayoutMode | null = null;
+let lastHeaderPinned: boolean | null = null;
+let lastHeaderUpdateAvailable: boolean | null = null;
 let activePageModuleId: string | null = null;
+let lastSavedPageModuleId: string | null = null;
 let lastWheelTurnAt = 0;
 let suppressCapsuleClickUntil = 0;
 let lastInteractionAt = Date.now();
@@ -63,30 +91,51 @@ let autoAvoiding = false;
 let petAnchored = false;
 let lastHealthBadgeKey = "";
 let lastChipsHtmlKey = "";
+let capsLockOn = false;
+let activeInputHud: {
+  kind: "caps_lock" | "input_language";
+  label: string;
+  active: boolean;
+} | null = null;
+let inputHudTimer: number | null = null;
 
 // Module sub-view state (preserved across 1-2s telemetry updates)
 let sysSubTab: "overview" | "cpu" | "gpu" | "mem" | "disk" | "net" = "overview";
 let sysRenderedTab: string = "";
 let batteryPage = 0;
 let batterySelectedId: string | null = null;
-let mediaLyricsSplit = false;
 let weatherSunView = false;
 let weatherForecastMode: "daily" | "hourly" = "daily";
 let weatherPickerOpen = false;
 let weatherCooldownUntil = 0;
+let weatherLoading = false;
+let weatherCooldownTimer: number | null = null;
 let healthSubTab: "water" | "sedentary" = "water";
 let waterChartMode: "ring" | "chart" = "ring";
-let clipTab: "shelf" | "clips" = "shelf";
 let clipToast = "";
 let confirmClearShelfUntil = 0;
 let confirmClearClipsUntil = 0;
+let aiDetailExpanded = false;
+let bentoHeroId: string | null = null;
+let wordCardRevealed = false;
+let wordQuizPickedId: string | null = null;
+let wordQuizWordId: string | null = null;
+let lastInputLightsKey = "";
 
-const LS_ISLAND_LYRICS = "hanbao.islandLyrics";
 const LS_SAVED_CITIES = "hanbao.savedCities";
 const LS_TEMP_UNIT = "hanbao.tempUnit";
-const LS_DEFAULT_LYRICS_SPLIT = "hanbao.defaultLyricsSplit";
-const LS_LYRIC_OFFSET = "hanbao.lyricOffsetSecs";
-const LS_SYS_CAPSULE_MODE = "hanbao.sysCapsuleMode";
+const LS_LAST_PAGE_MODULE = "hanbao.lastPageModuleId";
+
+function rememberActivePage(id: string | null) {
+  if (!id || id === lastSavedPageModuleId) return;
+  lastSavedPageModuleId = id;
+  try {
+    localStorage.setItem(LS_LAST_PAGE_MODULE, id);
+  } catch {
+    // ignore
+  }
+  void invoke("set_last_island_page", { moduleId: id }).catch(() => {});
+}
 
 let clockTimerId: number | null = null;
 let clockTimerIsSeconds = false;
@@ -99,11 +148,6 @@ function fmtTemp(celsius: number, withUnit = true): string {
   const unit = getTempUnit();
   const val = unit === "f" ? Math.round((celsius * 9) / 5 + 32) : Math.round(celsius);
   return withUnit ? `${val}°${unit === "f" ? "F" : "C"}` : `${val}°`;
-}
-
-function getLyricOffsetSecs(): number {
-  const v = Number(localStorage.getItem(LS_LYRIC_OFFSET) ?? "0");
-  return Number.isFinite(v) ? Math.max(-5, Math.min(5, v)) : 0;
 }
 
 function getBatteryWidgetConfig(): BatteryWidgetConfig {
@@ -123,11 +167,6 @@ function getLowBatThreshold(): number {
   return Number.isFinite(v) ? Math.max(5, Math.min(50, v)) : 20;
 }
 
-function getSysCapsuleMode(): "cpu" | "mem" | "both" | "rings" | "net" {
-  const m = localStorage.getItem(LS_SYS_CAPSULE_MODE);
-  return m === "mem" || m === "both" || m === "rings" || m === "net" ? m : "cpu";
-}
-
 function syncClockInterval() {
   const needSeconds = Boolean(state?.config.general.clock_seconds);
   if (clockTimerId !== null && clockTimerIsSeconds === needSeconds) return;
@@ -138,26 +177,6 @@ function syncClockInterval() {
 
 function getPinnedBatteryIds(): string[] {
   return getBatteryWidgetConfig().pinned_device_ids ?? [];
-}
-
-function togglePinnedBatteryId(id: string) {
-  const current = getPinnedBatteryIds();
-  const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
-  if (state?.config.battery_widget) {
-    state.config.battery_widget.pinned_device_ids = next;
-  }
-  void invoke("update_battery_widget_config", {
-    patch: { pinned_device_ids: next },
-  }).catch(() => {});
-}
-
-function isIslandLyricsEnabled(): boolean {
-  return localStorage.getItem(LS_ISLAND_LYRICS) === "1";
-}
-
-function setIslandLyricsEnabled(enabled: boolean) {
-  localStorage.setItem(LS_ISLAND_LYRICS, enabled ? "1" : "0");
-  updateCapsuleClockAndChips();
 }
 
 function getSavedCities(): string[] {
@@ -188,13 +207,38 @@ function escapeHtml(raw: string): string {
     .replaceAll('"', "&quot;");
 }
 
+const LAYOUT_LABELS: Record<IslandLayoutMode, string> = {
+  single: "单页",
+  bento: "便当",
+  sidebar: "侧栏",
+  tabs: "标签",
+  grid: "网格",
+  stack: "纵览",
+};
+
 function updateHeaderButtonIcons() {
-  btnPin.classList.toggle("is-active", pinnedOpen);
-  btnPin.innerHTML = `${icon("pin", 12)} <span>${pinnedOpen ? "已固定" : "固定"}</span>`;
-  btnModules.innerHTML = `${icon("settings", 12)} <span>设置</span>`;
-  btnUndock.innerHTML = `${icon("burger", 12)} <span>变回汉堡</span>`;
-  pagerPrev.innerHTML = icon("chevronLeft", 14);
-  pagerNext.innerHTML = icon("chevronRight", 14);
+  const layout = currentLayoutMode();
+  if (btnLayoutCycle && layout !== lastHeaderLayout) {
+    lastHeaderLayout = layout;
+    btnLayoutCycle.innerHTML = `${icon("layout", 11)} <span>${LAYOUT_LABELS[layout]}</span>`;
+    btnLayoutCycle.title = `当前排列：${LAYOUT_LABELS[layout]}（点击切换）`;
+  }
+  if (pinnedOpen !== lastHeaderPinned) {
+    lastHeaderPinned = pinnedOpen;
+    btnPin.classList.toggle("is-active", pinnedOpen);
+    btnPin.innerHTML = `${icon("pin", 12)} <span>${pinnedOpen ? "已固定" : "固定"}</span>`;
+  }
+  const updateAvailable = state?.update?.status === "available";
+  if (!headerStaticIconsReady || updateAvailable !== lastHeaderUpdateAvailable) {
+    lastHeaderUpdateAvailable = updateAvailable;
+    btnModules.innerHTML = `${icon("settings", 12)} <span>设置</span>${updateAvailable ? `<span class="header-update-dot" title="发现新版本"></span>` : ""}`;
+  }
+  if (!headerStaticIconsReady) {
+    headerStaticIconsReady = true;
+    btnUndock.innerHTML = `${icon("burger", 12)} <span>变回汉堡</span>`;
+    pagerPrev.innerHTML = icon("chevronLeft", 14);
+    pagerNext.innerHTML = icon("chevronRight", 14);
+  }
 }
 
 function formatClock(secs: number): string {
@@ -202,6 +246,14 @@ function formatClock(secs: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatHms(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
 function formatDurationShort(mins: number): string {
@@ -407,7 +459,7 @@ function healthBadgeSvg(kind: HealthReminderKind, size: number): string {
     </svg>`;
   }
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="#4ADE80" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M7 4.5v7.5h10V4.5"/>
+    <path d="M7 4.5v7.5"/>
     <rect x="6" y="12" width="12" height="2.8" rx="1" fill="#22C55E" fill-opacity="0.35"/>
     <path d="M7.5 14.8v5.2M16.5 14.8v5.2"/>
   </svg>`;
@@ -463,7 +515,8 @@ function syncSideBubbleGeom(reveal: number, opening: boolean) {
 function syncHealthBadges() {
   const badges = getPendingHealthBadges();
   const key = badges.join(",");
-  if (key !== lastHealthBadgeKey) {
+  const badgeChanged = key !== lastHealthBadgeKey;
+  if (badgeChanged) {
     lastHealthBadgeKey = key;
     if (badges.length === 0) {
       capHealthBadges.innerHTML = "";
@@ -512,9 +565,232 @@ function syncHealthBadges() {
     }
   }
 
+  if (badgeChanged && !activeInputHud) {
+    syncDynamicCapsuleSize();
+  }
+
   const opening = morphPhase === "opening" || morphPhase === "open";
   const reveal = morphPhase === "open" ? 1 : morphPhase === "collapsed" || morphPhase === "swell" ? 0 : Number(morphEl.style.getPropertyValue("--panel-opacity") || "0");
   syncSideBubbleGeom(reveal, opening);
+}
+
+function syncInputStatusLights() {
+  const modEnabled = Boolean(
+    state?.modules.some((m) => m.manifest.id === "input-status" && !m.manifest.coming_soon && m.enabled)
+  );
+  if (!modEnabled) {
+    if (lastInputLightsKey !== "OFF") {
+      lastInputLightsKey = "OFF";
+      capInputLights.hidden = true;
+      capInputLights.innerHTML = "";
+      if (!activeInputHud) {
+        syncDynamicCapsuleSize();
+      }
+    }
+    return;
+  }
+
+  const inp = state?.module_data["input-status"] as InputStatusPayload | undefined;
+  const capsOn = inp ? inp.caps_lock : capsLockOn;
+  const showLang = inp ? inp.show_lang_indicator : true;
+  const showCaps = inp ? inp.show_caps_indicator : true;
+  const showNum = inp ? inp.show_num_indicator : false;
+  const showScroll = inp ? inp.show_scroll_indicator : false;
+
+  const parts: string[] = [];
+  if (showLang && inp) {
+    parts.push(
+      `<span class="cap-lang-pill${inp.is_native ? " is-native" : ""}" title="当前输入模式：${escapeHtml(inp.lang_label)}">${escapeHtml(inp.lang_short || "英")}</span>`
+    );
+  }
+  if (showNum) {
+    parts.push(
+      `<span class="cap-lock-chip${inp?.num_lock ? " is-on" : ""}" title="Num Lock">NUM</span>`
+    );
+  }
+  if (showScroll) {
+    parts.push(
+      `<span class="cap-lock-chip${inp?.scroll_lock ? " is-on" : ""}" title="Scroll Lock">SCR</span>`
+    );
+  }
+  if (showCaps && capsOn) {
+    parts.push(
+      `<span class="cap-caps-indicator" title="大写锁定已开启"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 11L12 3L20 11H15V16.5Q15 17 14.5 17H9.5Q9 17 9 16.5V11Z M8.8 19H15.2Q16 19 16 19.8V20.2Q16 21 15.2 21H8.8Q8 21 8 20.2V19.8Q8 19 8.8 19Z"/></svg></span>`
+    );
+  }
+
+  const html = parts.join("");
+  const key = html || "EMPTY";
+  if (key === lastInputLightsKey) return;
+  lastInputLightsKey = key;
+  capInputLights.innerHTML = html;
+  capInputLights.hidden = parts.length === 0;
+  if (!activeInputHud) {
+    syncDynamicCapsuleSize();
+  }
+}
+
+function inputHudLangGlyph(label: string): string {
+  switch (label) {
+    case "中文":
+      return "中";
+    case "英语":
+      return "EN";
+    case "日语":
+      return "日";
+    case "韩语":
+      return "韩";
+    default:
+      return "Aa";
+  }
+}
+
+function buildHudNoticeHtml(
+  hud: { kind: "caps_lock" | "input_language"; label: string; active: boolean },
+  isSide: boolean
+): string {
+  if (hud.kind === "caps_lock") {
+    const color = hud.active ? "#34D399" : "var(--np-ink-muted)";
+    const stateText = isSide ? (hud.active ? "开启" : "关闭") : hud.label;
+    return `
+      <span class="cap-hud-left">
+        <span class="cap-hud-icon" style="color:${color}">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M4 11L12 3L20 11H15V16.5Q15 17 14.5 17H9.5Q9 17 9 16.5V11Z M8.8 19H15.2Q16 19 16 19.8V20.2Q16 21 15.2 21H8.8Q8 21 8 20.2V19.8Q8 19 8.8 19Z"/>
+          </svg>
+        </span>
+        <span class="cap-hud-title">大写锁定</span>
+      </span>
+      <span class="cap-hud-state" style="color:${color}">${escapeHtml(stateText)}</span>
+    `;
+  }
+  const glyph = inputHudLangGlyph(hud.label);
+  const badgeColor = hud.active ? "var(--np-ink-strong)" : "var(--np-ink-subtle)";
+  const stateColor = hud.active ? "var(--np-accent)" : "var(--np-ink-subtle)";
+  const stateText = isSide ? glyph : hud.label;
+  return `
+    <span class="cap-hud-left">
+      <span class="cap-hud-icon" style="color:${badgeColor}">
+        <span class="cap-hud-lang-badge">${escapeHtml(glyph)}</span>
+      </span>
+      <span class="cap-hud-title">输入语言</span>
+    </span>
+    <span class="cap-hud-state" style="color:${stateColor}">${escapeHtml(stateText)}</span>
+  `;
+}
+
+function clearInputHudNotice(immediate = false) {
+  if (inputHudTimer !== null) {
+    window.clearTimeout(inputHudTimer);
+    inputHudTimer = null;
+  }
+  if (!activeInputHud && !capsule.classList.contains("is-hud-active")) return;
+  activeInputHud = null;
+  capsule.classList.remove("is-hud-active");
+  capHudNotice.classList.remove("is-pop");
+  syncCoexistenceChrome();
+
+  if (immediate || morphPhase === "open" || morphPhase === "opening") {
+    return;
+  }
+
+  const edge = currentEdge();
+  const isSide = edge === "left" || edge === "right";
+  if (!petAnchored) {
+    pendingWindowShrink = isSide
+      ? sentWindowVertH > dynamicCapsuleVertH
+      : sentWindowHorizW > dynamicCapsuleHorizW;
+  }
+  const rest = collapsedRestRect(edge);
+  xSpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+  ySpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+  wSpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+  hSpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
+  xSpring.target = rest.x;
+  ySpring.target = rest.y;
+  wSpring.target = rest.w;
+  hSpring.target = rest.h;
+  ensureMorphLoop();
+}
+
+function showInputHudNotice(payload: {
+  kind: "caps_lock" | "input_language";
+  label: string;
+  active: boolean;
+  caps_lock_on: boolean;
+}) {
+  capsLockOn = Boolean(payload.caps_lock_on);
+  syncInputStatusLights();
+
+  if (!state) return;
+  const gen = state.config.general;
+  const inp = state.module_data["input-status"] as InputStatusPayload | undefined;
+  if (payload.kind === "caps_lock" && inp?.caps_lock_hud === false) return;
+  if (payload.kind === "input_language" && inp?.input_language_hud === false) return;
+
+  const islandVisible = state.docked || gen.coexistence_mode;
+  if (!islandVisible || petAnchored) return;
+  if (morphPhase !== "collapsed" && morphPhase !== "swell") return;
+
+  const edge = currentEdge();
+  const isSide = edge === "left" || edge === "right";
+  const wasMinimal = isMinimalVisual();
+  activeInputHud = {
+    kind: payload.kind,
+    label: payload.label,
+    active: payload.active,
+  };
+  syncCoexistenceChrome();
+
+  capHudNotice.innerHTML = buildHudNoticeHtml(activeInputHud, isSide);
+  capsule.classList.add("is-hud-active");
+  capHudNotice.classList.remove("is-pop");
+  void capHudNotice.offsetWidth;
+  capHudNotice.classList.add("is-pop");
+
+  const hudSize = inputHudCapsuleSize(edge);
+  const hudW = hudSize.w;
+  const hudH = hudSize.h;
+  if (!isSide && sentWindowHorizW < hudW) {
+    xSpring.pos += (hudW - sentWindowHorizW) * 0.5;
+    sentWindowHorizW = hudW;
+    pendingWindowShrink = false;
+    void invoke("resize_island_capsule", {
+      horizVisW: hudW,
+      vertVisH: dynamicCapsuleVertH,
+    }).catch(() => {});
+  } else if (isSide && sentWindowVertH < hudH) {
+    ySpring.pos += (hudH - sentWindowVertH) * 0.5;
+    sentWindowVertH = hudH;
+    pendingWindowShrink = false;
+    void invoke("resize_island_capsule", {
+      horizVisW: dynamicCapsuleHorizW,
+      vertVisH: hudH,
+    }).catch(() => {});
+  }
+
+  const rest = collapsedRestRect(edge);
+  if (wasMinimal) {
+    wSpring.vel = Math.max(wSpring.vel, 180);
+    hSpring.vel = Math.max(hSpring.vel, 180);
+  }
+  xSpring.tune(SPRING_SWELL.k, 0.84);
+  ySpring.tune(SPRING_SWELL.k, 0.84);
+  wSpring.tune(SPRING_SWELL.k, 0.84);
+  hSpring.tune(SPRING_SWELL.k, 0.84);
+  xSpring.target = rest.x;
+  ySpring.target = rest.y;
+  wSpring.target = rest.w;
+  hSpring.target = rest.h;
+  ensureMorphLoop();
+
+  if (inputHudTimer !== null) {
+    window.clearTimeout(inputHudTimer);
+  }
+  inputHudTimer = window.setTimeout(() => {
+    inputHudTimer = null;
+    clearInputHudNotice();
+  }, 1600);
 }
 
 function syncMascotState() {
@@ -529,9 +805,6 @@ function syncMascotState() {
     : undefined;
   const health = enabled.has("health-reminder")
     ? (state.module_data["health-reminder"] as HealthReminderPayload | undefined)
-    : undefined;
-  const media = enabled.has("media-smtc")
-    ? (state.module_data["media-smtc"] as MediaSmtcPayload | undefined)
     : undefined;
   const bat = enabled.has("wireless-battery")
     ? (state.module_data["wireless-battery"] as WirelessBatteryPayload | undefined)
@@ -553,8 +826,6 @@ function syncMascotState() {
     next = "worried";
   } else if (pomo?.running && pomo.phase === "focus") {
     next = "focused";
-  } else if (media?.has_session && media.playing) {
-    next = "music";
   } else if (state.mood === "working" || (sys && sys.cpu_percent > 75)) {
     next = "working";
   } else if (idleMs > 90_000) {
@@ -594,182 +865,324 @@ function updateCapsuleClockAndChips() {
 
   if (!state) return;
   const hiddenCaps = new Set(gen?.capsule_hidden_modules ?? []);
-  const enabled = new Set(
-    state.modules
-      .filter((m) => !m.manifest.coming_soon && m.enabled && !hiddenCaps.has(m.manifest.id))
-      .map((m) => m.manifest.id)
-  );
+  const orderedMods = getEnabledModules().filter((m) => !hiddenCaps.has(m.manifest.id));
 
-  const chips: { iconName: IconName | null; text: string; highlight?: boolean; rawHtml?: string; wide?: boolean }[] = [];
+  const chips: {
+    moduleId: string;
+    iconName: IconName | null;
+    text: string;
+    highlight?: boolean;
+    rawHtml?: string;
+    wide?: boolean;
+  }[] = [];
 
-  if (enabled.has("pomodoro-focus")) {
-    const p = state.module_data["pomodoro-focus"] as PomodoroFocusPayload | undefined;
-    if (p?.active_reminder) {
-      chips.push({ iconName: "alert", text: isSide ? "REM" : "提醒", highlight: true });
-    } else if (p?.running) {
-      chips.push({
-        iconName: "timer",
-        text: isSide ? formatClock(p.remaining_secs) : `FOC ${formatClock(p.remaining_secs)}`,
-        highlight: true,
-      });
-    }
-  }
-
-  if (enabled.has("media-smtc")) {
-    const m = state.module_data["media-smtc"] as MediaSmtcPayload | undefined;
-    if (m?.has_session && m.playing) {
-      let lyricText = m.title;
-      if (!isSide && isIslandLyricsEnabled() && m.lyrics.length > 0) {
-        const effIdx = findEffectiveLyricIndex(m);
-        if (effIdx !== null && m.lyrics[effIdx]) {
-          lyricText = m.lyrics[effIdx].text;
+  for (const mod of orderedMods) {
+    switch (mod.manifest.id) {
+      case "pomodoro-focus": {
+        const p = state.module_data["pomodoro-focus"] as PomodoroFocusPayload | undefined;
+        if (p?.active_reminder) {
+          chips.push({ moduleId: mod.manifest.id, iconName: "alert", text: isSide ? "REM" : "提醒", highlight: true });
+        } else if (p?.running) {
+          const prefix = p.phase === "break" ? "BRK" : "FOC";
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "timer",
+            text: isSide ? formatClock(p.remaining_secs) : `${prefix} ${formatClock(p.remaining_secs)}`,
+            highlight: true,
+            wide: true,
+          });
         }
+        break;
       }
-      chips.push({ iconName: "music", text: isSide ? "PLAY" : lyricText, highlight: true });
-    }
-  }
 
-  if (enabled.has("weather")) {
-    const w = state.module_data["weather"] as WeatherPayload | undefined;
-    if (w) {
-      chips.push({
-        iconName: weatherIconName(w.weather_code, w.is_day),
-        text: fmtTemp(w.temp_c, false),
-      });
-    }
-  }
+      case "weather": {
+        const w = state.module_data["weather"] as WeatherPayload | undefined;
+        if (w) {
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: weatherIconName(w.weather_code, w.is_day),
+            text: fmtTemp(w.temp_c, false),
+          });
+        }
+        break;
+      }
 
-  if (enabled.has("wireless-battery")) {
-    const bw = getBatteryWidgetConfig();
-    if (bw.location === "island" || bw.location === "both") {
-      const b = state.module_data["wireless-battery"] as WirelessBatteryPayload | undefined;
-      if (b?.devices?.length) {
-        const pinnedIds = bw.pinned_device_ids ?? [];
-        let pickedDevices: WirelessBatteryDevice[] = [];
-        if (pinnedIds.length > 0) {
-          const byId = new Map(b.devices.map((x) => [x.id, x]));
-          for (const id of pinnedIds) {
-            const dev = byId.get(id);
-            if (dev) pickedDevices.push(dev);
+      case "wireless-battery": {
+        const bw = getBatteryWidgetConfig();
+        if (bw.location === "island" || bw.location === "both") {
+          const b = state.module_data["wireless-battery"] as WirelessBatteryPayload | undefined;
+          if (b?.devices?.length) {
+            const pinnedIds = bw.pinned_device_ids ?? [];
+            let pickedDevices: WirelessBatteryDevice[] = [];
+            if (pinnedIds.length > 0) {
+              const byId = new Map(b.devices.map((x) => [x.id, x]));
+              for (const id of pinnedIds) {
+                const dev = byId.get(id);
+                if (dev) pickedDevices.push(dev);
+              }
+            }
+            if (pickedDevices.length === 0) {
+              const periph = b.devices.find((x) => !x.id.startsWith("system:"));
+              pickedDevices = [periph ?? b.devices[0]];
+            }
+            const st: BatteryResidentStyle = bw.style ?? "ring";
+            for (const d of pickedDevices.slice(0, isSide ? 1 : 2)) {
+              const col = deviceBatteryColor(d);
+              if (st === "ring") {
+                const ring = buildRingSvg(d.percent, 14, 2, col);
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  rawHtml: isSide
+                    ? `<span class="cap-mini-ring" title="${escapeHtml(d.name)} ${d.percent}%">${ring}</span>`
+                    : `<span class="cap-mini-ring" title="${escapeHtml(d.name)} ${d.percent}%">${ring}<span>${d.percent}%</span></span>`,
+                });
+              } else if (st === "bar") {
+                const barW = Math.max(2, Math.round((Math.max(0, Math.min(100, d.percent)) / 100) * 12));
+                const barSvg = `<svg width="18" height="10" viewBox="0 0 18 10" style="flex-shrink:0"><rect x="0.7" y="1" width="14.5" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="15.8" y="3" width="1.5" height="4" rx="0.6" fill="currentColor"/><rect x="2" y="2.3" width="${barW}" height="5.4" rx="0.8" fill="${col}"/></svg>`;
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  rawHtml: isSide
+                    ? barSvg
+                    : `<span style="display:inline-flex;align-items:center;gap:4px">${barSvg}<span>${d.percent}%</span></span>`,
+                });
+              } else if (st === "minimal") {
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: `${d.charging ? "⚡" : ""}${d.percent}%`,
+                  rawHtml: `<span style="display:inline-flex;align-items:center;gap:4px"><span style="width:6px;height:6px;border-radius:50%;background:${col};flex-shrink:0"></span><span>${d.charging ? "⚡" : ""}${d.percent}%</span></span>`,
+                });
+              } else if (st === "vertical") {
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  rawHtml: `<span class="cap-bat-vert" title="${escapeHtml(d.name)} ${d.percent}%"><span class="cap-bat-vert-ic" style="color:${col}">${icon(deviceIconName(d.kind), 11)}${d.charging ? icon("bolt", 8) : ""}</span><span class="cap-bat-vert-pct">${d.percent}%</span></span>`,
+                });
+              } else {
+                // pill
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  rawHtml: isSide
+                    ? `<span style="display:inline-flex;align-items:center;gap:2px"><span style="color:${col};display:inline-flex">${icon(deviceIconName(d.kind), 10)}</span><span>${d.percent}%</span></span>`
+                    : `<span style="display:inline-flex;align-items:center;gap:3px"><span style="color:${col};display:inline-flex">${icon(deviceIconName(d.kind), 11)}</span><span>${d.charging ? "⚡" : ""}${d.percent}%</span></span>`,
+                });
+              }
+            }
           }
         }
-        if (pickedDevices.length === 0) {
-          const periph = b.devices.find((x) => !x.id.startsWith("system:"));
-          pickedDevices = [periph ?? b.devices[0]];
+        break;
+      }
+
+      case "sysinfo": {
+        const s = state.module_data["sysinfo"] as SysinfoPayload | undefined;
+        if (s) {
+          const perfStyle = gen?.perf_bar_style ?? "gauges";
+          const customMetrics = gen?.perf_custom_metrics ?? DEFAULT_PERF_CUSTOM_METRICS;
+          const metricOrder = gen?.perf_metric_order;
+          if (perfStyle !== "custom" || customMetrics.length > 0) {
+            const html = renderPerfBarHtml(perfStyle, s, {
+              customMetrics,
+              metricOrder,
+              isSide,
+            });
+            if (html) {
+              chips.push({ moduleId: mod.manifest.id, iconName: null, text: "", rawHtml: html, wide: true });
+            }
+          }
         }
-        const st: BatteryResidentStyle = bw.style ?? "ring";
-        for (const d of pickedDevices.slice(0, isSide ? 1 : 2)) {
-          const col = deviceBatteryColor(d);
-          if (st === "ring") {
-            const ring = buildRingSvg(d.percent, 14, 2, col);
+        break;
+      }
+
+      case "ai-quota": {
+        const aq = state.module_data["ai-quota"] as AiQuotaPayload | undefined;
+        const pinned = (aq?.accounts ?? []).filter((a) => a.enabled && a.pinned);
+        if (pinned.length > 0) {
+          const itemsHtml = pinned
+            .slice(0, isSide ? 2 : 3)
+            .map((acc) => buildAiCapsuleItemHtml(acc, isSide))
+            .join("");
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: null,
+            text: "",
+            rawHtml: `<span class="cap-ai-wrap">${itemsHtml}</span>`,
+            wide: true,
+          });
+        }
+        break;
+      }
+
+      case "live-pay": {
+        const lp = state.module_data["live-pay"] as LivePayPayload | undefined;
+        if (lp && lp.monthly_salary > 0) {
+          const showCountdown =
+            lp.pinned_show === "countdown" ||
+            (lp.pinned_show === "rotate" && Math.floor(Date.now() / 8000) % 2 === 1);
+          if (showCountdown) {
             chips.push({
-              iconName: null,
-              text: "",
-              rawHtml: isSide
-                ? `<span class="cap-mini-ring" title="${escapeHtml(d.name)} ${d.percent}%">${ring}</span>`
-                : `<span class="cap-mini-ring" title="${escapeHtml(d.name)} ${d.percent}%">${ring}<span>${d.percent}%</span></span>`,
-            });
-          } else if (st === "bar") {
-            const barW = Math.max(2, Math.round((Math.max(0, Math.min(100, d.percent)) / 100) * 12));
-            const barSvg = `<svg width="18" height="10" viewBox="0 0 18 10" style="flex-shrink:0"><rect x="0.7" y="1" width="14.5" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="15.8" y="3" width="1.5" height="4" rx="0.6" fill="currentColor"/><rect x="2" y="2.3" width="${barW}" height="5.4" rx="0.8" fill="${col}"/></svg>`;
-            chips.push({
-              iconName: null,
-              text: "",
-              rawHtml: isSide
-                ? barSvg
-                : `<span style="display:inline-flex;align-items:center;gap:4px">${barSvg}<span>${d.percent}%</span></span>`,
-            });
-          } else if (st === "minimal") {
-            chips.push({
-              iconName: null,
-              text: `${d.charging ? "⚡" : ""}${d.percent}%`,
-              rawHtml: `<span style="display:inline-flex;align-items:center;gap:4px"><span style="width:6px;height:6px;border-radius:50%;background:${col};flex-shrink:0"></span><span>${d.charging ? "⚡" : ""}${d.percent}%</span></span>`,
-            });
-          } else if (st === "vertical") {
-            chips.push({
-              iconName: null,
-              text: "",
-              rawHtml: `<span class="cap-bat-vert" title="${escapeHtml(d.name)} ${d.percent}%"><span class="cap-bat-vert-ic" style="color:${col}">${icon(deviceIconName(d.kind), 11)}${d.charging ? icon("bolt", 8) : ""}</span><span class="cap-bat-vert-pct">${d.percent}%</span></span>`,
+              moduleId: mod.manifest.id,
+              iconName: "flag",
+              text: lp.status === "after_work" ? "通关" : formatHms(lp.remaining_secs),
+              highlight: lp.status === "after_work",
             });
           } else {
-            // pill
             chips.push({
-              iconName: null,
-              text: "",
-              rawHtml: isSide
-                ? `<span style="display:inline-flex;align-items:center;gap:2px"><span style="color:${col};display:inline-flex">${icon(deviceIconName(d.kind), 10)}</span><span>${d.percent}%</span></span>`
-                : `<span style="display:inline-flex;align-items:center;gap:3px"><span style="color:${col};display:inline-flex">${icon(deviceIconName(d.kind), 11)}</span><span>${d.charging ? "⚡" : ""}${d.percent}%</span></span>`,
+              moduleId: mod.manifest.id,
+              iconName: "wallet",
+              text: isSide ? `¥${Math.round(lp.earned_today)}` : `¥${lp.earned_today.toFixed(2)}`,
+              highlight: lp.status === "working" || lp.status === "break_paid",
             });
           }
         }
+        break;
       }
+
+      case "word-cards": {
+        const wc = state.module_data["word-cards"] as WordCardsPayload | undefined;
+        if (wc?.show_in_capsule && wc.current) {
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "book",
+            text: isSide ? wc.current.word.slice(0, 6) : wc.current.word,
+          });
+        }
+        break;
+      }
+
+      default:
+        break;
     }
   }
 
-  if (enabled.has("sysinfo")) {
-    const s = state.module_data["sysinfo"] as SysinfoPayload | undefined;
-    if (s) {
-      const mode = getSysCapsuleMode();
-      if (mode === "rings") {
-        const items: [string, number, string][] = [
-          ["C", s.cpu_percent, "var(--np-accent)"],
-          ["G", s.gpu_percent ?? 0, "#9E8DF0"],
-          ["M", s.memory_percent, "#D9A441"],
-        ];
-        const ringsHtml = `<span class="cap-mini-rings">${items
-          .map(([lbl, val, col]) =>
-            isSide
-              ? `<span class="cap-mini-ring" title="${lbl} ${Math.round(val)}%">${buildRingSvg(val, 14, 2, col)}</span>`
-              : `<span class="cap-mini-ring" title="${lbl} ${Math.round(val)}%">${buildRingSvg(val, 13, 2, col)}<span>${Math.round(val)}</span></span>`
-          )
-          .join("")}</span>`;
-        chips.push({ iconName: null, text: "", rawHtml: ringsHtml, wide: true });
-      } else if (mode === "net") {
-        const rx = formatKbpsCompact(s.net_rx_kbps ?? 0);
-        const tx = formatKbpsCompact(s.net_tx_kbps ?? 0);
-        chips.push({
-          iconName: isSide ? null : "network",
-          text: isSide ? `↓${rx}` : `↓${rx} ↑${tx}`,
-          wide: !isSide,
-        });
-      } else {
-        const txt =
-          mode === "mem"
-            ? isSide
-              ? `${Math.round(s.memory_percent)}%`
-              : `MEM ${Math.round(s.memory_percent)}%`
-            : mode === "both" && !isSide
-              ? `C${Math.round(s.cpu_percent)} M${Math.round(s.memory_percent)}`
-              : isSide
-                ? `${Math.round(s.cpu_percent)}%`
-                : `CPU ${Math.round(s.cpu_percent)}%`;
-        chips.push({
-          iconName: isSide ? null : "cpu",
-          text: txt,
-        });
-      }
-    }
-  }
+  const mascotPos = gen?.mascot_capsule_position ?? "left";
+  const showMascot = gen?.show_mascot_in_capsule !== false;
+  const mascotCentered = mascotPos === "center" && showMascot;
+  const hasChips = chips.length > 0;
+  const chipHtmlOf = (c: {
+    moduleId: string;
+    iconName: IconName | null;
+    text: string;
+    highlight?: boolean;
+    rawHtml?: string;
+    wide?: boolean;
+  }) => {
+    const cls = `capsule-chip${c.highlight ? " highlight" : ""}${c.wide ? " is-wide" : ""}`;
+    const inner = c.rawHtml ?? renderChipHtml(c.iconName, c.text);
+    return `<span class="${cls}" data-cap-module-id="${escapeHtml(c.moduleId)}">${inner}</span>`;
+  };
 
-  const nextChipsHtml =
-    chips.length === 0
-      ? `<span class="capsule-chip">${escapeHtml(isSide ? "READY" : "HANBAO READY")}</span>`
-      : chips
-          .map((c) => {
-            const cls = `capsule-chip${c.highlight ? " highlight" : ""}${c.wide ? " is-wide" : ""}`;
-            const inner = c.rawHtml ?? renderChipHtml(c.iconName, c.text);
-            return `<span class="${cls}">${inner}</span>`;
-          })
-          .join("");
+  const allChipsHtml = hasChips
+    ? chips.map(chipHtmlOf).join("")
+    : `<span class="capsule-chip">${escapeHtml(isSide ? "READY" : "HANBAO READY")}</span>`;
+  const nextCombinedKey = `${mascotPos}|${showMascot}|${isSide}|${hasChips ? allChipsHtml : "EMPTY"}`;
 
-  if (nextChipsHtml !== lastChipsHtmlKey) {
-    lastChipsHtmlKey = nextChipsHtml;
-    capChips.innerHTML = nextChipsHtml;
+  if (nextCombinedKey !== lastChipsHtmlKey) {
+    lastChipsHtmlKey = nextCombinedKey;
+    capChipsPre.innerHTML = "";
+    capChips.innerHTML = allChipsHtml;
+    const bindAiCapsuleClick = (container: HTMLElement) => {
+      container.querySelectorAll<HTMLElement>("[data-cap-ai-acc]").forEach((el) => {
+        el.addEventListener("pointerdown", (e) => e.stopPropagation());
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const id = el.dataset.capAiAcc;
+          if (id) {
+            void invoke("ai_quota_select_account", { id });
+          }
+          activePageModuleId = "ai-quota";
+          rememberActivePage("ai-quota");
+          clearTimers();
+          pendingClickKick = true;
+          void invoke("expand_island");
+        });
+      });
+    };
+    bindAiCapsuleClick(capChips);
   }
 
   syncHealthBadges();
+  syncInputStatusLights();
+  rebalanceCenteredMascot(isSide, mascotCentered, hasChips);
   syncMascotState();
   syncDynamicCapsuleSize();
+}
+
+function rebalanceCenteredMascot(isSide: boolean, mascotCentered: boolean, hasChips: boolean) {
+  if (!mascotCentered || !hasChips) {
+    if (capChipsPre.childElementCount > 0) {
+      const preNodes = Array.from(capChipsPre.childNodes);
+      const postNodes = Array.from(capChips.childNodes);
+      capChipsPre.replaceChildren();
+      capChips.replaceChildren(...preNodes, ...postNodes);
+    }
+    if (capDivider) {
+      capDivider.style.display = !hasChips && mascotCentered ? "none" : "";
+    }
+    return;
+  }
+
+  const chipEls = [
+    ...Array.from(capChipsPre.children),
+    ...Array.from(capChips.children),
+  ] as HTMLElement[];
+  const n = chipEls.length;
+  if (n === 0) {
+    if (capDivider) capDivider.style.display = "none";
+    return;
+  }
+
+  const gap = isSide ? 5 : 6;
+  const sepPad = isSide ? 4 : 6;
+  const dividerSpan = isSide ? 6 : 7;
+  const clockSpan = isSide ? capClock.offsetHeight : capClock.offsetWidth;
+  const healthSpan =
+    capHealthBadges.childElementCount > 0
+      ? (isSide ? capHealthBadges.offsetHeight : capHealthBadges.offsetWidth)
+      : 0;
+
+  const chipSpans = chipEls.map((el) => {
+    const raw = isSide ? el.offsetHeight : el.offsetWidth;
+    // Strip the `.capsule-chip + .capsule-chip` sibling padding when measuring individual width.
+    return el.previousElementSibling ? Math.max(0, raw - sepPad) : raw;
+  });
+
+  const groupSpan = (start: number, end: number): number => {
+    const count = end - start;
+    if (count <= 0) return 0;
+    let total = 0;
+    for (let i = start; i < end; i++) total += chipSpans[i];
+    return total + (count - 1) * (gap + sepPad);
+  };
+
+  let bestK = 0;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (let k = 0; k <= n; k++) {
+    const leftSpan =
+      k > 0 ? clockSpan + dividerSpan + gap + groupSpan(0, k) : clockSpan;
+    const postWidth = groupSpan(k, n);
+    const rightSpan =
+      postWidth + (healthSpan > 0 ? (k < n ? gap : 0) + healthSpan : 0);
+    const diff = Math.abs(leftSpan - rightSpan);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestK = k;
+    }
+  }
+
+  if (capChipsPre.childElementCount !== bestK) {
+    capChipsPre.replaceChildren(...chipEls.slice(0, bestK));
+    capChips.replaceChildren(...chipEls.slice(bestK));
+  }
+  if (capDivider) {
+    capDivider.style.display = bestK > 0 ? "" : "none";
+  }
 }
 
 function getModuleData<T>(mod: ModuleStatus): T | null {
@@ -1089,11 +1502,11 @@ function renderSysinfoCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
         <div class="sys-app-table">
           <div class="sys-app-col">
             <div class="sys-sec-head"><span style="display:inline-flex;align-items:center;gap:3px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.cpu}"></span>CPU 最高</span><span class="muted" style="cursor:pointer" data-sys-jump="cpu">详情 ›</span></div>
-            <div class="proc-list">${renderProcRows(topCpu, "cpu", maxOverviewCpu, 2, SYS_COLOR.cpu)}</div>
+            <div class="proc-list">${renderProcRows(topCpu, "cpu", maxOverviewCpu, 5, SYS_COLOR.cpu)}</div>
           </div>
           <div class="sys-app-col">
             <div class="sys-sec-head"><span style="display:inline-flex;align-items:center;gap:3px;font-weight:700"><span class="sys-legend-dot" style="background:${SYS_COLOR.mem}"></span>内存最多</span><span class="muted" style="cursor:pointer" data-sys-jump="mem">详情 ›</span></div>
-            <div class="proc-list">${renderProcRows(topMem, "mem", maxOverviewMem, 2, SYS_COLOR.mem)}</div>
+            <div class="proc-list">${renderProcRows(topMem, "mem", maxOverviewMem, 5, SYS_COLOR.mem)}</div>
           </div>
         </div>
       </div>
@@ -1426,6 +1839,7 @@ function renderSysinfoCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
       if (next) {
         sysSubTab = next;
         renderSysinfoCard(card, mod, true);
+        syncOpenPanelSize();
       }
     });
   });
@@ -1436,6 +1850,7 @@ function renderSysinfoCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
       if (next) {
         sysSubTab = next;
         renderSysinfoCard(card, mod, true);
+        syncOpenPanelSize();
       }
     });
   });
@@ -1538,7 +1953,6 @@ function renderBatteryCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
   const pinnedIds = getPinnedBatteryIds();
 
   if (selected) {
-    const isPinned = pinnedIds.includes(selected.id);
     const col = deviceBatteryColor(selected);
     const est =
       selected.estimated_minutes_left != null
@@ -1554,9 +1968,6 @@ function renderBatteryCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
           <span>${devices.length > 1 ? "" : "设备电量详情"}</span>
         </span>
         <div style="display:flex;align-items:center;gap:4px">
-          <button id="bat-pin-toggle" class="np-btn mini${isPinned ? " is-active" : ""}">
-            ${icon("pin", 11)} ${isPinned ? "常驻中" : "设为常驻"}
-          </button>
           <button id="bat-open-cfg" class="np-btn mini" title="常驻样式与位置设置">${icon("settings", 11)}</button>
         </div>
       </div>
@@ -1588,11 +1999,6 @@ function renderBatteryCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
     `;
     card.querySelector("#bat-back")?.addEventListener("click", () => {
       batterySelectedId = null;
-      renderBatteryCard(card, mod, true);
-    });
-    card.querySelector("#bat-pin-toggle")?.addEventListener("click", () => {
-      togglePinnedBatteryId(selected.id);
-      updateCapsuleClockAndChips();
       renderBatteryCard(card, mod, true);
     });
     card.querySelector("#bat-open-cfg")?.addEventListener("click", () => {
@@ -1628,7 +2034,7 @@ function renderBatteryCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
           const col = deviceBatteryColor(d);
           const isPinned = pinnedIds.includes(d.id);
           return `
-            <div class="bat-ring-tile" data-bat-select="${escapeHtml(d.id)}" title="${escapeHtml(d.name)} · ${escapeHtml(d.source)} · 点击查看曲线与常驻设置">
+            <div class="bat-ring-tile" data-bat-select="${escapeHtml(d.id)}" title="${escapeHtml(d.name)} · ${escapeHtml(d.source)} · 点击查看电量曲线">
               <div class="bat-ring-wrap">
                 ${buildRingSvg(d.percent, 52, 4.5, col)}
                 <div class="bat-ring-center">
@@ -1668,206 +2074,7 @@ function renderBatteryCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
 }
 
 /* ================================================================
-   3. MEDIA SMTC CARD (Compact Grid + Interactive Seek & Split Lyrics)
-   ================================================================ */
-
-function findEffectiveLyricIndex(data: MediaSmtcPayload): number | null {
-  if (!data.lyrics || data.lyrics.length === 0) return null;
-  const offset = getLyricOffsetSecs();
-  if (Math.abs(offset) < 0.05 || !data.synced_lyrics) {
-    return data.active_lyric_index;
-  }
-  const target = data.position_secs + offset;
-  let idx = 0;
-  for (let i = 0; i < data.lyrics.length; i++) {
-    if (data.lyrics[i].time_secs <= target) idx = i;
-    else break;
-  }
-  return idx;
-}
-
-function renderMediaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
-  const data = getModuleData<MediaSmtcPayload>(mod);
-
-  if (!fullPage) {
-    card.classList.add("compact-card");
-    if (!data || !data.has_session) {
-      card.innerHTML = `
-        ${compactTitleBar(mod, "music", "媒体控制", `<span class="np-tag">STANDBY</span>`)}
-        <div class="muted" style="padding:4px 0">打开音乐/视频播放器即可同步</div>
-      `;
-      bindCompactExpand(card);
-      return;
-    }
-    const prog =
-      data.duration_secs > 1
-        ? Math.min(100, Math.max(0, (data.position_secs / data.duration_secs) * 100))
-        : 0;
-    card.innerHTML = `
-      ${compactTitleBar(mod, "music", "媒体控制", `<span class="np-tag${data.playing ? " is-live" : ""}">${data.playing ? "PLAY" : "PAUSE"}</span>`)}
-      <div class="media-body">
-        ${data.cover_data_url ? `<img class="cover-art" src="${data.cover_data_url}" alt="cover" />` : `<div class="cover-art">${icon("music", 14)}</div>`}
-        <div class="media-meta">
-          <div class="media-title">${escapeHtml(data.title)}</div>
-          <div style="display:flex;gap:4px;margin-top:3px">
-            <button class="np-btn mini" data-media="prev">${icon("prev", 10)}</button>
-            <button class="np-btn mini is-primary" data-media="play_pause">${data.playing ? icon("pause", 10) : icon("play", 10)}</button>
-            <button class="np-btn mini" data-media="next">${icon("next", 10)}</button>
-          </div>
-        </div>
-      </div>
-      <div class="np-gauge" style="margin-top:2px"><div class="np-gauge-fill" style="width:${prog.toFixed(1)}%"></div></div>
-    `;
-    bindCompactExpand(card);
-    card.querySelectorAll<HTMLButtonElement>("button[data-media]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const action = btn.dataset.media;
-        if (action) void invoke("media_control", { action });
-      });
-    });
-    return;
-  }
-
-  if (!data || !data.has_session) {
-    card.innerHTML = `
-      <div class="card-title">
-        <span class="card-title-left">${icon("music", 13)} <span>媒体控制与歌词</span> <span class="card-code">MED-03</span></span>
-        <span class="np-tag">STANDBY</span>
-      </div>
-      <div class="muted np-well" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border-radius:4px">
-        ${icon("music", 22)}
-        <span>当前无媒体播放会话</span>
-        <span style="font-size:9.5px">打开网易云、QQ音乐、Spotify 或浏览器音视频即可同步</span>
-      </div>
-    `;
-    return;
-  }
-
-  const prog =
-    data.duration_secs > 1
-      ? Math.min(100, Math.max(0, (data.position_secs / data.duration_secs) * 100))
-      : 0;
-  const remainingSecs = Math.max(0, data.duration_secs - data.position_secs);
-  const activeIdx = findEffectiveLyricIndex(data) ?? 0;
-  const islandLyrics = isIslandLyricsEnabled();
-
-  const headerHtml = `
-    <div class="card-title">
-      <span class="card-title-left">${icon("music", 13)} <span>媒体控制</span> <span class="card-code">${escapeHtml(data.source_app || "SMTC")}</span></span>
-      <div style="display:flex;align-items:center;gap:4px">
-        <button id="btn-media-split" class="np-btn mini${mediaLyricsSplit ? " is-active" : ""}" title="切换双栏同步歌词">${icon("lyrics", 11)} 词</button>
-        <button id="btn-island-lyrics" class="np-btn mini${islandLyrics ? " is-active" : ""}" title="收起为胶囊时滚动显示歌词">岛上歌词</button>
-        <span class="np-tag${data.playing ? " is-live" : ""}">${data.playing ? "PLAYING" : "PAUSED"}</span>
-      </div>
-    </div>
-  `;
-
-  let bodyHtml = "";
-  if (mediaLyricsSplit) {
-    const start = Math.max(0, activeIdx - 1);
-    const lines = data.lyrics.slice(start, start + 4);
-    const lyricsPane =
-      lines.length > 0
-        ? `<div class="lyrics-box np-well" style="height:100%;gap:3px">${lines
-            .map((l, i) => {
-              const isAct = start + i === activeIdx && data.synced_lyrics;
-              return `<div class="lyric-line${isAct ? " active" : ""}">${escapeHtml(l.text)}</div>`;
-            })
-            .join("")}</div>`
-        : `<div class="lyrics-box np-well muted" style="height:100%;align-items:center">${data.is_music ? "暂无同步歌词" : "非音乐媒体"}</div>`;
-
-    bodyHtml = `
-      <div class="media-split">
-        <div style="display:flex;flex-direction:column;justify-content:space-between;gap:5px;min-width:0">
-          <div class="media-body">
-            ${data.cover_data_url ? `<img class="cover-art md" src="${data.cover_data_url}" alt="cover" />` : `<div class="cover-art md">${icon("music", 18)}</div>`}
-            <div class="media-meta">
-              <div class="media-title">${escapeHtml(data.title)}</div>
-              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(data.artist || data.album || data.source_app)}</div>
-            </div>
-          </div>
-          <div>
-            <div id="media-seek-bar" class="media-seek-track" title="点击跳转播放进度"><div class="media-seek-fill" style="width:${prog.toFixed(1)}%"></div></div>
-            <div class="row-between muted np-mono" style="margin-top:2px;font-size:9.5px">
-              <span>${formatClock(data.position_secs)}</span>
-              <span>-${formatClock(remainingSecs)}</span>
-            </div>
-          </div>
-          <div style="display:flex;justify-content:center;gap:6px">
-            <button class="np-btn mini" data-media="prev" title="上一曲">${icon("prev", 11)}</button>
-            <button class="np-btn mini is-primary" data-media="play_pause" title="播放/暂停">${data.playing ? icon("pause", 11) : icon("play", 11)}</button>
-            <button class="np-btn mini" data-media="next" title="下一曲">${icon("next", 11)}</button>
-          </div>
-        </div>
-        ${lyricsPane}
-      </div>
-    `;
-  } else {
-    const lines = data.lyrics.slice(Math.max(0, activeIdx), Math.max(0, activeIdx) + 2);
-    const lyricsInline =
-      lines.length > 0
-        ? `<div class="lyrics-box np-well" style="padding:3px 7px">${lines
-            .map((l, i) => `<div class="lyric-line${i === 0 && data.synced_lyrics ? " active" : ""}">${escapeHtml(l.text)}</div>`)
-            .join("")}</div>`
-        : "";
-
-    bodyHtml = `
-      <div class="media-body">
-        ${data.cover_data_url ? `<img class="cover-art lg" src="${data.cover_data_url}" alt="cover" />` : `<div class="cover-art lg">${icon("music", 22)}</div>`}
-        <div class="media-meta" style="display:flex;flex-direction:column;gap:4px">
-          <div>
-            <div class="media-title" style="font-size:13px">${escapeHtml(data.title)}</div>
-            <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(data.artist || data.album || data.source_app)}</div>
-          </div>
-          <div>
-            <div id="media-seek-bar" class="media-seek-track" title="点击跳转播放进度"><div class="media-seek-fill" style="width:${prog.toFixed(1)}%"></div></div>
-            <div class="row-between muted np-mono" style="margin-top:2px;font-size:9.5px">
-              <span>${formatClock(data.position_secs)}</span>
-              <span>-${formatClock(remainingSecs)}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-      ${lyricsInline}
-      <div class="row-between">
-        <span class="muted" style="font-size:9.5px">${data.lyrics.length > 0 ? (data.synced_lyrics ? "LRC 同步歌词" : "文本歌词") : "点击「词」切换双栏"}</span>
-        <div style="display:flex;gap:5px">
-          <button class="np-btn mini" data-media="prev" title="上一曲">${icon("prev", 12)}</button>
-          <button class="np-btn mini is-primary" data-media="play_pause" title="播放/暂停">${data.playing ? icon("pause", 12) : icon("play", 12)}</button>
-          <button class="np-btn mini" data-media="next" title="下一曲">${icon("next", 12)}</button>
-        </div>
-      </div>
-    `;
-  }
-
-  card.innerHTML = `${headerHtml}${bodyHtml}`;
-
-  card.querySelector("#btn-media-split")?.addEventListener("click", () => {
-    mediaLyricsSplit = !mediaLyricsSplit;
-    renderMediaCard(card, mod, true);
-    syncOpenPanelSize();
-  });
-  card.querySelector("#btn-island-lyrics")?.addEventListener("click", () => {
-    setIslandLyricsEnabled(!islandLyrics);
-    renderMediaCard(card, mod, true);
-  });
-  card.querySelectorAll<HTMLButtonElement>("button[data-media]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const action = btn.dataset.media;
-      if (action) void invoke("media_control", { action });
-    });
-  });
-  const seekBar = card.querySelector<HTMLElement>("#media-seek-bar");
-  seekBar?.addEventListener("click", (e) => {
-    if (data.duration_secs <= 1) return;
-    const rect = seekBar.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    void invoke("media_seek", { positionSecs: ratio * data.duration_secs });
-  });
-}
-
-/* ================================================================
-   4. WEATHER CARD (Compact Grid + 7-Day Band / 12h Hourly / 24h Daylight Arc)
+   3. WEATHER CARD (Compact Grid + 7-Day Band / 12h Hourly / 24h Daylight Arc)
    ================================================================ */
 
 function parseMinutesHHMM(hhmm: string | null | undefined, fallback: number): number {
@@ -2020,7 +2227,7 @@ function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
   }
 
   const existingInput = card.querySelector<HTMLInputElement>("#weather-city-input");
-  if (existingInput && document.activeElement === existingInput) {
+  if (weatherPickerOpen && existingInput && document.activeElement === existingInput) {
     return;
   }
 
@@ -2037,8 +2244,8 @@ function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
         ${weatherSunView ? `<button id="wx-back" class="np-btn mini" style="padding:1.5px 6px">‹ 返回天气</button>` : `${icon(wxIcon, 13)} <span>实时天气</span>`}
       </span>
       <div style="display:flex;gap:4px;align-items:center">
-        <button id="btn-wx-picker" class="np-btn mini" title="切换城市或自动定位">${escapeHtml(data?.city || "定位中")} ▾</button>
-        <button id="btn-weather-refresh" class="np-btn mini" ${inCooldown ? "disabled" : ""} title="刷新天气">${icon("refresh", 11)}</button>
+        <button id="btn-wx-picker" class="np-btn mini" title="切换城市或自动定位">${escapeHtml(data?.city || "定位中")}${weatherLoading ? "…" : ""} ▾</button>
+        <button id="btn-weather-refresh" class="np-btn mini" ${inCooldown ? "disabled" : ""} title="${weatherLoading ? "正在刷新天气…" : inCooldown ? "请稍候再刷新" : "刷新天气"}">${icon("refresh", 11)}</button>
       </div>
     </div>
   `;
@@ -2223,7 +2430,7 @@ function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
           <div style="color:var(--np-accent)">${icon(wxIcon, 34)}</div>
           <div>
             <div class="card-metric" style="font-size:22px;line-height:1.1">${fmtTemp(data.temp_c, false)} <span style="font-family:var(--font-body);font-size:11.5px;font-weight:700;color:var(--np-ink-subtle)">${escapeHtml(data.condition)}</span></div>
-            <div class="muted np-mono" style="margin-top:2px">${today ? `${fmtTemp(today.high_c, false)} / ${fmtTemp(today.low_c, false)}` : ""} ${data.error ? "· 缓存" : ""}</div>
+            <div class="muted np-mono" style="margin-top:2px" title="${escapeHtml(data.error || "")}">${today ? `${fmtTemp(today.high_c, false)} / ${fmtTemp(today.low_c, false)}` : ""} ${weatherLoading ? "· 更新中…" : data.error ? (data.error.includes("未找到城市") ? "· 未找到该城市" : "· 更新失败(缓存)") : ""}</div>
           </div>
         </div>
         <div class="wx-metrics-2x2">
@@ -2255,28 +2462,51 @@ function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
     weatherPickerOpen = false;
     renderWeatherCard(card, mod, true);
   });
+  const triggerWeatherCooldown = () => {
+    weatherLoading = true;
+    weatherCooldownUntil = Date.now() + 8000;
+    if (weatherCooldownTimer !== null) {
+      window.clearTimeout(weatherCooldownTimer);
+    }
+    weatherCooldownTimer = window.setTimeout(() => {
+      weatherCooldownTimer = null;
+      weatherLoading = false;
+      renderCards("weather");
+    }, 8100);
+  };
+
   card.querySelector("#btn-wx-picker")?.addEventListener("click", () => {
     weatherPickerOpen = !weatherPickerOpen;
+    if (!weatherPickerOpen) {
+      card.querySelector<HTMLInputElement>("#weather-city-input")?.blur();
+      void invoke("set_island_input_active", { active: false });
+    }
     renderWeatherCard(card, mod, true);
     if (weatherPickerOpen) {
+      void invoke("set_island_input_active", { active: true });
       window.setTimeout(() => {
         const inp = card.querySelector<HTMLInputElement>("#weather-city-input");
         inp?.focus();
-        void invoke("set_island_input_active", { active: true });
       }, 0);
     }
   });
   card.querySelector("#btn-weather-refresh")?.addEventListener("click", () => {
-    weatherCooldownUntil = Date.now() + 8000;
-    void invoke("weather_refresh");
+    triggerWeatherCooldown();
+    void invoke("weather_refresh").catch(() => {
+      weatherLoading = false;
+    });
     renderWeatherCard(card, mod, true);
   });
 
   const cityInput = card.querySelector<HTMLInputElement>("#weather-city-input");
   const submitCity = (val: string) => {
     weatherPickerOpen = false;
+    cityInput?.blur();
     void invoke("set_island_input_active", { active: false });
-    void invoke("weather_set_city", { city: val.trim() });
+    triggerWeatherCooldown();
+    void invoke("weather_set_city", { city: val.trim() }).catch(() => {
+      weatherLoading = false;
+    });
     renderWeatherCard(card, mod, true);
   };
   cityInput?.addEventListener("keydown", (e) => {
@@ -2286,6 +2516,7 @@ function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
     } else if (e.key === "Escape") {
       weatherPickerOpen = false;
       cityInput.blur();
+      void invoke("set_island_input_active", { active: false });
       renderWeatherCard(card, mod, true);
     }
   });
@@ -2366,9 +2597,8 @@ function renderPomodoroCard(card: HTMLElement, mod: ModuleStatus, fullPage: bool
           <div class="muted np-mono" style="margin-top:3px">今日完成 ${data?.completed_today ?? 0} 轮 · 专注 ${data?.focus_minutes_today ?? 0} 分钟</div>
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
-          <button id="btn-pomo-focus" class="np-btn mini${data?.phase !== "break" ? " is-active" : ""}">专注</button>
           <button id="btn-pomo-toggle" class="np-btn mini is-primary">${data?.running ? "⏸ 暂停" : "▶ 开始"}</button>
-          <button id="btn-pomo-break" class="np-btn mini${data?.phase === "break" ? " is-active" : ""}">休息</button>
+          <button id="btn-pomo-break" class="np-btn mini${data?.phase === "break" ? " is-active" : ""}">${data?.phase === "break" ? "切回专注" : "休息"}</button>
           <button id="btn-pomo-reset" class="np-btn mini" title="重置">${icon("refresh", 11)}</button>
         </div>
       </div>
@@ -2383,11 +2613,10 @@ function renderPomodoroCard(card: HTMLElement, mod: ModuleStatus, fullPage: bool
   card.querySelector("#btn-pomo-toggle")?.addEventListener("click", () => {
     void invoke("pomodoro_action", { action: data?.running ? "pause" : "start" });
   });
-  card.querySelector("#btn-pomo-focus")?.addEventListener("click", () => {
-    void invoke("pomodoro_action", { action: "switch_focus" });
-  });
   card.querySelector("#btn-pomo-break")?.addEventListener("click", () => {
-    void invoke("pomodoro_action", { action: "switch_break" });
+    void invoke("pomodoro_action", {
+      action: data?.phase === "break" ? "switch_focus" : "switch_break",
+    });
   });
   card.querySelector("#btn-pomo-reset")?.addEventListener("click", () => {
     void invoke("pomodoro_action", { action: "reset" });
@@ -2637,87 +2866,88 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
   const now = Date.now();
   const shelfConfirming = now < confirmClearShelfUntil;
   const clipsConfirming = now < confirmClearClipsUntil;
+  const splitMode: ClipboardShelfLayout =
+    state?.config.general.clipboard_shelf_layout ?? "vertical";
 
   const headerHtml = `
     <div class="card-title">
-      <div class="seg-pills">
-        <button id="tab-shelf" class="seg-pill${clipTab === "shelf" ? " is-active" : ""}">${icon("folder", 11)} 暂存架 (${shelf.length})</button>
-        <button id="tab-clips" class="seg-pill${clipTab === "clips" ? " is-active" : ""}">${icon("clipboard", 11)} 剪贴板 (${clips.length})</button>
-      </div>
+      <span class="card-title-left">
+        ${icon("clipboard", 13)} <span>剪贴板与暂存架</span>
+      </span>
       <div style="display:flex;gap:4px;align-items:center">
         ${clipToast ? `<span class="np-tag is-live">${escapeHtml(clipToast)}</span>` : ""}
-        ${
-          clipTab === "clips"
-            ? `<input id="clip-search-input" class="np-input mini-input" style="width:128px" placeholder="搜索剪贴历史…" value="${escapeHtml(searchVal)}" />
-               <button id="btn-clear-clips" class="np-btn mini${clipsConfirming ? " is-danger" : ""}">${clipsConfirming ? "确认清空?" : "清空"}</button>`
-            : `<span class="muted">拖文件进岛暂存</span>
-               ${shelf.length > 0 ? `<button id="btn-clear-shelf" class="np-btn mini${shelfConfirming ? " is-danger" : ""}">${shelfConfirming ? "确认清空?" : "清空"}</button>` : ""}`
-        }
+        <input id="clip-search-input" class="np-input mini-input" style="width:126px" placeholder="搜索剪贴历史…" value="${escapeHtml(searchVal)}" />
       </div>
     </div>
   `;
 
-  let bodyHtml = "";
-  if (clipTab === "shelf") {
-    bodyHtml =
-      shelf.length === 0
-        ? `<div class="muted np-well" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border:1px dashed var(--np-border);border-radius:4px">
-            ${icon("folder", 22)}
-            <span>把桌面或资源管理器中的文件拖到这里</span>
-            <span style="font-size:9.5px">仅记录路径不复制原文件 · 点击直接打开</span>
-          </div>`
-        : `<div class="shelf-grid-5">${shelf
-            .map(
-              (s) => `
-              <div class="shelf-card" data-shelf-open="${escapeHtml(s.path)}" title="${escapeHtml(s.path)}">
-                <span style="color:var(--np-accent)">${icon(s.is_dir ? "folder" : "file", 20)}</span>
-                <div class="shelf-card-name">${escapeHtml(s.name)}</div>
-                <div class="muted" style="font-size:8.5px">${s.is_dir ? "文件夹" : formatBytes(s.size_bytes)}</div>
-                <div class="shelf-card-actions">
-                  <button class="shelf-act-btn" data-shelf-reveal="${escapeHtml(s.path)}" title="在文件夹中显示">${icon("externalLink", 9)}</button>
-                  <button class="shelf-act-btn" data-shelf-copy="${escapeHtml(s.path)}" title="复制路径">${icon("copy", 9)}</button>
-                  <button class="shelf-act-btn" data-shelf-del="${s.id}" title="移除">${icon("close", 9)}</button>
-                </div>
+  const shelfBodyHtml =
+    shelf.length === 0
+      ? `<div class="shelf-drop-compact">
+          ${icon("folder", 14)}
+          <span>拖入文件到此暂存（仅记路径不复制）</span>
+        </div>`
+      : `<div class="shelf-grid-compact">${shelf
+          .map(
+            (s) => `
+            <div class="shelf-card" data-shelf-open="${escapeHtml(s.path)}" title="${escapeHtml(s.path)}">
+              <span style="color:var(--np-accent)">${icon(s.is_dir ? "folder" : "file", 15)}</span>
+              <div class="shelf-card-name">${escapeHtml(s.name)}</div>
+              <div class="muted" style="font-size:8px">${s.is_dir ? "文件夹" : formatBytes(s.size_bytes)}</div>
+              <div class="shelf-card-actions">
+                <button class="shelf-act-btn" data-shelf-reveal="${escapeHtml(s.path)}" title="在文件夹中显示">${icon("externalLink", 8)}</button>
+                <button class="shelf-act-btn" data-shelf-copy="${escapeHtml(s.path)}" title="复制路径">${icon("copy", 8)}</button>
+                <button class="shelf-act-btn" data-shelf-del="${s.id}" title="移除">${icon("close", 8)}</button>
               </div>
-            `
-            )
-            .join("")}</div>`;
-  } else {
-    bodyHtml =
-      clips.length === 0
-        ? `<div class="muted np-well" style="flex:1;display:flex;align-items:center;justify-content:center;border-radius:4px">暂无剪贴板记录 — 复制文字或截图将自动保存</div>`
-        : `<div class="clip-list">${clips
-            .slice(0, 25)
-            .map(
-              (c) => `
-              <div class="clip-row" data-clip-copy="${c.id}" title="${escapeHtml(c.text_content?.slice(0, 300) || c.preview)}">
-                ${
-                  c.kind === "image" && c.image_data_url
-                    ? `<img class="clip-thumb" src="${c.image_data_url}" alt="img" />`
-                    : `<span style="color:var(--np-ink-muted);display:inline-flex">${icon(c.kind === "image" ? "image" : "fileText", 13)}</span>`
-                }
-                <div class="clip-preview">${escapeHtml(c.preview)}</div>
-                <span class="muted np-mono" style="font-size:8.5px;flex-shrink:0">${formatRelativeTime(c.updated_at_ms)}</span>
-                <div style="display:flex;gap:3px">
-                  <button class="np-btn mini${c.pinned ? " is-active" : ""}" data-clip-pin="${c.id}" title="${c.pinned ? "取消置顶" : "置顶"}">${icon("pin", 10)}</button>
-                  <button class="np-btn mini" data-clip-del="${c.id}" title="删除">${icon("close", 10)}</button>
-                </div>
+            </div>
+          `
+          )
+          .join("")}</div>`;
+
+  const clipsBodyHtml =
+    clips.length === 0
+      ? `<div class="muted np-well" style="flex:1;display:flex;align-items:center;justify-content:center;border-radius:4px">暂无剪贴板记录 — 复制文字或截图将自动保存</div>`
+      : `<div class="clip-list">${clips
+          .slice(0, 25)
+          .map(
+            (c) => `
+            <div class="clip-row" data-clip-copy="${c.id}" title="${escapeHtml(c.text_content?.slice(0, 300) || c.preview)}">
+              ${
+                c.kind === "image" && c.image_data_url
+                  ? `<img class="clip-thumb" src="${c.image_data_url}" alt="img" />`
+                  : `<span style="color:var(--np-ink-muted);display:inline-flex">${icon(c.kind === "image" ? "image" : "fileText", 13)}</span>`
+              }
+              <div class="clip-preview">${escapeHtml(c.preview)}</div>
+              <span class="muted np-mono" style="font-size:8.5px;flex-shrink:0">${formatRelativeTime(c.updated_at_ms)}</span>
+              <div style="display:flex;gap:3px">
+                <button class="np-btn mini${c.pinned ? " is-active" : ""}" data-clip-pin="${c.id}" title="${c.pinned ? "取消置顶" : "置顶"}">${icon("pin", 10)}</button>
+                <button class="np-btn mini" data-clip-del="${c.id}" title="删除">${icon("close", 10)}</button>
               </div>
-            `
-            )
-            .join("")}</div>`;
-  }
+            </div>
+          `
+          )
+          .join("")}</div>`;
+
+  const bodyHtml = `
+    <div class="clip-shelf-split is-${splitMode}">
+      <div class="shelf-pane">
+        <div class="pane-head">
+          <span>${icon("folder", 10)} 暂存架 (${shelf.length})</span>
+          ${shelf.length > 0 ? `<button id="btn-clear-shelf" class="np-btn mini${shelfConfirming ? " is-danger" : ""}" style="padding:1px 5px;font-size:9px">${shelfConfirming ? "确认清空?" : "清空"}</button>` : ""}
+        </div>
+        ${shelfBodyHtml}
+      </div>
+      <div class="clip-pane">
+        <div class="pane-head">
+          <span>${icon("clipboard", 10)} 剪贴板 (${clips.length})</span>
+          ${clips.length > 0 ? `<button id="btn-clear-clips" class="np-btn mini${clipsConfirming ? " is-danger" : ""}" style="padding:1px 5px;font-size:9px">${clipsConfirming ? "确认清空?" : "清空"}</button>` : ""}
+        </div>
+        ${clipsBodyHtml}
+      </div>
+    </div>
+  `;
 
   card.innerHTML = `${headerHtml}${bodyHtml}`;
-
-  card.querySelector("#tab-clips")?.addEventListener("click", () => {
-    clipTab = "clips";
-    renderClipboardShelfCard(card, mod, true);
-  });
-  card.querySelector("#tab-shelf")?.addEventListener("click", () => {
-    clipTab = "shelf";
-    renderClipboardShelfCard(card, mod, true);
-  });
 
   const searchInput = card.querySelector<HTMLInputElement>("#clip-search-input");
   if (keepFocus && searchInput) {
@@ -2835,6 +3065,477 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
 }
 
 /* ================================================================
+   8. AI QUOTA CARD (Daozai Parity: 18 Providers + Capsule Rings)
+   ================================================================ */
+
+function formatAiResetTime(tsSec?: number | null): string {
+  if (!tsSec || tsSec <= 0) return "重置时间未知";
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (tsSec <= nowSec) return "等待刷新";
+  const d = new Date(tsSec * 1000);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return `今天 ${hh}:${mm} 重置`;
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm} 重置`;
+  }
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm} 重置`;
+}
+
+function formatAiShortNum(n: number): string {
+  if (!Number.isFinite(n)) return "--";
+  if (Math.abs(n) >= 10000) return `${(n / 1000).toFixed(1)}k`;
+  if (Math.abs(n) >= 1000) return `${(n / 1000).toFixed(2)}k`;
+  if (Math.abs(n) >= 100) return n.toFixed(0);
+  if (Math.abs(n) >= 10) return n.toFixed(1);
+  return n.toFixed(2);
+}
+
+function currencySymbol(unit: string): string {
+  const u = unit.toUpperCase();
+  if (u === "CNY" || u === "RMB") return "¥";
+  if (u === "USD") return "$";
+  return "";
+}
+
+function pickRingWindows(acc: AiQuotaAccountDto): AiQuotaWindowDto[] {
+  const snap = acc.snapshot;
+  if (!snap) return [];
+  const list = [...(snap.windows ?? [])];
+  if (list.length === 0) return [];
+  if (acc.provider === "antigravity" || acc.provider === "doubao" || list.length > 2) {
+    list.sort((a, b) => a.remaining - b.remaining);
+    return list.slice(0, 2);
+  }
+  list.sort((a, b) => (a.seconds ?? 9e9) - (b.seconds ?? 9e9));
+  return list.slice(0, 2);
+}
+
+function buildAiConcentricRingSvg(
+  windows: AiQuotaWindowDto[],
+  size: number,
+  color: string,
+  centerHtml: string,
+  stroke = 3.5
+): string {
+  const cx = size / 2;
+  const cy = size / 2;
+  const w0 = windows[0];
+  const w1 = windows[1];
+  const r0 = (size - stroke * 1.6) / 2;
+  const c0 = 2 * Math.PI * r0;
+  const pct0 = w0 ? Math.max(0, Math.min(100, w0.remaining)) : 0;
+  const fill0 = (pct0 / 100) * c0;
+
+  let innerSvg = "";
+  if (w1) {
+    const r1 = r0 - stroke * 1.7;
+    const c1 = 2 * Math.PI * r1;
+    const pct1 = Math.max(0, Math.min(100, w1.remaining));
+    const fill1 = (pct1 / 100) * c1;
+    const col1 = `color-mix(in srgb, ${color} 58%, #ffffff)`;
+    innerSvg = `
+      <circle cx="${cx}" cy="${cy}" r="${r1}" fill="none" stroke="var(--np-gauge-track)" stroke-width="${(stroke * 0.85).toFixed(2)}" />
+      <circle cx="${cx}" cy="${cy}" r="${r1}" fill="none" stroke="${col1}" stroke-width="${(stroke * 0.85).toFixed(2)}"
+        stroke-dasharray="${fill1.toFixed(2)} ${c1.toFixed(2)}" stroke-linecap="round" transform="rotate(-90 ${cx} ${cy})" />
+    `;
+  }
+
+  return `<div class="ai-ring-box" style="width:${size}px;height:${size}px">
+    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="display:block">
+      <circle cx="${cx}" cy="${cy}" r="${r0}" fill="none" stroke="var(--np-gauge-track)" stroke-width="${stroke}" />
+      <circle cx="${cx}" cy="${cy}" r="${r0}" fill="none" stroke="${color}" stroke-width="${stroke}"
+        stroke-dasharray="${fill0.toFixed(2)} ${c0.toFixed(2)}" stroke-linecap="round" transform="rotate(-90 ${cx} ${cy})" />
+      ${innerSvg}
+    </svg>
+    <div class="ai-ring-center">${centerHtml}</div>
+  </div>`;
+}
+
+function buildAiSummaryValue(acc: AiQuotaAccountDto): { text: string; isBalance: boolean } {
+  const meta = getAiProviderMeta(acc.provider);
+  const snap = acc.snapshot;
+  if (!snap) return { text: acc.refreshing ? "…" : "--", isBalance: meta.isBalance };
+  if (snap.wallet?.balances?.length) {
+    const b = snap.wallet.balances[0];
+    return { text: `${currencySymbol(b.currency)}${formatAiShortNum(b.total)}`, isBalance: true };
+  }
+  if (snap.credits) {
+    return { text: formatAiShortNum(snap.credits.remaining), isBalance: true };
+  }
+  if (snap.relay?.amounts?.length) {
+    const a = snap.relay.amounts[0];
+    if (a.unlimited) return { text: "∞", isBalance: true };
+    if (a.remaining !== null && a.remaining !== undefined) {
+      const sym = currencySymbol(a.unit);
+      return { text: `${sym}${formatAiShortNum(a.remaining)}`, isBalance: true };
+    }
+  }
+  if (snap.windows?.length) {
+    const w = pickRingWindows(acc)[0];
+    if (w?.amount) {
+      return { text: `${Math.round(w.amount.remaining)}`, isBalance: false };
+    }
+    return { text: `${Math.round(w.remaining)}%`, isBalance: false };
+  }
+  return { text: "--", isBalance: meta.isBalance };
+}
+
+function buildAiCapsuleItemHtml(acc: AiQuotaAccountDto, isSide: boolean): string {
+  const meta = getAiProviderMeta(acc.provider);
+  const col = aiAccentColor(acc.provider, acc.accent);
+  const stale = acc.status === "error" || acc.status === "needs_auth" || Boolean(acc.snapshot?.stale);
+  const dot = stale ? `<span class="cap-ai-stale-dot"></span>` : "";
+  const sum = buildAiSummaryValue(acc);
+  const tip = `${meta.name} · ${acc.alias}\n${sum.text}${acc.error ? `\n${acc.error}` : ""}`;
+
+  if (sum.isBalance || (!acc.snapshot?.windows?.length && meta.isBalance)) {
+    return `<span class="cap-ai-item" data-cap-ai-acc="${escapeHtml(acc.id)}" title="${escapeHtml(tip)}">
+      <span class="cap-ai-bal" style="border-color:${col}55">
+        <span style="color:${col};display:inline-flex">${aiProviderIcon(acc.provider, acc.relay_icon, 10)}</span>
+        <span>${escapeHtml(isSide ? sum.text.slice(0, 4) : sum.text)}</span>
+      </span>${dot}
+    </span>`;
+  }
+
+  const wins = pickRingWindows(acc);
+  const ringSvg = buildAiConcentricRingSvg(
+    wins,
+    isSide ? 20 : 22,
+    col,
+    `<span class="cap-ai-ring-ic" style="color:${col}">${aiProviderIcon(acc.provider, acc.relay_icon, 10)}</span>`,
+    2.2
+  );
+  const kiroExtra =
+    acc.provider === "kiro" && !isSide && wins[0]?.amount
+      ? `<span style="font-size:9.5px;font-weight:700;color:var(--np-ink-strong)">${Math.round(wins[0].amount.remaining)}</span>`
+      : "";
+  return `<span class="cap-ai-item" data-cap-ai-acc="${escapeHtml(acc.id)}" title="${escapeHtml(tip)}">
+    <span class="cap-ai-ring-box" style="width:${isSide ? 20 : 22}px;height:${isSide ? 20 : 22}px">${ringSvg}</span>${kiroExtra}${dot}
+  </span>`;
+}
+
+function renderAiQuotaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const payload = getModuleData<AiQuotaPayload>(mod);
+  const accounts = payload?.accounts ?? [];
+  const enabledAccs = accounts.filter((a) => a.enabled);
+  const list = enabledAccs.length > 0 ? enabledAccs : accounts;
+  const activeAcc =
+    list.find((a) => a.id === payload?.selected_id) ?? list[0] ?? null;
+
+  if (!fullPage) {
+    if (!activeAcc) {
+      card.innerHTML = `
+        ${compactTitleBar(mod, "spark", "AI 额度", `<span class="muted">未配置</span>`)}
+        <div class="muted" style="padding:6px 0">前往设置添加 AI 账号或一键识别本机凭证</div>
+      `;
+      bindCompactExpand(card);
+      return;
+    }
+    const meta = getAiProviderMeta(activeAcc.provider);
+    const col = aiAccentColor(activeAcc.provider, activeAcc.accent);
+    const sum = buildAiSummaryValue(activeAcc);
+    const wins = pickRingWindows(activeAcc);
+    const winHtml =
+      wins.length > 0
+        ? wins
+            .map(
+              (w) => `<div class="row-between" style="font-size:10px">
+                <span class="muted">${escapeHtml(w.label)}</span>
+                <strong class="np-mono">${w.amount ? `${Math.round(w.amount.remaining)}/${Math.round(w.amount.limit)}` : `${Math.round(w.remaining)}%`}</strong>
+              </div>`
+            )
+            .join("")
+        : `<div class="row-between" style="font-size:10px"><span class="muted">${escapeHtml(activeAcc.snapshot?.plan || meta.name)}</span><strong class="np-mono">${escapeHtml(sum.text)}</strong></div>`;
+
+    card.innerHTML = `
+      ${compactTitleBar(mod, "spark", "AI 额度", `<span class="np-mono" style="color:${col};font-weight:700">${escapeHtml(sum.text)}</span>`)}
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
+        <span style="color:${col};display:inline-flex">${aiProviderIcon(activeAcc.provider, activeAcc.relay_icon, 13)}</span>
+        <span style="font-size:11px;font-weight:700;color:var(--np-ink-strong);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(activeAcc.alias)}</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:2px">${winHtml}</div>
+    `;
+    bindCompactExpand(card);
+    return;
+  }
+
+  // Full page mode
+  if (list.length === 0) {
+    card.innerHTML = `
+      <div class="card-title">
+        <span class="card-title-left">${icon("spark", 13)} <span>AI 额度监控</span><span class="card-code">SYS-AI</span></span>
+      </div>
+      <div class="empty-state" style="padding:14px">
+        <div class="muted">尚未添加任何 AI 账号（支持本机 Codex / Claude / Kimi / Kiro / Antigravity / DeepSeek / 中转站等）</div>
+        <button id="btn-ai-open-settings" class="np-btn is-primary">${icon("settings", 12)} 前往配置 AI 账号</button>
+      </div>
+    `;
+    card.querySelector("#btn-ai-open-settings")?.addEventListener("click", () => {
+      pinnedOpen = false;
+      updateHeaderButtonIcons();
+      void invoke("open_onboarding", { step: 2, section: "ai-quota" });
+    });
+    return;
+  }
+
+  const acc = activeAcc!;
+  const meta = getAiProviderMeta(acc.provider);
+  const col = aiAccentColor(acc.provider, acc.accent);
+  const snap = acc.snapshot;
+  const tabsHtml = list
+    .slice(0, 8)
+    .map((a) => {
+      const ac = aiAccentColor(a.provider, a.accent);
+      const active = a.id === acc.id;
+      return `<button class="ai-acc-tab${active ? " is-active" : ""}" data-ai-sel="${escapeHtml(a.id)}" style="--ai-col:${ac}">
+        <span style="color:${ac};display:inline-flex">${aiProviderIcon(a.provider, a.relay_icon, 11)}</span>
+        <span>${escapeHtml(a.alias)}</span>
+      </button>`;
+    })
+    .join("");
+
+  let bodyHtml = "";
+  if (!snap) {
+    bodyHtml = `
+      <div class="ai-main-body" style="justify-content:center;flex-direction:column;gap:6px">
+        <div style="color:${col}">${aiProviderIcon(acc.provider, acc.relay_icon, 26)}</div>
+        <div style="font-weight:700;font-size:12px">${escapeHtml(meta.name)} · ${escapeHtml(acc.alias)}</div>
+        <div class="muted">${acc.refreshing ? "正在拉取最新额度…" : escapeHtml(acc.error || "等待刷新")}</div>
+      </div>
+    `;
+  } else if (snap.wallet) {
+    const primary = snap.wallet.balances[0];
+    const secondary = snap.wallet.balances[1];
+    bodyHtml = `
+      <div class="ai-main-body${aiDetailExpanded ? " is-detail-open" : ""}">
+        <div class="ai-ring-col">
+          <div style="width:56px;height:56px;border-radius:14px;background:${col}18;border:1px solid ${col}44;display:flex;align-items:center;justify-content:center;color:${col}">
+            ${aiProviderIcon(acc.provider, acc.relay_icon, 28)}
+          </div>
+          <span class="ai-ring-urgent">${snap.wallet.available ? "账户可用" : "余额受限"}</span>
+        </div>
+        <div class="ai-info-col">
+          <div class="row-between">
+            <span style="font-size:11px;font-weight:700;color:var(--np-ink-subtle)">${escapeHtml(meta.name)} · 可用余额</span>
+            ${secondary ? `<span class="np-mono muted">${currencySymbol(secondary.currency)}${secondary.total.toFixed(2)} ${escapeHtml(secondary.currency)}</span>` : ""}
+          </div>
+          <div class="ai-bal-hero">${primary ? `${currencySymbol(primary.currency)}${primary.total.toFixed(2)}` : "--"} <span class="muted" style="font-size:11px">${escapeHtml(primary?.currency ?? "")}</span></div>
+          <div class="ai-bal-subgrid">
+            <div class="ai-bal-box"><span class="muted">充值余额</span><strong class="np-mono">${primary ? primary.topped_up.toFixed(2) : "--"}</strong></div>
+            <div class="ai-bal-box"><span class="muted">赠送余额</span><strong class="np-mono">${primary ? primary.granted.toFixed(2) : "--"}</strong></div>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (snap.credits) {
+    const pkgs = snap.credits.packages ?? [];
+    bodyHtml = `
+      <div class="ai-main-body${aiDetailExpanded ? " is-detail-open" : ""}">
+        <div class="ai-ring-col">
+          <div style="width:56px;height:56px;border-radius:14px;background:${col}18;border:1px solid ${col}44;display:flex;align-items:center;justify-content:center;color:${col}">
+            ${aiProviderIcon(acc.provider, acc.relay_icon, 28)}
+          </div>
+          <span class="ai-ring-urgent">${escapeHtml(snap.plan)}</span>
+        </div>
+        <div class="ai-info-col">
+          <span style="font-size:11px;font-weight:700;color:var(--np-ink-subtle)">${escapeHtml(meta.name)} · 可用积分</span>
+          <div class="ai-bal-hero">${formatAiShortNum(snap.credits.remaining)} <span class="muted" style="font-size:11px">Credits</span></div>
+          <div style="display:flex;flex-direction:column;gap:3px">
+            ${
+              pkgs.length > 0
+                ? pkgs
+                    .slice(0, 2)
+                    .map(
+                      ([name, cap]) => `<div class="ai-win-row"><span class="ai-win-lbl">${escapeHtml(name)}</span><span class="ai-win-val">${formatAiShortNum(cap)}</span></div>`
+                    )
+                    .join("")
+                : `<div class="muted">暂无分项积分包明细</div>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (snap.relay && snap.windows.length === 0) {
+    const amts = snap.relay.amounts ?? [];
+    const primary = amts[0];
+    const heroText = primary
+      ? primary.unlimited
+        ? "无限配额"
+        : primary.remaining !== null && primary.remaining !== undefined
+          ? `${currencySymbol(primary.unit)}${formatAiShortNum(primary.remaining)} ${currencySymbol(primary.unit) ? "" : primary.unit}`
+          : "--"
+      : "--";
+    bodyHtml = `
+      <div class="ai-main-body${aiDetailExpanded ? " is-detail-open" : ""}">
+        <div class="ai-ring-col">
+          <div style="width:56px;height:56px;border-radius:14px;background:${col}18;border:1px solid ${col}44;display:flex;align-items:center;justify-content:center;color:${col}">
+            ${aiProviderIcon(acc.provider, acc.relay_icon, 28)}
+          </div>
+          <span class="ai-ring-urgent">${escapeHtml(snap.relay.source)}</span>
+        </div>
+        <div class="ai-info-col">
+          <div class="row-between">
+            <span style="font-size:11px;font-weight:700;color:var(--np-ink-subtle)">${escapeHtml(meta.name)} · ${escapeHtml(acc.alias)}</span>
+            ${snap.relay.expires_at ? `<span class="muted">${escapeHtml(formatAiResetTime(snap.relay.expires_at).replace(" 重置", " 到期"))}</span>` : ""}
+          </div>
+          <div class="ai-bal-hero">${escapeHtml(heroText)}</div>
+          <div style="display:flex;flex-direction:column;gap:3px">
+            ${amts
+              .slice(0, 2)
+              .map((a) => {
+                const valText = a.unlimited
+                  ? "∞"
+                  : a.total
+                    ? `${formatAiShortNum(a.remaining ?? 0)} / ${formatAiShortNum(a.total)}`
+                    : a.used !== null && a.used !== undefined
+                      ? `已用 ${formatAiShortNum(a.used)}`
+                      : formatAiShortNum(a.remaining ?? 0);
+                return `<div class="ai-win-row"><span class="ai-win-lbl">${escapeHtml(a.label || a.unit)}</span><span class="ai-win-val">${escapeHtml(valText)}</span></div>`;
+              })
+              .join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    // Ring Providers (Standard & Multi-window)
+    const ringWins = pickRingWindows(acc);
+    const allWins = [...(snap.windows ?? []), ...(snap.extra ?? [])];
+    const hasExtra = allWins.length > 2 || (snap.kiro_pools?.length ?? 0) > 0 || Boolean(snap.antigravity);
+    const singleMode = ringWins.length === 1 && acc.provider !== "kiro";
+    const centerHtml = singleMode
+      ? `<span class="ai-ring-pct">${Math.round(ringWins[0].remaining)}%</span>`
+      : `<span style="color:${col};display:inline-flex">${aiProviderIcon(acc.provider, acc.relay_icon, 24)}</span>`;
+    const urgentWin = ringWins[0];
+    const urgentText = urgentWin
+      ? urgentWin.remaining <= 0
+        ? `${urgentWin.label}已用尽`
+        : `${urgentWin.label} ${Math.round(urgentWin.remaining)}%`
+      : snap.antigravity?.unavailable
+        ? "额度暂不可用"
+        : snap.plan;
+
+    const rowsHtml = (snap.windows ?? [])
+      .slice(0, 3)
+      .map((w, idx) => {
+        const dotCol = idx === 0 ? col : `color-mix(in srgb, ${col} 58%, #ffffff)`;
+        const rightVal = w.amount
+          ? `${Math.round(w.amount.remaining)} / ${Math.round(w.amount.limit)}`
+          : `${Math.round(w.remaining)}%`;
+        return `
+          <div class="ai-win-row">
+            <div class="ai-win-left">
+              <span class="ai-win-dot" style="background:${dotCol}"></span>
+              <div style="min-width:0">
+                <div class="ai-win-lbl">${escapeHtml(w.label)}</div>
+                <div class="ai-win-reset">${escapeHtml(formatAiResetTime(w.reset))}</div>
+              </div>
+            </div>
+            <span class="ai-win-val">${escapeHtml(rightVal)}</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    const detailRows = aiDetailExpanded
+      ? `<div class="ai-extra-drawer">
+          ${allWins
+            .map(
+              (w) => `<div class="row-between"><span>${escapeHtml(w.label)}</span><strong class="np-mono">${w.amount ? `${Math.round(w.amount.remaining)}/${Math.round(w.amount.limit)}` : `${Math.round(w.remaining)}%`} · ${escapeHtml(formatAiResetTime(w.reset))}</strong></div>`
+            )
+            .join("")}
+          ${(snap.kiro_pools ?? [])
+            .map(
+              (p) => `<div class="row-between"><span>${escapeHtml(p.name)}</span><strong class="np-mono">${Math.round(p.remaining)} / ${Math.round(p.limit)}</strong></div>`
+            )
+            .join("")}
+          ${
+            snap.antigravity?.credits !== undefined && snap.antigravity?.credits !== null
+              ? `<div class="row-between"><span>Antigravity Credits</span><strong class="np-mono">${formatAiShortNum(snap.antigravity.credits)}</strong></div>`
+              : ""
+          }
+        </div>`
+      : "";
+
+    bodyHtml = `
+      <div class="ai-main-body${aiDetailExpanded ? " is-detail-open" : ""}">
+        <div class="ai-ring-col">
+          ${buildAiConcentricRingSvg(ringWins, 72, col, centerHtml, 5.2)}
+          <span class="ai-ring-urgent" title="${escapeHtml(urgentText)}">${escapeHtml(urgentText)}</span>
+        </div>
+        <div class="ai-info-col">
+          <div class="row-between">
+            <span style="font-size:11px;font-weight:700;color:var(--np-ink-strong)">${escapeHtml(meta.name)} · <span style="color:${col}">${escapeHtml(snap.plan || meta.name)}</span></span>
+            ${hasExtra ? `<button id="btn-ai-detail-toggle" class="np-btn mini" style="padding:1px 6px">${aiDetailExpanded ? "收起" : "明细 ›"}</button>` : ""}
+          </div>
+          ${rowsHtml || `<div class="muted">${escapeHtml(acc.error || "暂无窗口配额数据")}</div>`}
+          ${detailRows}
+        </div>
+      </div>
+    `;
+  }
+
+  const atStr = snap?.at
+    ? new Date(snap.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+    : "--:--";
+  const isStale = acc.status === "error" || acc.status === "needs_auth" || Boolean(snap?.stale);
+  const footerText =
+    acc.provider === "claude"
+      ? `本地记录 · ${atStr}`
+      : isStale
+        ? `上次记录 · ${atStr}${acc.error ? ` · ${acc.error}` : ""}`
+        : `${atStr} 更新`;
+
+  card.innerHTML = `
+    <div class="card-title" style="padding-bottom:4px">
+      <span class="card-title-left">${icon("spark", 13)} <span>AI 额度</span><span class="card-code">SYS-AI</span></span>
+      <div style="display:flex;align-items:center;gap:4px">
+        <button id="btn-ai-refresh" class="np-btn mini" ${acc.refreshing ? "disabled" : ""}>${icon("refresh", 11)} ${acc.refreshing ? "更新中" : "刷新"}</button>
+        <button id="btn-ai-cfg" class="np-btn mini" title="管理 AI 账号">${icon("settings", 11)}</button>
+      </div>
+    </div>
+    <div class="ai-acc-tabs">${tabsHtml}</div>
+    ${bodyHtml}
+    <div class="ai-footer-bar${isStale ? " is-stale" : ""}" title="${escapeHtml(acc.error || "")}">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(footerText)}</span>
+      <span>${acc.pinned ? "常驻胶囊" : "仅面板"}</span>
+    </div>
+  `;
+
+  card.querySelectorAll<HTMLButtonElement>("[data-ai-sel]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.aiSel;
+      if (id) {
+        aiDetailExpanded = false;
+        syncOpenPanelSize();
+        void invoke("ai_quota_select_account", { id });
+      }
+    });
+  });
+  card.querySelector("#btn-ai-refresh")?.addEventListener("click", () => {
+    void invoke("ai_quota_refresh", { accountId: acc.id });
+  });
+  card.querySelector("#btn-ai-cfg")?.addEventListener("click", () => {
+    pinnedOpen = false;
+    updateHeaderButtonIcons();
+    void invoke("open_onboarding", { step: 2, section: "ai-quota" });
+  });
+  card.querySelector("#btn-ai-detail-toggle")?.addEventListener("click", () => {
+    aiDetailExpanded = !aiDetailExpanded;
+    renderAiQuotaCard(card, mod, true);
+    syncOpenPanelSize();
+  });
+}
+
+/* ================================================================
    CARD ROUTING & PAGER FOOTER
    ================================================================ */
 
@@ -2876,7 +3577,17 @@ function ensureCardContainers(enabledModules: ModuleStatus[]) {
 }
 
 function currentLayoutMode(): IslandLayoutMode {
-  return state?.config.general.island_layout === "grid" ? "grid" : "single";
+  const raw = state?.config.general.island_layout;
+  if (
+    raw === "grid" ||
+    raw === "bento" ||
+    raw === "sidebar" ||
+    raw === "stack" ||
+    raw === "tabs"
+  ) {
+    return raw;
+  }
+  return "single";
 }
 
 function getEnabledModules(): ModuleStatus[] {
@@ -2894,8 +3605,6 @@ function moduleTabIcon(moduleId: string): IconName {
       return "cpu";
     case "wireless-battery":
       return "battery";
-    case "media-smtc":
-      return "music";
     case "weather":
       return "sun";
     case "pomodoro-focus":
@@ -2904,9 +3613,408 @@ function moduleTabIcon(moduleId: string): IconName {
       return "droplet";
     case "clipboard-shelf":
       return "clipboard";
+    case "ai-quota":
+      return "spark";
+    case "live-pay":
+      return "wallet";
+    case "input-status":
+      return "keyboard";
+    case "word-cards":
+      return "book";
     default:
       return "spark";
   }
+}
+
+function renderLivePayCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const lp = getModuleData<LivePayPayload>(mod);
+  if (!lp || lp.monthly_salary <= 0) {
+    card.innerHTML = `
+      ${fullPage ? `<div class="card-title"><span class="card-title-left">${icon("wallet", 13)}<span>实时工资</span></span><span class="np-tag">未配置</span></div>` : compactTitleBar(mod, "wallet", "实时工资", `<span class="muted">未配置</span>`)}
+      <div class="empty-state" style="padding:14px 12px;margin-top:4px">
+        <span>设置月薪与上下班时间后即可实时跳动显示今日收入</span>
+        <button id="btn-lp-open-cfg" class="np-btn mini is-primary">前往设置月薪</button>
+      </div>
+    `;
+    card.querySelector("#btn-lp-open-cfg")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void invoke("open_onboarding", { step: 2, section: "live-pay" });
+    });
+    if (!fullPage) bindCompactExpand(card);
+    return;
+  }
+
+  const statusLabelMap: Record<string, string> = {
+    working: "打怪赚薪中",
+    break_unpaid: "休息段 · 暂不计薪",
+    break_paid: "带薪休息中",
+    after_work: "通关！今日已到手",
+    before_work: "尚未上班",
+    day_off: "今天不打怪",
+    unconfigured: "未配置",
+  };
+  const statusLabel = statusLabelMap[lp.status] ?? lp.status;
+
+  if (!fullPage) {
+    const remTxt = lp.status === "after_work" ? "已通关" : formatHms(lp.remaining_secs);
+    card.innerHTML = `
+      ${compactTitleBar(mod, "wallet", "实时工资", `<span class="np-mono" style="color:var(--np-accent)">¥${lp.earned_today.toFixed(2)}</span>`)}
+      <div class="muted" style="display:flex;justify-content:space-between;font-size:10px;margin-top:2px">
+        <span>${escapeHtml(statusLabel)}</span>
+        <span class="np-mono">${remTxt}</span>
+      </div>
+    `;
+    bindCompactExpand(card);
+    return;
+  }
+
+  const amtStr = lp.earned_today.toFixed(2);
+  const [intPart, decPart] = amtStr.split(".");
+  const digitsHtml = `
+    <span class="lp-yen">¥</span>
+    ${intPart
+      .split("")
+      .map((ch) => `<span class="lp-digit">${ch}</span>`)
+      .join("")}
+    <span class="lp-dot">.</span>
+    <span class="lp-digit">${decPart[0] ?? "0"}</span>
+    <span class="lp-digit is-accent">${decPart[1] ?? "0"}</span>
+  `;
+
+  const pct = Math.max(0, Math.min(100, lp.shift_progress * 100));
+  const isBreak = lp.status === "break_unpaid" || lp.status === "break_paid";
+  const isFlowing = lp.status === "working" || lp.status === "break_paid";
+  const hourTicks = Array.from({ length: Math.max(0, lp.work_hours_total - 1) }, (_, idx) => {
+    const left = ((idx + 1) / lp.work_hours_total) * 100;
+    return `<span class="lp-hour-tick" style="left:${left.toFixed(2)}%"></span>`;
+  }).join("");
+  const breakSegs = (lp.break_ranges ?? [])
+    .map((b) => {
+      const left = Math.max(0, Math.min(100, b.start_ratio * 100));
+      const width = Math.max(0, Math.min(100 - left, (b.end_ratio - b.start_ratio) * 100));
+      return `<span class="lp-break-seg" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></span>`;
+    })
+    .join("");
+
+  const lvText =
+    lp.status === "after_work"
+      ? `LV.${lp.work_hours_total}`
+      : lp.current_work_hour > 0
+        ? `LV.${lp.current_work_hour}`
+        : "LV.0";
+  const footerLeft =
+    lp.status === "after_work"
+      ? `日薪 ¥${lp.daily_pay.toFixed(2)} · 圆满通关`
+      : lp.status === "day_off"
+        ? `本月工作日 ${lp.month_work_days} 天`
+        : lp.status === "before_work"
+          ? `日薪 ¥${lp.daily_pay.toFixed(2)} · 准备开战`
+          : `第 ${lp.current_work_hour} 小时 · 本小时已赚 ¥${lp.earned_this_hour.toFixed(2)}`;
+  const countdownText =
+    lp.status === "after_work"
+      ? "已通关"
+      : lp.status === "day_off" || lp.status === "before_work"
+        ? `距离上班 ${formatHms(lp.remaining_secs)}`
+        : `距离下班 ${formatHms(lp.remaining_secs)}`;
+
+  card.innerHTML = `
+    <div class="lp-wrap">
+      <div class="card-title">
+        <span class="card-title-left">${icon("wallet", 13)}<span>实时工资</span><span class="np-tag">${escapeHtml(statusLabel)}</span></span>
+        <span class="np-mono muted" style="font-size:10px">+¥${lp.per_second.toFixed(3)}/s</span>
+      </div>
+      <div class="lp-top">
+        <div class="lp-counter">${digitsHtml}</div>
+        <button id="btn-lp-cfg" class="np-btn mini">排班设置</button>
+      </div>
+      ${lp.validation_error ? `<div class="reminder-banner"><span>${escapeHtml(lp.validation_error)}</span></div>` : ""}
+      <div style="display:flex;align-items:flex-end;gap:7px">
+        <span class="np-tag is-live" style="flex-shrink:0">${escapeHtml(lvText)}</span>
+        <div class="lp-xp-wrap" style="flex:1;min-width:0">
+          <div class="lp-runner" style="left:${pct.toFixed(2)}%">
+            ${icon("burger", 13)}
+            ${isBreak ? `<span class="lp-runner-zz">Zz</span>` : ""}
+          </div>
+          <div class="lp-xp-track">
+            <div class="lp-xp-fill${isFlowing ? " is-flowing" : ""}${isBreak ? " is-break" : ""}" style="width:${pct.toFixed(2)}%"></div>
+            ${breakSegs}
+            ${hourTicks}
+          </div>
+        </div>
+        <span style="color:var(--np-accent);display:inline-flex;flex-shrink:0;padding-bottom:1px">${icon("flag", 13)}</span>
+      </div>
+      <div class="lp-footer">
+        <span class="muted">${escapeHtml(footerLeft)}</span>
+        <span class="lp-countdown-pill">${icon("flag", 11)}<span>${escapeHtml(countdownText)}</span></span>
+      </div>
+    </div>
+  `;
+  card.querySelector("#btn-lp-cfg")?.addEventListener("click", () => {
+    void invoke("open_onboarding", { step: 2, section: "live-pay" });
+  });
+}
+
+function renderInputStatusCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const inp = getModuleData<InputStatusPayload>(mod);
+  if (!inp) {
+    card.innerHTML = `${compactTitleBar(mod, "keyboard", "输入状态灯", "")}<div class="muted">正在读取键盘与输入法状态…</div>`;
+    if (!fullPage) bindCompactExpand(card);
+    return;
+  }
+
+  if (!fullPage) {
+    card.innerHTML = `
+      ${compactTitleBar(mod, "keyboard", "输入状态灯", `<span class="np-tag${inp.is_native ? " is-live" : ""}">${escapeHtml(inp.lang_short)}</span>`)}
+      <div style="display:flex;gap:6px;font-size:10px;margin-top:4px">
+        <span class="np-tag${inp.caps_lock ? " is-live" : ""}">CAPS ${inp.caps_lock ? "ON" : "OFF"}</span>
+        <span class="np-tag${inp.num_lock ? " is-live" : ""}">NUM ${inp.num_lock ? "ON" : "OFF"}</span>
+        <span class="np-tag${inp.scroll_lock ? " is-live" : ""}">SCR ${inp.scroll_lock ? "ON" : "OFF"}</span>
+      </div>
+    `;
+    bindCompactExpand(card);
+    return;
+  }
+
+  const toggleItem = (key: string, label: string, on: boolean) =>
+    `<button type="button" class="is-toggle-row" data-inp-toggle="${key}" data-inp-next="${on ? "0" : "1"}">
+      <span>${escapeHtml(label)}</span>
+      <span class="np-led${on ? " is-live" : ""}"></span>
+    </button>`;
+
+  card.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:8px;height:100%">
+      <div class="card-title">
+        <span class="card-title-left">${icon("keyboard", 13)}<span>输入状态灯</span></span>
+        <span class="muted" style="font-size:10px">点击开关即时自动保存</span>
+      </div>
+      <div class="is-led-grid">
+        <div class="is-led-tile${inp.is_native ? " is-on" : ""}">
+          <span style="font-size:15px;font-weight:800;color:var(--np-ink-strong)">${escapeHtml(inp.lang_short)}</span>
+          <span class="muted" style="font-size:9.5px">${escapeHtml(inp.lang_label)}</span>
+        </div>
+        <div class="is-led-tile${inp.caps_lock ? " is-caps-on" : ""}">
+          <span style="color:${inp.caps_lock ? "#34D399" : "var(--np-ink-muted)"}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 11L12 3L20 11H15V16.5Q15 17 14.5 17H9.5Q9 17 9 16.5V11Z M8.8 19H15.2Q16 19 16 19.8V20.2Q16 21 15.2 21H8.8Q8 21 8 20.2V19.8Q8 19 8.8 19Z"/></svg>
+          </span>
+          <span class="np-mono" style="font-size:9.5px">CAPS ${inp.caps_lock ? "开" : "关"}</span>
+        </div>
+        <div class="is-led-tile${inp.num_lock ? " is-on" : ""}">
+          <span class="np-mono" style="font-size:12px;font-weight:800">123</span>
+          <span class="np-mono" style="font-size:9.5px">NUM ${inp.num_lock ? "开" : "关"}</span>
+        </div>
+        <div class="is-led-tile${inp.scroll_lock ? " is-on" : ""}">
+          <span class="np-mono" style="font-size:12px;font-weight:800">SCR</span>
+          <span class="np-mono" style="font-size:9.5px">SCR ${inp.scroll_lock ? "开" : "关"}</span>
+        </div>
+      </div>
+      <div class="is-toggle-grid">
+        ${toggleItem("show_lang_indicator", "胶囊中/英状态灯", inp.show_lang_indicator)}
+        ${toggleItem("show_caps_indicator", "胶囊绿色大写灯", inp.show_caps_indicator)}
+        ${toggleItem("show_num_indicator", "胶囊数字锁定灯", inp.show_num_indicator)}
+        ${toggleItem("show_scroll_indicator", "胶囊滚动锁定灯", inp.show_scroll_indicator)}
+        ${toggleItem("caps_lock_hud", "大写切换弹出动画", inp.caps_lock_hud)}
+        ${toggleItem("input_language_hud", "输入法切换动画", inp.input_language_hud)}
+      </div>
+    </div>
+  `;
+
+  card.querySelectorAll<HTMLButtonElement>("[data-inp-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const k = btn.dataset.inpToggle;
+      const v = btn.dataset.inpNext === "1";
+      if (!k) return;
+      void invoke("input_status_action", { patch: { [k]: v } });
+    });
+  });
+}
+
+function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const wc = getModuleData<WordCardsPayload>(mod);
+  if (!wc) {
+    card.innerHTML = `${compactTitleBar(mod, "book", "随手背词", "")}<div class="muted">词库加载中…</div>`;
+    if (!fullPage) bindCompactExpand(card);
+    return;
+  }
+
+  const cur = wc.current;
+  if (cur && cur.id !== wordQuizWordId) {
+    wordQuizWordId = cur.id;
+    wordQuizPickedId = null;
+    wordCardRevealed = false;
+  }
+
+  if (!fullPage) {
+    card.innerHTML = `
+      ${compactTitleBar(mod, "book", "随手背词", `<span class="np-tag">${wc.lang === "ja" ? "JP" : "EN"} · ${wc.learned_today}/${wc.daily_goal}</span>`)}
+      ${
+        cur
+          ? `<div style="font-size:13px;font-weight:800;color:var(--np-ink-strong)">${escapeHtml(cur.word)}</div>
+             <div class="muted" style="font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(cur.meaning)}</div>`
+          : `<div class="muted">暂无词条</div>`
+      }
+    `;
+    bindCompactExpand(card);
+    return;
+  }
+
+  const modeSeg = `
+    <div class="theme-seg">
+      ${(
+        [
+          ["flashcard", "闪卡"],
+          ["quiz", "四选一"],
+          ["review", `错词(${wc.wrong_count})`],
+        ] as const
+      )
+        .map(
+          ([id, lbl]) =>
+            `<button type="button" class="theme-seg-btn${wc.mode === id ? " is-active" : ""}" data-wc-mode="${id}">${lbl}</button>`
+        )
+        .join("")}
+    </div>
+  `;
+
+  const langSeg = `
+    <div class="theme-seg">
+      <button type="button" class="theme-seg-btn${wc.lang === "en" ? " is-active" : ""}" data-wc-lang="en">英文</button>
+      <button type="button" class="theme-seg-btn${wc.lang === "ja" ? " is-active" : ""}" data-wc-lang="ja">日文</button>
+    </div>
+  `;
+
+  let bodyHtml = `<div class="muted">暂无词条</div>`;
+  if (cur) {
+    if (wc.mode === "quiz" && wc.quiz_options.length > 0) {
+      const optsHtml = wc.quiz_options
+        .map((opt) => {
+          let cls = "wc-quiz-opt";
+          if (wordQuizPickedId !== null) {
+            if (opt.id === cur.id) cls += " is-correct";
+            else if (opt.id === wordQuizPickedId) cls += " is-wrong";
+          }
+          return `<button type="button" class="${cls}" data-wc-opt="${escapeHtml(opt.id)}">${escapeHtml(opt.meaning)}</button>`;
+        })
+        .join("");
+      bodyHtml = `
+        <div class="wc-flashbox" style="cursor:default">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px">
+            <span class="wc-word">${escapeHtml(cur.word)}</span>
+            <span class="wc-reading">${escapeHtml(cur.reading)}</span>
+          </div>
+          ${wordQuizPickedId !== null ? `<div class="wc-example">${escapeHtml(cur.example)}</div>` : `<div class="muted" style="font-size:10px">请选择最匹配的中文释义：</div>`}
+        </div>
+        <div class="wc-quiz-grid">${optsHtml}</div>
+      `;
+    } else {
+      bodyHtml = `
+        <div id="wc-flash-toggle" class="wc-flashbox" title="点击显示/隐藏释义与例句">
+          <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px">
+            <span class="wc-word">${escapeHtml(cur.word)}</span>
+            <span class="wc-reading">${escapeHtml(cur.reading)}</span>
+          </div>
+          ${
+            wordCardRevealed
+              ? `<div class="wc-meaning">${escapeHtml(cur.meaning)}</div>
+                 <div class="wc-example">${escapeHtml(cur.example)}</div>`
+              : `<div class="muted" style="font-size:10.5px;margin-top:4px">点击卡片查看释义与例句</div>`
+          }
+        </div>
+      `;
+    }
+  }
+
+  card.innerHTML = `
+    <div class="wc-wrap">
+      <div class="card-title">
+        <span class="card-title-left">${icon("book", 13)}<span>随手背词</span><span class="np-mono muted" style="font-size:10px">今日 ${wc.learned_today}/${wc.daily_goal} · 已掌握 ${wc.mastered_count}/${wc.total_words}</span></span>
+        <div style="display:flex;gap:4px">${langSeg}</div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+        ${modeSeg}
+        <button id="btn-wc-cfg" class="np-btn mini">生词本</button>
+      </div>
+      ${bodyHtml}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
+        <div style="display:flex;gap:4px">
+          <button id="btn-wc-prev" class="np-btn mini">上一个</button>
+          <button id="btn-wc-next" class="np-btn mini">下一个</button>
+        </div>
+        ${
+          cur
+            ? `<div style="display:flex;gap:4px">
+                 <button id="btn-wc-forgot" class="np-btn mini">不熟</button>
+                 <button id="btn-wc-know" class="np-btn mini is-primary">认识 ✓</button>
+               </div>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+
+  card.querySelectorAll<HTMLButtonElement>("[data-wc-lang]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lang = btn.dataset.wcLang;
+      if (!lang || lang === wc.lang) return;
+      wordCardRevealed = false;
+      wordQuizPickedId = null;
+      void invoke("word_cards_action", { action: "set_settings", payload: { lang } });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-wc-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.wcMode;
+      if (!mode || mode === wc.mode) return;
+      wordCardRevealed = false;
+      wordQuizPickedId = null;
+      void invoke("word_cards_action", { action: "set_settings", payload: { mode } });
+    });
+  });
+
+  card.querySelector("#wc-flash-toggle")?.addEventListener("click", () => {
+    wordCardRevealed = !wordCardRevealed;
+    renderWordCardsCard(card, mod, fullPage);
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-wc-opt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!cur || wordQuizPickedId !== null) return;
+      const chosenId = btn.dataset.wcOpt ?? "";
+      wordQuizPickedId = chosenId;
+      renderWordCardsCard(card, mod, fullPage);
+      window.setTimeout(() => {
+        void invoke("word_cards_action", {
+          action: "quiz_answer",
+          payload: { id: cur.id, chosen_id: chosenId },
+        });
+      }, 520);
+    });
+  });
+
+  card.querySelector("#btn-wc-prev")?.addEventListener("click", () => {
+    wordCardRevealed = false;
+    wordQuizPickedId = null;
+    void invoke("word_cards_action", { action: "prev" });
+  });
+  card.querySelector("#btn-wc-next")?.addEventListener("click", () => {
+    wordCardRevealed = false;
+    wordQuizPickedId = null;
+    void invoke("word_cards_action", { action: "next" });
+  });
+  card.querySelector("#btn-wc-forgot")?.addEventListener("click", () => {
+    if (!cur) return;
+    wordCardRevealed = false;
+    wordQuizPickedId = null;
+    void invoke("word_cards_action", { action: "forgot", payload: { id: cur.id } });
+  });
+  card.querySelector("#btn-wc-know")?.addEventListener("click", () => {
+    if (!cur) return;
+    wordCardRevealed = false;
+    wordQuizPickedId = null;
+    void invoke("word_cards_action", { action: "know", payload: { id: cur.id } });
+  });
+  card.querySelector("#btn-wc-cfg")?.addEventListener("click", () => {
+    void invoke("open_onboarding", { step: 2, section: "word-cards" });
+  });
 }
 
 function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
@@ -2917,9 +4025,6 @@ function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean)
       break;
     case "wireless-battery":
       renderBatteryCard(card, mod, fullPage);
-      break;
-    case "media-smtc":
-      renderMediaCard(card, mod, fullPage);
       break;
     case "weather":
       renderWeatherCard(card, mod, fullPage);
@@ -2932,6 +4037,18 @@ function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean)
       break;
     case "clipboard-shelf":
       renderClipboardShelfCard(card, mod, fullPage);
+      break;
+    case "ai-quota":
+      renderAiQuotaCard(card, mod, fullPage);
+      break;
+    case "live-pay":
+      renderLivePayCard(card, mod, fullPage);
+      break;
+    case "input-status":
+      renderInputStatusCard(card, mod, fullPage);
+      break;
+    case "word-cards":
+      renderWordCardsCard(card, mod, fullPage);
       break;
     default:
       break;
@@ -3007,8 +4124,11 @@ function jumpPagerTo(targetId: string, dirHint?: 1 | -1) {
   if (nextIdx < 0 || nextIdx === curIdx) return;
   const dir: 1 | -1 = dirHint ?? (curIdx >= 0 && nextIdx < curIdx ? -1 : 1);
   activePageModuleId = targetId;
-  renderCards();
-  animatePagerSlide(dir);
+  rememberActivePage(targetId);
+  renderCards(undefined, { skipCapsule: true });
+  if (currentLayoutMode() === "single") {
+    animatePagerSlide(dir);
+  }
 }
 
 function turnPager(dir: 1 | -1) {
@@ -3022,40 +4142,212 @@ function turnPager(dir: 1 | -1) {
   jumpPagerTo(enabledModules[nextIdx].manifest.id, dir);
 }
 
-function renderCards(onlyModuleId?: string) {
+function setDisplay(el: HTMLElement, val: string) {
+  if (el.style.display !== val) {
+    el.style.display = val;
+  }
+}
+
+function scrollChildIntoContainer(
+  container: HTMLElement,
+  child: HTMLElement | null,
+  axis: "x" | "y",
+  smooth = false
+) {
+  if (!child) return;
+  const cRect = container.getBoundingClientRect();
+  const eRect = child.getBoundingClientRect();
+  if (cRect.width <= 0 && cRect.height <= 0) return;
+  const behavior: ScrollBehavior = smooth ? "smooth" : "auto";
+  if (axis === "y") {
+    let nextTop = container.scrollTop;
+    if (eRect.top < cRect.top) {
+      nextTop -= cRect.top - eRect.top;
+    } else if (eRect.bottom > cRect.bottom) {
+      nextTop += eRect.bottom - cRect.bottom;
+    }
+    if (Math.abs(nextTop - container.scrollTop) >= 1) {
+      container.scrollTo({ top: Math.max(0, nextTop), behavior });
+    }
+  } else {
+    let nextLeft = container.scrollLeft;
+    if (eRect.left < cRect.left) {
+      nextLeft -= cRect.left - eRect.left;
+    } else if (eRect.right > cRect.right) {
+      nextLeft += eRect.right - cRect.right;
+    }
+    if (Math.abs(nextLeft - container.scrollLeft) >= 1) {
+      container.scrollTo({ left: Math.max(0, nextLeft), behavior });
+    }
+  }
+}
+
+function renderCards(onlyModuleId?: string, opts?: { skipCapsule?: boolean }) {
   if (!state) return;
   const enabledModules = getEnabledModules();
   const layout = currentLayoutMode();
-  shell.dataset.layout = layout;
+  if (shell.dataset.layout !== layout) {
+    shell.dataset.layout = layout;
+  }
+  updateHeaderButtonIcons();
 
-  if (enabledModules.length === 0 || layout === "grid") {
-    pagerShell.style.display = "none";
-    cardsEl.style.display = "grid";
-    ensureCardContainers(enabledModules);
-    for (const mod of enabledModules) {
-      if (!onlyModuleId || mod.manifest.id === onlyModuleId) {
-        renderCard(mod);
+  if (enabledModules.length === 0 || layout === "grid" || layout === "stack" || layout === "bento") {
+    setDisplay(cardsEl, "grid");
+    setDisplay(pagerShell, "none");
+    setDisplay(sidebarShell, "none");
+    setDisplay(tabsShell, "none");
+    cardsEl.dataset.layout = layout;
+    if (layout === "bento" && enabledModules.length > 0) {
+      const hero =
+        enabledModules.find((m) => m.manifest.id === bentoHeroId) ?? enabledModules[0];
+      bentoHeroId = hero.manifest.id;
+      const ordered = [hero, ...enabledModules.filter((m) => m.manifest.id !== hero.manifest.id)];
+      ensureCardContainers(ordered);
+      ordered.forEach((mod, idx) => {
+        const card = cardsEl.querySelector<HTMLElement>(`.card[data-module-id="${mod.manifest.id}"]`);
+        if (!card) return;
+        card.classList.toggle("is-bento-hero", idx === 0);
+        if (!onlyModuleId || mod.manifest.id === onlyModuleId) {
+          renderCardInto(card, mod, idx === 0);
+          if (idx > 0) {
+            card.querySelector(".card-title")?.addEventListener("click", (e) => {
+              if ((e.target as HTMLElement).closest("button")) return;
+              bentoHeroId = mod.manifest.id;
+              lastRenderedModuleIds = "";
+              renderCards();
+            });
+          }
+        }
+      });
+    } else {
+      ensureCardContainers(enabledModules);
+      for (const mod of enabledModules) {
+        const card = cardsEl.querySelector<HTMLElement>(`.card[data-module-id="${mod.manifest.id}"]`);
+        if (card) card.classList.remove("is-bento-hero");
+        if (!onlyModuleId || mod.manifest.id === onlyModuleId) {
+          renderCard(mod);
+        }
       }
     }
-  } else {
-    cardsEl.style.display = "none";
-    pagerShell.style.display = "flex";
+  } else if (layout === "sidebar") {
+    setDisplay(cardsEl, "none");
+    setDisplay(pagerShell, "none");
+    setDisplay(sidebarShell, "flex");
+    setDisplay(tabsShell, "none");
     const activeMod =
       enabledModules.find((m) => m.manifest.id === activePageModuleId) ?? enabledModules[0];
     activePageModuleId = activeMod.manifest.id;
+    rememberActivePage(activeMod.manifest.id);
+
+    const railKey = enabledModules.map((m) => m.manifest.id).join(",");
+    if (railKey !== lastSidebarModulesKey) {
+      lastSidebarModulesKey = railKey;
+      sidebarRail.innerHTML = enabledModules
+        .map(
+          (m) => `<button class="sidebar-rail-btn${m.manifest.id === activeMod.manifest.id ? " is-active" : ""}" data-rail-id="${escapeHtml(m.manifest.id)}">
+          ${icon(moduleTabIcon(m.manifest.id), 13)}
+          <span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(m.manifest.name)}</span>
+        </button>`
+        )
+        .join("");
+    } else {
+      sidebarRail.querySelectorAll<HTMLButtonElement>("[data-rail-id]").forEach((btn) => {
+        const active = btn.dataset.railId === activeMod.manifest.id;
+        btn.classList.toggle("is-active", active);
+      });
+    }
+    if (!onlyModuleId && (morphPhase === "open" || morphPhase === "opening")) {
+      scrollChildIntoContainer(
+        sidebarRail,
+        sidebarRail.querySelector<HTMLButtonElement>(".sidebar-rail-btn.is-active"),
+        "y",
+        false
+      );
+    }
+
+    if (onlyModuleId && onlyModuleId !== activeMod.manifest.id) {
+      if (!opts?.skipCapsule) {
+        updateCapsuleClockAndChips();
+      }
+      return;
+    }
+
+    sidebarCard.dataset.moduleId = activeMod.manifest.id;
+    renderCardInto(sidebarCard, activeMod, true);
+  } else if (layout === "tabs") {
+    setDisplay(cardsEl, "none");
+    setDisplay(pagerShell, "none");
+    setDisplay(sidebarShell, "none");
+    setDisplay(tabsShell, "flex");
+    const activeMod =
+      enabledModules.find((m) => m.manifest.id === activePageModuleId) ?? enabledModules[0];
+    activePageModuleId = activeMod.manifest.id;
+    rememberActivePage(activeMod.manifest.id);
+
+    const stripKey = enabledModules.map((m) => m.manifest.id).join(",");
+    if (stripKey !== lastTabsModulesKey) {
+      lastTabsModulesKey = stripKey;
+      tabsStrip.innerHTML = enabledModules
+        .map(
+          (m) => `<button class="tabs-strip-btn${m.manifest.id === activeMod.manifest.id ? " is-active" : ""}" data-strip-id="${escapeHtml(m.manifest.id)}">
+          ${icon(moduleTabIcon(m.manifest.id), 11)}
+          <span>${escapeHtml(m.manifest.name)}</span>
+        </button>`
+        )
+        .join("");
+    } else {
+      tabsStrip.querySelectorAll<HTMLButtonElement>("[data-strip-id]").forEach((btn) => {
+        const active = btn.dataset.stripId === activeMod.manifest.id;
+        btn.classList.toggle("is-active", active);
+      });
+    }
+    if (!onlyModuleId && (morphPhase === "open" || morphPhase === "opening")) {
+      scrollChildIntoContainer(
+        tabsStrip,
+        tabsStrip.querySelector<HTMLButtonElement>(".tabs-strip-btn.is-active"),
+        "x",
+        true
+      );
+    }
+
+    if (onlyModuleId && onlyModuleId !== activeMod.manifest.id) {
+      if (!opts?.skipCapsule) {
+        updateCapsuleClockAndChips();
+      }
+      return;
+    }
+
+    tabsCard.dataset.moduleId = activeMod.manifest.id;
+    renderCardInto(tabsCard, activeMod, true);
+  } else {
+    setDisplay(cardsEl, "none");
+    setDisplay(pagerShell, "flex");
+    setDisplay(sidebarShell, "none");
+    setDisplay(tabsShell, "none");
+    const activeMod =
+      enabledModules.find((m) => m.manifest.id === activePageModuleId) ?? enabledModules[0];
+    activePageModuleId = activeMod.manifest.id;
+    rememberActivePage(activeMod.manifest.id);
 
     const showArrows = enabledModules.length > 1 && !state.config.general.hide_page_arrows;
-    pagerPrev.style.display = showArrows ? "inline-flex" : "none";
-    pagerNext.style.display = showArrows ? "inline-flex" : "none";
+    setDisplay(pagerPrev, showArrows ? "inline-flex" : "none");
+    setDisplay(pagerNext, showArrows ? "inline-flex" : "none");
     renderPagerFooter(enabledModules, activeMod.manifest.id);
 
-    if (!onlyModuleId || onlyModuleId === activeMod.manifest.id) {
-      pagerCard.dataset.moduleId = activeMod.manifest.id;
-      renderCardInto(pagerCard, activeMod, true);
+    if (onlyModuleId && onlyModuleId !== activeMod.manifest.id) {
+      if (!opts?.skipCapsule) {
+        updateCapsuleClockAndChips();
+      }
+      return;
     }
+
+    pagerCard.dataset.moduleId = activeMod.manifest.id;
+    renderCardInto(pagerCard, activeMod, true);
   }
 
-  updateCapsuleClockAndChips();
+  if (!opts?.skipCapsule) {
+    updateCapsuleClockAndChips();
+  }
   syncOpenPanelSize();
 }
 
@@ -3065,21 +4357,25 @@ function renderCards(onlyModuleId?: string) {
 
 const CAPSULE_HORIZ = { w: 284, h: 32 };
 const CAPSULE_VERT = { w: 36, h: 168 };
-let dynamicCapsuleHorizW = 220;
+let dynamicCapsuleHorizW = CAPSULE_HORIZ.w;
 let dynamicCapsuleVertH = 168;
 let sentWindowHorizW = CAPSULE_HORIZ.w;
 let sentWindowVertH = CAPSULE_VERT.h;
 let pendingWindowShrink = false;
+let startupSnapUntil = 0;
 const PANEL_SIZE = { w: 480, h: 252 };
-const CANVAS_OPEN = { w: 592, h: 404 };
+const CANVAS_OPEN = { w: 800, h: 404 };
 const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   sysinfo: 368,
   weather: 296,
-  "clipboard-shelf": 288,
+  "clipboard-shelf": 320,
   "wireless-battery": 268,
-  "media-smtc": 252,
   "pomodoro-focus": 252,
   "health-reminder": 252,
+  "ai-quota": 286,
+  "live-pay": 268,
+  "input-status": 248,
+  "word-cards": 308,
 };
 const SWELL_RATIO = { along: 1.09, thick: 1.22 };
 const SPRING_OPEN_W = { k: 330, zeta: 0.70 };
@@ -3157,8 +4453,17 @@ function currentEdge(): DockEdge {
 }
 
 function isMinimalVisual(): boolean {
-  if (petAnchored) return false;
+  if (petAnchored || activeInputHud) return false;
   return Boolean(state?.config.general.minimal_capsule || autoAvoiding);
+}
+
+const INPUT_HUD_SHRINK_DELTA = 18;
+
+function inputHudCapsuleSize(edge: DockEdge): { w: number; h: number } {
+  if (edge === "left" || edge === "right") {
+    return { w: 40, h: Math.max(120, dynamicCapsuleVertH - INPUT_HUD_SHRINK_DELTA) };
+  }
+  return { w: Math.max(196, dynamicCapsuleHorizW - INPUT_HUD_SHRINK_DELTA), h: 36 };
 }
 
 function capsuleBaseSize(edge: DockEdge): { w: number; h: number } {
@@ -3168,6 +4473,19 @@ function capsuleBaseSize(edge: DockEdge): { w: number; h: number } {
 }
 
 function collapsedRestRect(edge: DockEdge): { x: number; y: number; w: number; h: number } {
+  if (activeInputHud) {
+    const hud = inputHudCapsuleSize(edge);
+    switch (edge) {
+      case "top":
+        return { x: 18 + Math.max(0, (sentWindowHorizW - hud.w) * 0.5), y: 6, w: hud.w, h: hud.h };
+      case "bottom":
+        return { x: 18 + Math.max(0, (sentWindowHorizW - hud.w) * 0.5), y: 10, w: hud.w, h: hud.h };
+      case "left":
+        return { x: 6, y: 18 + Math.max(0, (sentWindowVertH - hud.h) * 0.5), w: hud.w, h: hud.h };
+      case "right":
+        return { x: 12, y: 18 + Math.max(0, (sentWindowVertH - hud.h) * 0.5), w: hud.w, h: hud.h };
+    }
+  }
   if (isMinimalVisual()) {
     switch (edge) {
       case "top":
@@ -3182,17 +4500,37 @@ function collapsedRestRect(edge: DockEdge): { x: number; y: number; w: number; h
   }
   switch (edge) {
     case "top":
-      return { x: 18, y: 6, w: dynamicCapsuleHorizW, h: CAPSULE_HORIZ.h };
+      return {
+        x: 18 + Math.max(0, (sentWindowHorizW - dynamicCapsuleHorizW) * 0.5),
+        y: 6,
+        w: dynamicCapsuleHorizW,
+        h: CAPSULE_HORIZ.h,
+      };
     case "bottom":
-      return { x: 18, y: 14, w: dynamicCapsuleHorizW, h: CAPSULE_HORIZ.h };
+      return {
+        x: 18 + Math.max(0, (sentWindowHorizW - dynamicCapsuleHorizW) * 0.5),
+        y: 14,
+        w: dynamicCapsuleHorizW,
+        h: CAPSULE_HORIZ.h,
+      };
     case "left":
-      return { x: 6, y: 18, w: CAPSULE_VERT.w, h: dynamicCapsuleVertH };
+      return {
+        x: 6,
+        y: 18 + Math.max(0, (sentWindowVertH - dynamicCapsuleVertH) * 0.5),
+        w: CAPSULE_VERT.w,
+        h: dynamicCapsuleVertH,
+      };
     case "right":
-      return { x: 16, y: 18, w: CAPSULE_VERT.w, h: dynamicCapsuleVertH };
+      return {
+        x: 16,
+        y: 18 + Math.max(0, (sentWindowVertH - dynamicCapsuleVertH) * 0.5),
+        w: CAPSULE_VERT.w,
+        h: dynamicCapsuleVertH,
+      };
   }
 }
 
-function syncDynamicCapsuleSize() {
+function syncDynamicCapsuleSize(immediate = false) {
   if (!state) return;
   const edge = currentEdge();
   const isSide = edge === "left" || edge === "right";
@@ -3203,26 +4541,42 @@ function syncDynamicCapsuleSize() {
 
   const measuredW = isSide
     ? dynamicCapsuleHorizW
-    : Math.max(140, Math.min(556, Math.ceil(rawW + 20)));
+    : Math.max(220, Math.min(760, Math.ceil(rawW + 48)));
   const measuredH = isSide
-    ? Math.max(128, Math.min(368, Math.ceil(rawH + 18)))
+    ? Math.max(128, Math.min(640, Math.ceil(rawH + 26)))
     : dynamicCapsuleVertH;
 
-  if (
-    Math.abs(measuredW - dynamicCapsuleHorizW) < 2 &&
-    Math.abs(measuredH - dynamicCapsuleVertH) < 2
-  ) {
+  const dimsChanged =
+    Math.abs(measuredW - dynamicCapsuleHorizW) >= 2 ||
+    Math.abs(measuredH - dynamicCapsuleVertH) >= 2;
+
+  if (dimsChanged) {
+    dynamicCapsuleHorizW = measuredW;
+    dynamicCapsuleVertH = measuredH;
+  }
+
+  if (petAnchored || isMinimalVisual() || activeInputHud) {
     return;
   }
 
-  dynamicCapsuleHorizW = measuredW;
-  dynamicCapsuleVertH = measuredH;
+  const snapNow = immediate || performance.now() < startupSnapUntil;
+  const rest = collapsedRestRect(edge);
+  const needsImmediateSnap =
+    snapNow &&
+    morphPhase === "collapsed" &&
+    (dimsChanged ||
+      Math.abs(sentWindowHorizW - dynamicCapsuleHorizW) >= 1 ||
+      Math.abs(sentWindowVertH - dynamicCapsuleVertH) >= 1 ||
+      Math.abs(xSpring.pos - rest.x) > 1 ||
+      Math.abs(ySpring.pos - rest.y) > 1 ||
+      Math.abs(wSpring.pos - rest.w) > 1 ||
+      Math.abs(hSpring.pos - rest.h) > 1);
 
-  if (petAnchored || isMinimalVisual()) {
+  if (!dimsChanged && !needsImmediateSnap) {
     return;
   }
 
-  if (morphPhase !== "collapsed") {
+  if (morphPhase !== "collapsed" || needsImmediateSnap) {
     sentWindowHorizW = dynamicCapsuleHorizW;
     sentWindowVertH = dynamicCapsuleVertH;
     pendingWindowShrink = false;
@@ -3230,6 +4584,13 @@ function syncDynamicCapsuleSize() {
       horizVisW: dynamicCapsuleHorizW,
       vertVisH: dynamicCapsuleVertH,
     }).catch(() => {});
+    if (needsImmediateSnap) {
+      xSpring.snap(rest.x);
+      ySpring.snap(rest.y);
+      wSpring.snap(rest.w);
+      hSpring.snap(rest.h);
+      applyMorphDom();
+    }
     return;
   }
 
@@ -3283,27 +4644,52 @@ function syncDynamicCapsuleSize() {
 }
 
 function currentPanelSize(): { w: number; h: number } {
-  if (currentLayoutMode() === "grid") {
-    return { w: PANEL_SIZE.w, h: Math.min(CANVAS_OPEN.h - 12, 312) };
-  }
-  let h = PANEL_SIZE.h;
-  if (activePageModuleId) {
-    if (activePageModuleId === "media-smtc") {
-      h = mediaLyricsSplit ? 284 : (MODULE_PANEL_HEIGHTS["media-smtc"] ?? PANEL_SIZE.h);
+  const layout = currentLayoutMode();
+  const bottomGripH = currentEdge() === "bottom" && !petAnchored ? 16 : 0;
+  let moduleH = PANEL_SIZE.h;
+  const focusId = layout === "bento" ? bentoHeroId : activePageModuleId;
+  if (focusId) {
+    if (focusId === "sysinfo") {
+      moduleH = sysSubTab === "overview" ? 322 : (MODULE_PANEL_HEIGHTS["sysinfo"] ?? 368);
+    } else if (focusId === "ai-quota") {
+      moduleH = aiDetailExpanded ? 368 : (MODULE_PANEL_HEIGHTS["ai-quota"] ?? PANEL_SIZE.h);
     } else {
-      h = MODULE_PANEL_HEIGHTS[activePageModuleId] ?? PANEL_SIZE.h;
+      moduleH = MODULE_PANEL_HEIGHTS[focusId] ?? PANEL_SIZE.h;
     }
   }
-  return { w: PANEL_SIZE.w, h: Math.min(CANVAS_OPEN.h - 12, h) };
+
+  switch (layout) {
+    case "grid":
+      return { w: 500, h: Math.min(CANVAS_OPEN.h - 12, 332 + bottomGripH) };
+    case "bento":
+      return {
+        w: 516,
+        h: Math.min(
+          CANVAS_OPEN.h - 12,
+          (bentoHeroId === "ai-quota" && aiDetailExpanded ? 392 : 368) + bottomGripH
+        ),
+      };
+    case "sidebar":
+      return {
+        w: 524,
+        h: Math.min(CANVAS_OPEN.h - 12, Math.min(372 + bottomGripH, Math.max(276, moduleH) + bottomGripH)),
+      };
+    case "stack":
+      return { w: 472, h: Math.min(CANVAS_OPEN.h - 12, 356 + bottomGripH) };
+    case "tabs":
+      return { w: 492, h: Math.min(CANVAS_OPEN.h - 12, moduleH + 18 + bottomGripH) };
+    default:
+      return { w: PANEL_SIZE.w, h: Math.min(CANVAS_OPEN.h - 12, moduleH + bottomGripH) };
+  }
 }
 
 function openTargetRect(edge: DockEdge): { x: number; y: number; w: number; h: number } {
   const panel = currentPanelSize();
   switch (edge) {
     case "top":
-      return { x: 56, y: 6, w: panel.w, h: panel.h };
+      return { x: (CANVAS_OPEN.w - panel.w) * 0.5, y: 6, w: panel.w, h: panel.h };
     case "bottom":
-      return { x: 56, y: CANVAS_OPEN.h - 6 - panel.h, w: panel.w, h: panel.h };
+      return { x: (CANVAS_OPEN.w - panel.w) * 0.5, y: CANVAS_OPEN.h - 6 - panel.h, w: panel.w, h: panel.h };
     case "left":
       return { x: 6, y: (CANVAS_OPEN.h - panel.h) * 0.5, w: panel.w, h: panel.h };
     case "right":
@@ -3409,6 +4795,7 @@ function applyMorphDom() {
   morphEl.style.width = `${w.toFixed(2)}px`;
   morphEl.style.height = `${h.toFixed(2)}px`;
   morphEl.style.borderRadius = `${radius.toFixed(2)}px`;
+  morphEl.style.setProperty("--panel-w", `${(morphPhase === "open" ? w : target.w).toFixed(2)}px`);
   morphEl.style.setProperty("--panel-h", `${(morphPhase === "open" ? h : target.h).toFixed(2)}px`);
   morphEl.classList.toggle("is-minimal-bar", isMinimalVisual() && p < 0.12);
   morphEl.style.background =
@@ -3456,6 +4843,10 @@ function ensureMorphLoop() {
       morphPhase = "open";
       syncMascotState();
     } else if (morphPhase === "collapsing" && settled) {
+      const hadSizeMismatch =
+        pendingWindowShrink ||
+        sentWindowHorizW !== dynamicCapsuleHorizW ||
+        sentWindowVertH !== dynamicCapsuleVertH;
       morphPhase = "collapsed";
       morphEl.classList.remove("is-hover-intent");
       shell.dataset.open = "false";
@@ -3469,6 +4860,12 @@ function ensureMorphLoop() {
       hSpring.snap(rest.h);
       applyMorphDom();
       syncMascotState();
+      if (!petAnchored && hadSizeMismatch) {
+        void invoke("resize_island_capsule", {
+          horizVisW: dynamicCapsuleHorizW,
+          vertVisH: dynamicCapsuleVertH,
+        }).catch(() => {});
+      }
       void invoke("island_collapsed");
     } else if (morphPhase === "collapsed" && settled && pendingWindowShrink) {
       pendingWindowShrink = false;
@@ -3534,6 +4931,7 @@ function cancelStage1Swell() {
 }
 
 function beginStage2Open(anchorX?: number, anchorY?: number) {
+  clearInputHudNotice(true);
   const edge = currentEdge();
   const anchor =
     anchorX !== undefined && anchorY !== undefined
@@ -3543,6 +4941,21 @@ function beginStage2Open(anchorX?: number, anchorY?: number) {
 
   if (morphPhase === "opening" || morphPhase === "open") {
     return;
+  }
+
+  if (
+    !petAnchored &&
+    (pendingWindowShrink ||
+      sentWindowHorizW !== dynamicCapsuleHorizW ||
+      sentWindowVertH !== dynamicCapsuleVertH)
+  ) {
+    pendingWindowShrink = false;
+    sentWindowHorizW = dynamicCapsuleHorizW;
+    sentWindowVertH = dynamicCapsuleVertH;
+    void invoke("resize_island_capsule", {
+      horizVisW: dynamicCapsuleHorizW,
+      vertVisH: dynamicCapsuleVertH,
+    }).catch(() => {});
   }
 
   const fromCollapsedWin = morphPhase === "collapsed" || morphPhase === "swell";
@@ -3652,6 +5065,9 @@ function beginCollapseMorph(anchorX?: number, anchorY?: number) {
 
 function setOpenImmediate(open: boolean) {
   clearTimers();
+  if (open) {
+    clearInputHudNotice(true);
+  }
   morphEl.classList.remove("is-hover-intent");
   const edge = currentEdge();
   if (!open && !petAnchored && (sentWindowHorizW !== dynamicCapsuleHorizW || sentWindowVertH !== dynamicCapsuleVertH)) {
@@ -3673,6 +5089,9 @@ function setOpenImmediate(open: boolean) {
   applyMorphDom();
   syncHealthBadges();
   syncMascotState();
+  if (!open) {
+    syncDynamicCapsuleSize(true);
+  }
 }
 
 function clearTimers() {
@@ -3746,7 +5165,9 @@ function syncCoexistenceChrome() {
   const gen = state.config.general;
   const coexist = Boolean(gen.coexistence_mode);
   shell.dataset.minimal = isMinimalVisual() ? "true" : "false";
+  shell.dataset.panelStyle = (gen.island_panel_style as IslandPanelStyle | undefined) ?? "instrument";
   shell.dataset.mascot = gen.show_mascot_in_capsule === false ? "false" : "true";
+  shell.dataset.mascotPos = gen.mascot_capsule_position ?? "left";
   shell.dataset.petAnchored = petAnchored ? "true" : "false";
   syncClockInterval();
   btnUndock.style.display = coexist || petAnchored ? "none" : "inline-flex";
@@ -3757,8 +5178,8 @@ function syncCoexistenceChrome() {
     ? "拖动顶部栏可沿屏幕边缘切换位置"
     : "拖动顶部栏可移动或拖出变回汉堡";
   edgeGrip.title = coexist
-    ? "拖动此侧边把手可沿屏幕边缘切换位置"
-    : "拖动此侧边把手可沿屏幕边缘换位或向桌面拖出变回汉堡";
+    ? "拖动此边缘把手可沿屏幕边缘切换位置"
+    : "拖动此边缘把手可沿屏幕边缘换位或向桌面拖出变回汉堡";
 }
 
 function handleEvent(ev: AppEvent) {
@@ -3775,6 +5196,25 @@ function handleEvent(ev: AppEvent) {
       syncCoexistenceChrome();
       if (ev.payload.capsule_x !== undefined && ev.payload.capsule_y !== undefined) {
         capsuleAnchorInOpen = { x: ev.payload.capsule_x, y: ev.payload.capsule_y };
+      }
+      if (ev.payload.focus_module_id) {
+        const focusRaw = ev.payload.focus_module_id;
+        let focusModId = focusRaw;
+        if (focusRaw === "health-water") {
+          healthSubTab = "water";
+          focusModId = "health-reminder";
+        } else if (focusRaw === "health-sedentary") {
+          healthSubTab = "sedentary";
+          focusModId = "health-reminder";
+        }
+        const targetMod = getEnabledModules().find(
+          (m) => m.manifest.id === focusModId
+        );
+        if (targetMod) {
+          activePageModuleId = targetMod.manifest.id;
+          rememberActivePage(targetMod.manifest.id);
+          renderCards();
+        }
       }
       updateCapsuleClockAndChips();
       if (petAnchored) {
@@ -3806,7 +5246,11 @@ function handleEvent(ev: AppEvent) {
       } else {
         pinnedOpen = false;
         updateHeaderButtonIcons();
-        beginCollapseMorph(ev.payload.capsule_x, ev.payload.capsule_y);
+        if (morphPhase === "collapsed") {
+          setOpenImmediate(false);
+        } else {
+          beginCollapseMorph(ev.payload.capsule_x, ev.payload.capsule_y);
+        }
       }
       break;
     }
@@ -3854,6 +5298,12 @@ function handleEvent(ev: AppEvent) {
       break;
     case "module_data_updated":
       state.module_data[ev.payload.module_id] = ev.payload.payload;
+      if (ev.payload.module_id === "weather") {
+        weatherLoading = false;
+      }
+      if (ev.payload.module_id === "input-status") {
+        syncInputStatusLights();
+      }
       renderCards(ev.payload.module_id);
       break;
     case "module_state_changed": {
@@ -3865,7 +5315,12 @@ function handleEvent(ev: AppEvent) {
       if (!ev.payload.enabled) {
         delete state.module_data[ev.payload.module_id];
       }
+      if (ev.payload.module_id === "input-status") {
+        syncInputStatusLights();
+      }
       lastRenderedModuleIds = "";
+      lastSidebarModulesKey = "";
+      lastTabsModulesKey = "";
       renderCards();
       break;
     }
@@ -3873,11 +5328,15 @@ function handleEvent(ev: AppEvent) {
       state.config = ev.payload.config;
       applyBurgerTheme(state.config.pet.palette);
       syncCoexistenceChrome();
+      syncInputStatusLights();
+      updateCapsuleClockAndChips();
       if (morphPhase === "collapsed") {
         setOpenImmediate(false);
       }
       lastRenderedModuleIds = "";
       lastPagerFooterKey = "";
+      lastSidebarModulesKey = "";
+      lastTabsModulesKey = "";
       renderCards();
       break;
     case "cursor_gaze": {
@@ -3903,6 +5362,13 @@ function handleEvent(ev: AppEvent) {
         ensureMorphLoop();
       }
       break;
+    case "input_hud_notice":
+      showInputHudNotice(ev.payload);
+      break;
+    case "update_status_changed":
+      state.update = ev.payload;
+      updateHeaderButtonIcons();
+      break;
     default:
       break;
   }
@@ -3922,29 +5388,38 @@ function findScrollableAncestor(el: Element | null, boundary: HTMLElement): HTML
   return null;
 }
 
+function bindWheelPageSwitch(container: HTMLElement, layout: IslandLayoutMode) {
+  container.addEventListener(
+    "wheel",
+    (e) => {
+      if (currentLayoutMode() !== layout) return;
+      const target = e.target as Element | null;
+      const scrollBox = findScrollableAncestor(target, container);
+      if (scrollBox && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+        return;
+      }
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(delta) < 12) return;
+      const now = performance.now();
+      if (now - lastWheelTurnAt < 220) return;
+      lastWheelTurnAt = now;
+      turnPager(delta > 0 ? 1 : -1);
+    },
+    { passive: true }
+  );
+}
+
 async function main() {
   subscribeUiTheme(() => {
     // CSS tokens react automatically
   });
 
   window.addEventListener("storage", (e) => {
-    if (
-      e.key === LS_ISLAND_LYRICS ||
-      e.key === LS_TEMP_UNIT ||
-      e.key === LS_SYS_CAPSULE_MODE ||
-      e.key === LS_LYRIC_OFFSET
-    ) {
+    if (e.key === LS_TEMP_UNIT) {
       updateCapsuleClockAndChips();
       renderCards();
-    } else if (e.key === LS_DEFAULT_LYRICS_SPLIT) {
-      mediaLyricsSplit = localStorage.getItem(LS_DEFAULT_LYRICS_SPLIT) === "1";
-      renderCards("media-smtc");
     }
   });
-
-  if (localStorage.getItem(LS_DEFAULT_LYRICS_SPLIT) === "1") {
-    mediaLyricsSplit = true;
-  }
 
   const markActivity = () => {
     lastInteractionAt = Date.now();
@@ -3981,26 +5456,100 @@ async function main() {
 
   pagerPrev.addEventListener("click", () => turnPager(-1));
   pagerNext.addEventListener("click", () => turnPager(1));
-  pagerShell.addEventListener(
-    "wheel",
-    (e) => {
-      if (currentLayoutMode() !== "single") return;
-      const target = e.target as Element | null;
-      const scrollBox = findScrollableAncestor(target, pagerShell);
-      if (scrollBox && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+  bindWheelPageSwitch(pagerShell, "single");
+  bindWheelPageSwitch(tabsShell, "tabs");
+  bindWheelPageSwitch(sidebarShell, "sidebar");
+
+  sidebarRail.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-rail-id]");
+    const tid = btn?.dataset.railId;
+    if (tid && tid !== activePageModuleId) {
+      activePageModuleId = tid;
+      rememberActivePage(tid);
+      renderCards(undefined, { skipCapsule: true });
+    }
+  });
+
+  tabsStrip.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-strip-id]");
+    const tid = btn?.dataset.stripId;
+    if (tid && tid !== activePageModuleId) {
+      activePageModuleId = tid;
+      rememberActivePage(tid);
+      renderCards(undefined, { skipCapsule: true });
+    }
+  });
+
+  function detectCapsuleHoverModule(target: EventTarget | null): string | null {
+    if (!state?.config.general.hover_open_module || isMinimalVisual()) {
+      return null;
+    }
+    if (!(target instanceof Element)) return null;
+    if (target.closest("#cap-mascot") || target.closest("#cap-clock")) {
+      return null;
+    }
+    return target.closest<HTMLElement>("[data-cap-module-id]")?.dataset.capModuleId ?? null;
+  }
+
+  function applyPendingHoverModule() {
+    const modId = pendingHoverModuleId;
+    pendingHoverModuleId = null;
+    if (!modId) return;
+    const enabled = getEnabledModules();
+    if (!enabled.some((m) => m.manifest.id === modId)) return;
+    activePageModuleId = modId;
+    bentoHeroId = modId;
+    rememberActivePage(modId);
+    renderCards();
+  }
+
+  function cancelHoverExpandIntent() {
+    if (hoverExpandTimer !== null) {
+      window.clearTimeout(hoverExpandTimer);
+      hoverExpandTimer = null;
+    }
+    if (morphPhase === "swell") {
+      cancelStage1Swell();
+    }
+  }
+
+  function isPointerInHealthBadgeZone(e: MouseEvent): boolean {
+    if (capHealthBadges.childElementCount === 0 || isMinimalVisual()) {
+      return false;
+    }
+    const r = capHealthBadges.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const edge = currentEdge();
+    const isSide = edge === "left" || edge === "right";
+    const isTrailing =
+      (state?.config.general.mascot_capsule_position ?? "left") !== "right" &&
+      capInputLights.hidden;
+    if (!isSide) {
+      return e.clientX >= r.left - 4 && (isTrailing ? true : e.clientX <= r.right + 4);
+    }
+    return e.clientY >= r.top - 4 && (isTrailing ? true : e.clientY <= r.bottom + 4);
+  }
+
+  capsule.addEventListener("mousemove", (e) => {
+    if (morphPhase === "collapsed" || morphPhase === "swell") {
+      if (isPointerInHealthBadgeZone(e)) {
+        pendingHoverModuleId = null;
+        cancelHoverExpandIntent();
         return;
       }
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      if (Math.abs(delta) < 12) return;
-      const now = performance.now();
-      if (now - lastWheelTurnAt < 220) return;
-      lastWheelTurnAt = now;
-      turnPager(delta > 0 ? 1 : -1);
-    },
-    { passive: true }
-  );
+      pendingHoverModuleId = detectCapsuleHoverModule(e.target);
+      if (morphPhase === "collapsed" && hoverExpandTimer === null) {
+        startStage1Swell();
+        hoverExpandTimer = window.setTimeout(() => {
+          hoverExpandTimer = null;
+          applyPendingHoverModule();
+          void invoke("expand_island");
+        }, 200);
+      }
+    }
+  });
 
-  morphEl.addEventListener("mouseenter", () => {
+  morphEl.addEventListener("mouseenter", (e) => {
     markActivity();
     capMascot.setHovered(true);
     headerMascot.setHovered(true);
@@ -4015,15 +5564,23 @@ async function main() {
     if (morphPhase === "open" || morphPhase === "opening") {
       return;
     }
+    if (isPointerInHealthBadgeZone(e)) {
+      pendingHoverModuleId = null;
+      cancelHoverExpandIntent();
+      return;
+    }
+    pendingHoverModuleId = detectCapsuleHoverModule(e.target);
     startStage1Swell();
     if (hoverExpandTimer !== null) window.clearTimeout(hoverExpandTimer);
     hoverExpandTimer = window.setTimeout(() => {
       hoverExpandTimer = null;
+      applyPendingHoverModule();
       void invoke("expand_island");
     }, 200);
   });
 
   morphEl.addEventListener("mouseleave", () => {
+    pendingHoverModuleId = null;
     capMascot.setHovered(false);
     headerMascot.setHovered(false);
     if (hoverExpandTimer !== null) {
@@ -4056,20 +5613,22 @@ async function main() {
   });
 
   capHealthBadges.addEventListener("mouseenter", () => {
-    if (hoverExpandTimer !== null) {
-      window.clearTimeout(hoverExpandTimer);
-      hoverExpandTimer = null;
-    }
-    if (morphPhase === "swell") {
-      cancelStage1Swell();
-    }
+    pendingHoverModuleId = null;
+    cancelHoverExpandIntent();
   });
 
-  capHealthBadges.addEventListener("mouseleave", () => {
-    if (morphPhase === "collapsed" && hoverExpandTimer === null) {
+  capHealthBadges.addEventListener("mouseleave", (e) => {
+    if (
+      morphPhase === "collapsed" &&
+      hoverExpandTimer === null &&
+      e.relatedTarget instanceof Node &&
+      morphEl.contains(e.relatedTarget) &&
+      !isPointerInHealthBadgeZone(e)
+    ) {
       startStage1Swell();
       hoverExpandTimer = window.setTimeout(() => {
         hoverExpandTimer = null;
+        applyPendingHoverModule();
         void invoke("expand_island");
       }, 200);
     }
@@ -4105,11 +5664,27 @@ async function main() {
     }
   });
 
-  capsule.addEventListener("click", () => {
+  capsule.addEventListener("click", (e) => {
     if (performance.now() < suppressCapsuleClickUntil) return;
     clearTimers();
+    pendingHoverModuleId = detectCapsuleHoverModule(e.target);
+    applyPendingHoverModule();
     pendingClickKick = true;
     void invoke("expand_island");
+  });
+
+  const LAYOUT_CYCLE: IslandLayoutMode[] = ["single", "bento", "sidebar", "tabs", "grid", "stack"];
+  btnLayoutCycle?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const cur = currentLayoutMode();
+    const idx = LAYOUT_CYCLE.indexOf(cur);
+    const next = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length];
+    if (state) {
+      state.config.general.island_layout = next;
+    }
+    lastRenderedModuleIds = "";
+    renderCards();
+    void invoke("set_island_layout", { layout: next });
   });
 
   btnPin.addEventListener("click", () => {
@@ -4142,7 +5717,9 @@ async function main() {
   btnModules.addEventListener("click", () => {
     pinnedOpen = false;
     updateHeaderButtonIcons();
-    const section = currentLayoutMode() === "single" && activePageModuleId ? activePageModuleId : "modules";
+    const layout = currentLayoutMode();
+    const isSingleLike = layout === "single" || layout === "sidebar" || layout === "tabs";
+    const section = isSingleLike && activePageModuleId ? activePageModuleId : "modules";
     void invoke("open_onboarding", { step: 2, section });
   });
 
@@ -4153,9 +5730,13 @@ async function main() {
   });
 
   window.addEventListener("keydown", (e) => {
+    const layout = currentLayoutMode();
+    const isSingleLike = layout === "single" || layout === "sidebar" || layout === "tabs";
     if (e.key === "Escape") {
       if (weatherPickerOpen) {
         weatherPickerOpen = false;
+        document.getElementById("weather-city-input")?.blur();
+        void invoke("set_island_input_active", { active: false });
         renderCards("weather");
         return;
       }
@@ -4163,7 +5744,7 @@ async function main() {
       updateHeaderButtonIcons();
       void invoke("collapse_island");
     } else if (
-      currentLayoutMode() === "single" &&
+      isSingleLike &&
       (morphPhase === "open" || morphPhase === "opening") &&
       !hasActiveTextInput()
     ) {
@@ -4182,11 +5763,58 @@ async function main() {
 
   state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
   autoAvoiding = Boolean(state.auto_avoiding);
+  capsLockOn = Boolean(state.caps_lock_on);
+  syncInputStatusLights();
+  activePageModuleId =
+    state.last_island_page || localStorage.getItem(LS_LAST_PAGE_MODULE) || null;
+  lastSavedPageModuleId = state.last_island_page ?? null;
   applyBurgerTheme(state.config.pet.palette);
   shell.dataset.edge = state.dock_edge || "top";
   syncCoexistenceChrome();
-  setOpenImmediate(state.island_open);
+  startupSnapUntil = performance.now() + 2500;
+  if (!state.island_open) {
+    const preRest = collapsedRestRect(currentEdge());
+    xSpring.snap(preRest.x);
+    ySpring.snap(preRest.y);
+    wSpring.snap(preRest.w);
+    hSpring.snap(preRest.h);
+    applyMorphDom();
+  }
   renderCards();
+  setOpenImmediate(state.island_open);
+  if (morphPhase === "collapsed") {
+    syncDynamicCapsuleSize(true);
+    window.requestAnimationFrame(() => {
+      if (morphPhase === "collapsed") {
+        syncDynamicCapsuleSize(true);
+      }
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    if (morphPhase === "collapsed" && !petAnchored) {
+      syncDynamicCapsuleSize(true);
+    }
+  });
+
+  if (typeof ResizeObserver !== "undefined") {
+    const capRo = new ResizeObserver(() => {
+      if (morphPhase === "collapsed") {
+        syncDynamicCapsuleSize();
+      }
+    });
+    capRo.observe(capsuleTrack);
+  }
+  document.fonts?.ready.then(() => {
+    if (morphPhase === "collapsed") {
+      syncDynamicCapsuleSize(true);
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && morphPhase === "collapsed") {
+      syncDynamicCapsuleSize(true);
+    }
+  });
 }
 
 main().catch((err) => {

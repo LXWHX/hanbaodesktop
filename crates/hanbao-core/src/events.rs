@@ -195,30 +195,6 @@ pub struct WirelessBatteryPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct LyricLineDto {
-    pub time_secs: f32,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct MediaSmtcPayload {
-    pub has_session: bool,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub source_app: String,
-    pub playing: bool,
-    pub is_music: bool,
-    pub position_secs: f64,
-    pub duration_secs: f64,
-    pub cover_data_url: Option<String>,
-    pub lyrics: Vec<LyricLineDto>,
-    pub active_lyric_index: Option<usize>,
-    pub synced_lyrics: bool,
-    pub updated_at_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WeatherDayDto {
     pub label: String,
     pub date: String,
@@ -357,6 +333,230 @@ pub struct HealthReminderPayload {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaAmountDto {
+    pub remaining: f64,
+    pub limit: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaWindowDto {
+    pub label: String,
+    pub seconds: Option<i64>,
+    pub remaining: f32,
+    pub reset: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<AiQuotaAmountDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaWalletBalanceDto {
+    pub currency: String,
+    pub total: f64,
+    pub granted: f64,
+    pub topped_up: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaWalletDto {
+    pub available: bool,
+    pub balances: Vec<AiQuotaWalletBalanceDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaCreditsDto {
+    pub remaining: f64,
+    pub packages: Vec<(String, f64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaRelayAmountDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<f64>,
+    pub unit: String,
+    pub unlimited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaRelayDto {
+    pub source: String,
+    pub amounts: Vec<AiQuotaRelayAmountDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaKiroPoolDto {
+    pub name: String,
+    pub remaining: f64,
+    pub limit: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaAntigravityDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    pub unavailable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaSnapshotDto {
+    pub plan: String,
+    pub windows: Vec<AiQuotaWindowDto>,
+    pub extra: Vec<AiQuotaWindowDto>,
+    pub at: i64,
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet: Option<AiQuotaWalletDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<AiQuotaCreditsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<AiQuotaRelayDto>,
+    #[serde(default)]
+    pub kiro_pools: Vec<AiQuotaKiroPoolDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<AiQuotaAntigravityDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaAccountDto {
+    pub id: String,
+    pub provider: String,
+    pub alias: String,
+    pub source: String,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub accent: String,
+    pub relay_icon: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub refreshing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<AiQuotaSnapshotDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaPayload {
+    pub selected_id: String,
+    pub accounts: Vec<AiQuotaAccountDto>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiQuotaDiscoveredDto {
+    pub provider: String,
+    pub alias: String,
+    pub source: String,
+    pub slot: String,
+    pub already_added: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LivePayBreakDto {
+    pub from: String,
+    pub to: String,
+    pub paid: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LivePayBreakRangeDto {
+    pub start_ratio: f32,
+    pub end_ratio: f32,
+    pub paid: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LivePayPayload {
+    pub monthly_salary: f64,
+    pub work_start: String,
+    pub work_end: String,
+    pub breaks: Vec<LivePayBreakDto>,
+    pub work_days: Vec<u8>,
+    pub pinned_show: String,
+    pub status: String,
+    pub earned_today: f64,
+    pub earned_this_hour: f64,
+    pub daily_pay: f64,
+    pub per_second: f64,
+    pub current_work_hour: u32,
+    pub work_hours_total: u32,
+    pub month_work_days: u32,
+    pub shift_progress: f32,
+    pub remaining_secs: u64,
+    pub break_ranges: Vec<LivePayBreakRangeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_error: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InputStatusPayload {
+    pub caps_lock: bool,
+    pub num_lock: bool,
+    pub scroll_lock: bool,
+    pub lang_label: String,
+    pub lang_short: String,
+    pub is_native: bool,
+    pub show_lang_indicator: bool,
+    pub show_caps_indicator: bool,
+    pub show_num_indicator: bool,
+    pub show_scroll_indicator: bool,
+    pub caps_lock_hud: bool,
+    pub input_language_hud: bool,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WordCardItemDto {
+    pub id: String,
+    pub lang: String,
+    pub word: String,
+    pub reading: String,
+    pub meaning: String,
+    pub example: String,
+    pub custom: bool,
+    pub mastered: bool,
+    pub wrong_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WordCardsQuizOptionDto {
+    pub id: String,
+    pub meaning: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WordCardsPayload {
+    pub lang: String,
+    pub mode: String,
+    pub daily_goal: u32,
+    pub learned_today: u32,
+    pub total_words: u32,
+    pub mastered_count: u32,
+    pub wrong_count: u32,
+    pub show_in_capsule: bool,
+    pub capsule_rotate_secs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<WordCardItemDto>,
+    #[serde(default)]
+    pub quiz_options: Vec<WordCardsQuizOptionDto>,
+    #[serde(default)]
+    pub custom_words: Vec<WordCardItemDto>,
+    pub updated_at_ms: u64,
+}
+
 fn default_serving_ml() -> u32 {
     250
 }
@@ -370,6 +570,53 @@ pub struct OnboardingProgress {
     pub dragged: bool,
     pub poked: bool,
     pub morphed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStateKind {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Installing,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpdateStatusDto {
+    pub status: UpdateStateKind,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub release_notes: Option<String>,
+    pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub asset_size: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub error: Option<String>,
+    pub checked_at_ms: Option<u64>,
+}
+
+impl Default for UpdateStatusDto {
+    fn default() -> Self {
+        Self {
+            status: UpdateStateKind::Idle,
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            latest_version: None,
+            release_notes: None,
+            download_url: None,
+            asset_name: None,
+            asset_size: None,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            error: None,
+            checked_at_ms: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -390,6 +637,12 @@ pub struct AppSnapshot {
     pub auto_avoiding: bool,
     #[serde(default)]
     pub pet_sleep_dnd: bool,
+    #[serde(default)]
+    pub last_island_page: Option<String>,
+    #[serde(default)]
+    pub caps_lock_on: bool,
+    #[serde(default)]
+    pub update: UpdateStatusDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -439,6 +692,8 @@ pub enum AppEvent {
         capsule_y: Option<f64>,
         #[serde(default)]
         pet_anchored: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus_module_id: Option<String>,
     },
     OnboardingStepRequested {
         step: u8,
@@ -490,4 +745,11 @@ pub enum AppEvent {
     TaskbarThemeChanged {
         dark: bool,
     },
+    InputHudNotice {
+        kind: String,
+        label: String,
+        active: bool,
+        caps_lock_on: bool,
+    },
+    UpdateStatusChanged(UpdateStatusDto),
 }

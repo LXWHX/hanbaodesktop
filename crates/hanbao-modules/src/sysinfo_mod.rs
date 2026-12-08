@@ -43,7 +43,7 @@ impl Module for SysinfoModule {
                 .to_string(),
             category: ModuleCategory::System,
             icon: "activity".to_string(),
-            default_enabled: true,
+            default_enabled: false,
             requires_permissions: vec![],
             phase: "Phase 0".to_string(),
             coming_soon: false,

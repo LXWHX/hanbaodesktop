@@ -1,39 +1,72 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import {
+  AI_ACCENTS,
+  AI_RELAY_ICONS,
+  aiAccentColor,
+  aiProviderIcon,
+  getAiProviderMeta,
+} from "../shared/ai-icons";
 import { DEVICE_COLOR_PRESETS, paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { loadBurgerRuntime, type BurgerCharacterInstance } from "../shared/burger-loader";
+import { bindDraggableChipGrid, renderChipGridHtml } from "../shared/chip-reorder";
 import { icon, type IconName } from "../shared/icons";
+import {
+  DEFAULT_PERF_CUSTOM_METRICS,
+  DEFAULT_PERF_METRIC_ORDER,
+  PERF_BAR_STYLES,
+  PERF_METRICS,
+  normalizePerfMetricOrder,
+  renderPerfBarHtml,
+} from "../shared/perf-resident";
 import { applyBurgerTheme, getUiTheme, setUiTheme, subscribeUiTheme } from "../shared/theme";
 import {
   PALETTES,
+  type AiQuotaAccountDto,
+  type AiQuotaDiscoveredDto,
+  type AiQuotaPayload,
   type AppEvent,
   type AppSnapshot,
   type AvoidAppEntry,
   type BatteryResidentLocation,
   type BatteryResidentStyle,
+  type ClipboardShelfLayout,
   type ClipboardShelfPayload,
   type DockEdge,
   type HealthReminderPayload,
+  type InputStatusPayload,
   type IslandLayoutMode,
+  type IslandPanelStyle,
+  type LivePayBreakDto,
+  type LivePayPayload,
+  type MascotCapsulePosition,
   type ModuleStatus,
   type PaletteId,
+  type PerfBarStyle,
+  type PerfMetricId,
+  type PetIslandMode,
   type PomodoroFocusPayload,
+  type SysinfoPayload,
   type UiTheme,
   type WeatherPayload,
   type WirelessBatteryPayload,
+  type WordCardsPayload,
 } from "../shared/types";
 
 type SettingsSectionId =
   | "general"
-  | "appearance"
-  | "position"
-  | "pages"
+  | "pet"
+  | "island"
+  | "modules"
   | "sysinfo"
   | "wireless-battery"
-  | "media-smtc"
   | "weather"
   | "pomodoro-focus"
   | "health-reminder"
   | "clipboard-shelf"
+  | "ai-quota"
+  | "live-pay"
+  | "input-status"
+  | "word-cards"
   | "about";
 
 interface SidebarItem {
@@ -44,10 +77,10 @@ interface SidebarItem {
 }
 
 const SYSTEM_NAV: SidebarItem[] = [
-  { id: "general", label: "通用", iconName: "sliders" },
-  { id: "appearance", label: "外观", iconName: "burger" },
-  { id: "position", label: "位置", iconName: "mapPin" },
-  { id: "pages", label: "页面管理", iconName: "layout" },
+  { id: "general", label: "通用与系统", iconName: "sliders" },
+  { id: "pet", label: "汉堡吉祥物", iconName: "burger" },
+  { id: "island", label: "边缘灵动岛", iconName: "layout" },
+  { id: "modules", label: "模块与常驻", iconName: "cpu" },
 ];
 
 const FEATURE_META: Record<string, SidebarItem> = {
@@ -57,12 +90,6 @@ const FEATURE_META: Record<string, SidebarItem> = {
     label: "无线设备",
     iconName: "battery",
     moduleId: "wireless-battery",
-  },
-  "media-smtc": {
-    id: "media-smtc",
-    label: "媒体与歌词",
-    iconName: "music",
-    moduleId: "media-smtc",
   },
   weather: { id: "weather", label: "天气", iconName: "sun", moduleId: "weather" },
   "pomodoro-focus": {
@@ -83,24 +110,55 @@ const FEATURE_META: Record<string, SidebarItem> = {
     iconName: "clipboard",
     moduleId: "clipboard-shelf",
   },
+  "ai-quota": {
+    id: "ai-quota",
+    label: "AI 额度",
+    iconName: "spark",
+    moduleId: "ai-quota",
+  },
+  "live-pay": {
+    id: "live-pay",
+    label: "实时工资",
+    iconName: "wallet",
+    moduleId: "live-pay",
+  },
+  "input-status": {
+    id: "input-status",
+    label: "输入状态灯",
+    iconName: "keyboard",
+    moduleId: "input-status",
+  },
+  "word-cards": {
+    id: "word-cards",
+    label: "随手背词",
+    iconName: "book",
+    moduleId: "word-cards",
+  },
 };
 
-const LS_ISLAND_LYRICS = "hanbao.islandLyrics";
 const LS_SAVED_CITIES = "hanbao.savedCities";
 const LS_TEMP_UNIT = "hanbao.tempUnit";
-const LS_DEFAULT_LYRICS_SPLIT = "hanbao.defaultLyricsSplit";
-const LS_LYRIC_OFFSET = "hanbao.lyricOffsetSecs";
-const LS_SYS_CAPSULE_MODE = "hanbao.sysCapsuleMode";
 
 let currentStep = 1;
+/** Replaying the 3-step tutorial from the settings center (onboarding already completed). */
+let tutorialReplay = false;
 let activeSection: SettingsSectionId = "general";
+let suppressSidebarClickUntil = 0;
 let snapshot: AppSnapshot | null = null;
 let previewBot: BurgerCharacterInstance | null = null;
+let previewMountSeq = 0;
 let settingsToast = "";
 let avoidPickerOpen = false;
 let avoidLoading = false;
 let avoidCandidates: AvoidAppEntry[] = [];
 let avoidSearch = "";
+let orbitDrawerOpen = false;
+let aiAddOpen = false;
+let aiSelectedProvider = "codex";
+let aiExpandedIds = new Set<string>();
+let aiDiscovered: AiQuotaDiscoveredDto[] = [];
+let aiBusy = false;
+let aiOauthBusy = false;
 
 const pageTitle = document.getElementById("page-title") as HTMLElement;
 const pageSubtitle = document.getElementById("page-subtitle") as HTMLElement;
@@ -108,6 +166,7 @@ const statusNote = document.getElementById("status-note") as HTMLElement;
 const btnThemeLight = document.getElementById("btn-theme-light") as HTMLButtonElement;
 const btnThemeConsole = document.getElementById("btn-theme-console") as HTMLButtonElement;
 const btnCloseTop = document.getElementById("btn-close-top") as HTMLButtonElement;
+const btnReplayTutorial = document.getElementById("btn-replay-tutorial") as HTMLButtonElement;
 
 const wizardShell = document.getElementById("wizard-shell") as HTMLElement;
 const stepTabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".step-tab"));
@@ -131,7 +190,27 @@ function escapeHtml(raw: string): string {
 }
 
 function isWizardMode(): boolean {
+  if (tutorialReplay) return true;
   return snapshot ? !snapshot.config.onboarding_completed : false;
+}
+
+function startTutorialReplay() {
+  if (!snapshot) return;
+  tutorialReplay = true;
+  currentStep = 1;
+  snapshot.onboarding_progress = { ...snapshot.onboarding_progress, dragged: false, poked: false, morphed: false };
+  void invoke("report_pet_interaction", { action: "reset" });
+  renderRoot();
+  setWizardStep(1);
+}
+
+function finishWizard() {
+  if (tutorialReplay) {
+    tutorialReplay = false;
+    renderSettingsView();
+    return;
+  }
+  void invoke("complete_onboarding");
 }
 
 function renderThemeButtons(theme: UiTheme) {
@@ -177,11 +256,14 @@ function getOrderedFeatureIds(): string[] {
   const defaults = [
     "sysinfo",
     "wireless-battery",
-    "media-smtc",
     "weather",
     "pomodoro-focus",
     "health-reminder",
     "clipboard-shelf",
+    "ai-quota",
+    "live-pay",
+    "input-status",
+    "word-cards",
   ];
   const saved = snapshot?.config.general.page_order ?? [];
   const valid = saved.filter((id) => FEATURE_META[id]);
@@ -209,9 +291,8 @@ function removeSavedCity(city: string) {
   localStorage.setItem(LS_SAVED_CITIES, JSON.stringify(next));
 }
 
-async function mountPreviewBot(svgId = "preview-bot") {
-  const svg = document.getElementById(svgId) as unknown as SVGSVGElement | null;
-  if (!svg || !snapshot) return;
+function destroyPreviewBot() {
+  previewMountSeq += 1;
   if (previewBot) {
     try {
       previewBot.destroy();
@@ -220,8 +301,15 @@ async function mountPreviewBot(svgId = "preview-bot") {
     }
     previewBot = null;
   }
+}
+
+async function mountPreviewBot(svg: SVGSVGElement | null) {
+  destroyPreviewBot();
+  if (!svg || !snapshot) return;
+  const seq = previewMountSeq;
   try {
     const BurgerCharacter = await loadBurgerRuntime();
+    if (seq !== previewMountSeq || !svg.isConnected || !snapshot) return;
     previewBot = new BurgerCharacter(svg, {
       state: "idle",
       palette: snapshot.config.pet.palette,
@@ -339,16 +427,7 @@ function bindModulesHandlers(container: HTMLElement) {
       const id = btn.dataset.modToggle;
       const mod = snapshot.modules.find((m) => m.manifest.id === id);
       if (!id || !mod) return;
-      const nextEnabled = !mod.enabled;
-      if (nextEnabled) {
-        const hidden = snapshot.config.general.hidden_sidebar_modules ?? [];
-        if (hidden.includes(id)) {
-          updateGeneralPatch({
-            hidden_sidebar_modules: hidden.filter((x) => x !== id),
-          });
-        }
-      }
-      void invoke("set_module_enabled", { moduleId: id, enabled: nextEnabled });
+      void invoke("set_module_enabled", { moduleId: id, enabled: !mod.enabled });
     });
   });
 }
@@ -372,11 +451,15 @@ function setWizardStep(step: number) {
 
 function renderWizardView() {
   if (!snapshot) return;
+  destroyPreviewBot();
   wizardShell.style.display = "flex";
   settingsShell.style.display = "none";
   btnCloseTop.style.display = "none";
+  btnReplayTutorial.style.display = "none";
+  btnSkip.textContent = tutorialReplay ? "退出教程，返回设置" : "跳过引导，进入设置";
+  btnFinish.textContent = tutorialReplay ? "完成教程" : "开始使用";
   pageTitle.textContent = "汉堡桌宠 · 新手引导";
-  pageSubtitle.textContent = "3 步带你领养汉堡桌宠并按需挑选功能模块";
+  pageSubtitle.textContent = "3 步完成汉堡领养、按需开启组件与灵动岛偏好设置";
   statusNote.textContent = "MODE: BRIEFING";
 
   const sz = snapshot.config.pet.size_px || 220;
@@ -391,7 +474,7 @@ function renderWizardView() {
             <div class="preview-reticle" aria-hidden="true"></div>
             <span class="preview-tag-tl">LIVE SVG</span>
             <span class="preview-tag-br" id="preview-scale-tag">SCALE: ${sz} PX</span>
-            <svg id="preview-bot" role="img" aria-label="汉堡预览"></svg>
+            <svg id="wizard-preview-bot" role="img" aria-label="汉堡预览"></svg>
           </div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px">
@@ -428,9 +511,9 @@ function renderWizardView() {
     </div>
     <div class="practice-list" style="margin-top:12px">
       ${[
-        ["drag", "01", "按住汉堡自由拖动位置", "不抢当前打字焦点；灵动岛向外拖出 68px 变回汉堡", snapshot.onboarding_progress.dragged],
-        ["poke", "02", "单击或双击汉堡互动", "单击跳起冒星星，双击旋转特技", snapshot.onboarding_progress.poked],
-        ["morph", "03", "拖到屏幕边缘停靠为灵动岛", "悬停或点击展开全部小组件", snapshot.onboarding_progress.morphed],
+        ["drag", "01", "自由拖动与环状常驻", "不抢当前打字焦点；可在汉堡设置中开启环状常驻与环绕快捷芯片", snapshot.onboarding_progress.dragged],
+        ["poke", "02", "单击 / 双击 / 右键快捷菜单", "单击跳起、双击特技，右键汉堡可随时打开快捷菜单、玩具与设置中心", snapshot.onboarding_progress.poked],
+        ["morph", "03", "拖到屏幕四边变形灵动岛", "支持顶/底/左/右四边停靠；向外拖出即变回桌面汉堡", snapshot.onboarding_progress.morphed],
       ]
         .map(
           ([id, idx, title, desc, done]) => `
@@ -458,29 +541,100 @@ function renderWizardView() {
     void invoke("report_pet_interaction", { action: "morph" });
     void invoke("toggle_island");
   });
-  void mountPreviewBot("preview-bot");
+  void mountPreviewBot(p1.querySelector<SVGSVGElement>("#wizard-preview-bot"));
 
+  const availableMods = snapshot.modules.filter((m) => !m.manifest.coming_soon);
+  const enabledCount = availableMods.filter((m) => m.enabled).length;
   const p2 = document.getElementById("wiz-pane-2") as HTMLElement;
   p2.innerHTML = `
-    <div class="modules-banner">${icon("cpu", 14)} <span>统一模块中心：<strong>关闭的模块会立即停止后台采集线程，零 CPU / 内存占用</strong>。</span></div>
+    <div class="modules-banner" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div style="display:flex;align-items:center;gap:8px">
+        ${icon("cpu", 14)}
+        <span><strong>默认全部组件关闭</strong>，零后台 CPU / 内存占用，请按需挑选要开启的功能（已开启 <strong>${enabledCount} / ${availableMods.length}</strong> 个）。</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-shrink:0">
+        <button id="wiz-mod-preset" type="button" class="np-btn mini is-primary">推荐组合</button>
+        <button id="wiz-mod-clear" type="button" class="np-btn mini"${enabledCount === 0 ? " disabled" : ""}>全部关闭</button>
+      </div>
+    </div>
     <div class="modules-grid">${renderModulesGridHtml()}</div>
   `;
   bindModulesHandlers(p2);
+  p2.querySelector("#wiz-mod-preset")?.addEventListener("click", () => {
+    if (!snapshot) return;
+    const preset = new Set(["wireless-battery", "weather", "clipboard-shelf", "health-reminder"]);
+    for (const m of snapshot.modules) {
+      if (m.manifest.coming_soon) continue;
+      const want = preset.has(m.manifest.id);
+      if (m.enabled !== want) {
+        void invoke("set_module_enabled", { moduleId: m.manifest.id, enabled: want });
+      }
+    }
+  });
+  p2.querySelector("#wiz-mod-clear")?.addEventListener("click", () => {
+    if (!snapshot) return;
+    for (const m of snapshot.modules) {
+      if (!m.manifest.coming_soon && m.enabled) {
+        void invoke("set_module_enabled", { moduleId: m.manifest.id, enabled: false });
+      }
+    }
+  });
 
   const p3 = document.getElementById("wiz-pane-3") as HTMLElement;
   const g = snapshot.config.general;
+  const wizMinimal = Boolean(g.minimal_capsule);
+  const wizHoverOpen = Boolean(g.hover_open_module);
+  const wizAutoAvoid = Boolean(g.auto_avoid);
+  const wizLayout: IslandLayoutMode = g.island_layout || "single";
   p3.innerHTML = `
+    <div class="sec-label" style="margin-top:0">灵动岛与交互偏好</div>
+    <div class="sec-card">
+      <div class="sec-row">
+        <div><div class="sec-row-title">汉堡与灵动岛同时出现</div><div class="sec-row-desc">开启后桌面汉堡与屏幕边缘灵动岛共存；关闭则拖到边缘变形</div></div>
+        ${switchHtml("wiz-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
+      </div>
+      <div class="sec-row">
+        <div><div class="sec-row-title">极简刘海模式</div><div class="sec-row-desc">收起时仅显示精致窄条，鼠标悬停或点击即可展开</div></div>
+        ${switchHtml("wiz-minimal", wizMinimal, wizMinimal ? "已开启" : "已关闭")}
+      </div>
+      <div class="sec-row">
+        <div><div class="sec-row-title">滑入打开对应模组</div><div class="sec-row-desc">鼠标滑入胶囊某个小组件区域时直接打开对应模组；滑入岛仔头像则打开上次页面</div></div>
+        ${switchHtml("wiz-hover-open", wizHoverOpen, wizHoverOpen ? "已开启" : "已关闭")}
+      </div>
+      <div class="sec-row">
+        <div><div class="sec-row-title">灵动岛自动避让</div><div class="sec-row-desc">浏览器或全屏窗口在前景时自动收窄胶囊，减少遮挡</div></div>
+        ${switchHtml("wiz-auto-avoid", wizAutoAvoid, wizAutoAvoid ? "已开启" : "已关闭")}
+      </div>
+    </div>
+
+    <div class="sec-label">启动与快捷操作</div>
     <div class="sec-card">
       <div class="sec-row">
         <div><div class="sec-row-title">开机自启动</div><div class="sec-row-desc">登录 Windows 后自动启动汉堡桌宠</div></div>
         ${switchHtml("wiz-autostart", g.autostart, g.autostart ? "已开启" : "已关闭")}
       </div>
       <div class="sec-row">
-        <div><div class="sec-row-title">汉堡与灵动岛同时出现</div><div class="sec-row-desc">开启后两者共存；关闭则拖到边缘变形</div></div>
-        ${switchHtml("wiz-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
+        <div><div class="sec-row-title">展开面板默认布局</div><div class="sec-row-desc">后续可在展开灵动岛顶栏或设置中心随时切换</div></div>
+        <div class="theme-seg">
+          ${(
+            [
+              ["single", "单页"],
+              ["bento", "便当"],
+              ["sidebar", "侧栏"],
+              ["tabs", "标签"],
+              ["grid", "网格"],
+              ["stack", "纵览"],
+            ] as [IslandLayoutMode, string][]
+          )
+            .map(
+              ([id, lbl]) =>
+                `<button type="button" class="theme-seg-btn${wizLayout === id ? " is-active" : ""}" data-wiz-layout="${id}">${lbl}</button>`
+            )
+            .join("")}
+        </div>
       </div>
       <div class="sec-row">
-        <div><div class="sec-row-title">全局快捷键</div><div class="sec-row-desc">随时展开 / 收起灵动岛</div></div>
+        <div><div class="sec-row-title">全局快捷键与托盘菜单</div><div class="sec-row-desc">随时呼出/收起灵动岛；右键右下角系统托盘图标可快速切换常用开关</div></div>
         ${shortcutHtml(g.toggle_island_shortcut)}
       </div>
     </div>
@@ -493,6 +647,27 @@ function renderWizardView() {
     if (!snapshot) return;
     void invoke("set_coexistence_mode", { enabled: !snapshot.config.general.coexistence_mode });
   });
+  p3.querySelector("#wiz-minimal")?.addEventListener("click", () => {
+    updateGeneralPatch({ minimal_capsule: !wizMinimal });
+    renderWizardView();
+  });
+  p3.querySelector("#wiz-hover-open")?.addEventListener("click", () => {
+    updateGeneralPatch({ hover_open_module: !wizHoverOpen });
+    renderWizardView();
+  });
+  p3.querySelector("#wiz-auto-avoid")?.addEventListener("click", () => {
+    updateGeneralPatch({ auto_avoid: !wizAutoAvoid });
+    renderWizardView();
+  });
+  p3.querySelectorAll<HTMLButtonElement>("[data-wiz-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.wizLayout as IslandLayoutMode;
+      if (!next || !snapshot) return;
+      snapshot.config.general.island_layout = next;
+      void invoke("set_island_layout", { layout: next });
+      renderWizardView();
+    });
+  });
 }
 
 /* ================================================================
@@ -502,13 +677,17 @@ function renderWizardView() {
 function renderSidebar() {
   if (!snapshot) return;
   const modMap = new Map(snapshot.modules.map((m) => [m.manifest.id, m]));
-  const hiddenSidebar = new Set(snapshot.config.general.hidden_sidebar_modules ?? []);
-  const featureItems = getOrderedFeatureIds()
-    .filter((id) => !hiddenSidebar.has(id))
+  const orderedIds = getOrderedFeatureIds();
+  const enabledFeatureItems = orderedIds
+    .filter((id) => Boolean(modMap.get(id)?.enabled))
+    .map((id) => FEATURE_META[id])
+    .filter((x): x is SidebarItem => Boolean(x));
+  const disabledFeatureItems = orderedIds
+    .filter((id) => !modMap.get(id)?.enabled)
     .map((id) => FEATURE_META[id])
     .filter((x): x is SidebarItem => Boolean(x));
 
-  const renderGroup = (title: string, items: SidebarItem[]) => {
+  const renderGroup = (title: string, items: SidebarItem[], sortable = false) => {
     if (items.length === 0) return "";
     const rows = items
       .map((item) => {
@@ -517,13 +696,16 @@ function renderSidebar() {
         const led = mod
           ? `<span class="np-led${mod.enabled ? " is-live" : ""}" title="${mod.enabled ? "已开启" : "已关闭"}"></span>`
           : "";
+        const rightContent = sortable
+          ? `<span class="nav-row-right"><span class="sidebar-grip" aria-hidden="true">${icon("grip", 11)}</span>${led}</span>`
+          : led;
         return `
-          <button class="nav-row${active ? " is-active" : ""}" data-nav-sec="${item.id}">
+          <button class="nav-row${active ? " is-active" : ""}${sortable ? " is-sortable" : ""}" data-nav-sec="${item.id}"${sortable ? ` data-sidebar-sort-id="${item.id}" title="点击配置 · 按住拖动可调整顺序"` : ""}>
             <span class="nav-row-left">
               ${icon(item.iconName, 14)}
               <span class="nav-row-label">${escapeHtml(item.label)}</span>
             </span>
-            ${led}
+            ${rightContent}
           </button>
         `;
       })
@@ -532,16 +714,21 @@ function renderSidebar() {
   };
 
   sidebarScroll.innerHTML =
-    renderGroup("汉堡与岛", SYSTEM_NAV) + renderGroup("功能模块", featureItems);
+    renderGroup("汉堡与岛", SYSTEM_NAV) +
+    renderGroup("启用的功能模块", enabledFeatureItems, true) +
+    renderGroup("未启用的功能模块", disabledFeatureItems);
 
+  const hasUpdate = snapshot?.update?.status === "available";
   sidebarFooter.innerHTML = `
     <button class="nav-row${activeSection === "about" ? " is-active" : ""}" data-nav-sec="about">
       <span class="nav-row-left">${icon("info", 14)}<span class="nav-row-label">关于</span></span>
+      ${hasUpdate ? `<span class="nav-update-dot" title="发现新版本"></span>` : ""}
     </button>
   `;
 
   document.querySelectorAll<HTMLButtonElement>("[data-nav-sec]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (Date.now() < suppressSidebarClickUntil) return;
       const next = btn.dataset.navSec as SettingsSectionId;
       if (next && next !== activeSection) {
         activeSection = next;
@@ -549,6 +736,120 @@ function renderSidebar() {
       }
     });
   });
+
+  const sortableRows = Array.from(
+    sidebarScroll.querySelectorAll<HTMLElement>(".nav-row[data-sidebar-sort-id]")
+  );
+  if (sortableRows.length >= 2) {
+    let sideDrag: {
+      srcId: string;
+      srcEl: HTMLElement;
+      startY: number;
+      active: boolean;
+      dropTargetId: string | null;
+      dropAfter: boolean;
+    } | null = null;
+
+    const clearSideIndicators = () => {
+      for (const r of sortableRows) {
+        r.classList.remove("is-dragging", "drop-before", "drop-after");
+      }
+    };
+
+    const onSideMove = (e: PointerEvent) => {
+      if (!sideDrag) return;
+      if (!sideDrag.active) {
+        if (Math.abs(e.clientY - sideDrag.startY) < 4) return;
+        sideDrag.active = true;
+        sideDrag.srcEl.classList.add("is-dragging");
+      }
+      for (const r of sortableRows) r.classList.remove("drop-before", "drop-after");
+      sideDrag.dropTargetId = null;
+
+      const firstRect = sortableRows[0].getBoundingClientRect();
+      const lastRect = sortableRows[sortableRows.length - 1].getBoundingClientRect();
+      if (e.clientY < firstRect.top) {
+        const id = sortableRows[0].dataset.sidebarSortId!;
+        if (id !== sideDrag.srcId) {
+          sideDrag.dropTargetId = id;
+          sideDrag.dropAfter = false;
+          sortableRows[0].classList.add("drop-before");
+        }
+        return;
+      }
+      if (e.clientY > lastRect.bottom) {
+        const lastEl = sortableRows[sortableRows.length - 1];
+        const id = lastEl.dataset.sidebarSortId!;
+        if (id !== sideDrag.srcId) {
+          sideDrag.dropTargetId = id;
+          sideDrag.dropAfter = true;
+          lastEl.classList.add("drop-after");
+        }
+        return;
+      }
+
+      for (const r of sortableRows) {
+        const rect = r.getBoundingClientRect();
+        if (e.clientY >= rect.top && e.clientY <= rect.bottom) {
+          const id = r.dataset.sidebarSortId!;
+          if (id !== sideDrag.srcId) {
+            const after = e.clientY > rect.top + rect.height * 0.5;
+            sideDrag.dropTargetId = id;
+            sideDrag.dropAfter = after;
+            r.classList.add(after ? "drop-after" : "drop-before");
+          }
+          break;
+        }
+      }
+    };
+
+    const onSideUp = () => {
+      window.removeEventListener("pointermove", onSideMove);
+      window.removeEventListener("pointerup", onSideUp);
+      window.removeEventListener("pointercancel", onSideUp);
+      if (!sideDrag) return;
+      const { active, srcId, dropTargetId, dropAfter } = sideDrag;
+      sideDrag = null;
+      clearSideIndicators();
+      if (active) {
+        suppressSidebarClickUntil = Date.now() + 200;
+        if (dropTargetId && dropTargetId !== srcId) {
+          const next = orderedIds.filter((x) => x !== srcId);
+          let insertIdx = next.indexOf(dropTargetId);
+          if (insertIdx >= 0) {
+            if (dropAfter) insertIdx += 1;
+            next.splice(insertIdx, 0, srcId);
+            updateGeneralPatch({ page_order: next });
+            renderSettingsView();
+          }
+        }
+      }
+    };
+
+    for (const row of sortableRows) {
+      row.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const srcId = row.dataset.sidebarSortId;
+        if (!srcId) return;
+        e.preventDefault();
+        sideDrag = {
+          srcId,
+          srcEl: row,
+          startY: e.clientY,
+          active: false,
+          dropTargetId: null,
+          dropAfter: false,
+        };
+        window.addEventListener("pointermove", onSideMove);
+        window.addEventListener("pointerup", onSideUp);
+        window.addEventListener("pointercancel", onSideUp);
+      });
+    }
+  }
+}
+
+function renderModuleDisabledHint(modName: string): string {
+  return `<div class="sec-card"><div class="sec-disabled-hint">${icon("info", 14)}<span>开启「${escapeHtml(modName)}」后可配置以下参数；关闭时后台零 CPU / 内存占用。</span></div></div>`;
 }
 
 function renderFeatureHeaderCard(mod: ModuleStatus, iconName: IconName): string {
@@ -582,16 +883,544 @@ function bindFeatureHeaderToggle(modId: string) {
 
 function renderSettingsMain() {
   if (!snapshot) return;
+  destroyPreviewBot();
   const g = snapshot.config.general;
   const modMap = new Map(snapshot.modules.map((m) => [m.manifest.id, m]));
   const theme = getUiTheme();
 
   if (activeSection === "general") {
+    const hideCapture = Boolean(g.hide_from_capture);
+
+    settingsMain.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 class="sec-page-title">通用与系统</h2>
+        <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+      </div>
+
+      <div class="sec-label">启动与形态</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">开机自启动</div>
+            <div class="sec-row-desc">登录 Windows 后自动启动汉堡桌宠</div>
+          </div>
+          ${switchHtml("set-autostart", g.autostart, g.autostart ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">汉堡与灵动岛同时出现</div>
+            <div class="sec-row-desc">开启：桌面汉堡与边缘灵动岛共存；关闭：拖到屏幕边缘变形为胶囊，向外拖出变回汉堡</div>
+          </div>
+          ${switchHtml("set-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">全局展开 / 收起快捷键</div>
+            <div class="sec-row-desc">在任意应用前快速呼出或收起灵动岛</div>
+          </div>
+          ${shortcutHtml(g.toggle_island_shortcut)}
+        </div>
+      </div>
+
+      <div class="sec-label">界面与隐私</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">主题色温</div>
+            <div class="sec-row-desc">切换日间印刷质感与深空暗色控制台主题，灵动岛实时同步</div>
+          </div>
+          <div class="theme-seg">
+            <button id="sec-theme-light" class="theme-seg-btn${theme === "light" ? " is-active" : ""}">${icon("themeLight", 12)} 亮色</button>
+            <button id="sec-theme-console" class="theme-seg-btn${theme === "console" ? " is-active" : ""}">${icon("themeDark", 12)} 暗色</button>
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">在截图和录屏中隐藏</div>
+            <div class="sec-row-desc">通过 Windows 窗口显示亲和性将桌面汉堡与灵动岛从截图、录屏和屏幕共享中排除</div>
+          </div>
+          ${switchHtml("set-hide-capture", hideCapture, hideCapture ? "已开启" : "已关闭")}
+        </div>
+      </div>
+
+      <div class="sec-label">时间与日期格式</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">时间制式</div>
+            <div class="sec-row-desc">选择灵动岛与汉堡隧道时钟使用 24 小时制或 12 小时制</div>
+          </div>
+          <div class="theme-seg">
+            <button id="sec-clk-24" class="theme-seg-btn${!g.clock_12h ? " is-active" : ""}">24 小时</button>
+            <button id="sec-clk-12" class="theme-seg-btn${g.clock_12h ? " is-active" : ""}">12 小时</button>
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">边缘胶囊显示秒数</div>
+            <div class="sec-row-desc">边缘灵动岛胶囊时钟精确到秒（如 14:32:08；环状顶部隧道自动省略秒数）</div>
+          </div>
+          ${switchHtml("sec-clk-sec", Boolean(g.clock_seconds), g.clock_seconds ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">边缘胶囊日期常驻</div>
+            <div class="sec-row-desc">在收起态横向胶囊时钟前显示月/日（如 12/3）</div>
+          </div>
+          ${switchHtml("sec-cap-date", Boolean(g.show_date_in_capsule), g.show_date_in_capsule ? "已开启" : "已关闭")}
+        </div>
+      </div>
+    `;
+
+    settingsMain.querySelector("#set-autostart")?.addEventListener("click", () => {
+      void invoke("set_autostart", { enabled: !g.autostart });
+    });
+    settingsMain.querySelector("#set-coexist")?.addEventListener("click", () => {
+      void invoke("set_coexistence_mode", { enabled: !g.coexistence_mode });
+    });
+    settingsMain.querySelector("#sec-theme-light")?.addEventListener("click", () => {
+      setUiTheme("light");
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#sec-theme-console")?.addEventListener("click", () => {
+      setUiTheme("console");
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-hide-capture")?.addEventListener("click", () => {
+      updateGeneralPatch({ hide_from_capture: !hideCapture });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#sec-clk-24")?.addEventListener("click", () => {
+      updateGeneralPatch({ clock_12h: false });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#sec-clk-12")?.addEventListener("click", () => {
+      updateGeneralPatch({ clock_12h: true });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#sec-clk-sec")?.addEventListener("click", () => {
+      updateGeneralPatch({ clock_seconds: !g.clock_seconds });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#sec-cap-date")?.addEventListener("click", () => {
+      updateGeneralPatch({ show_date_in_capsule: !g.show_date_in_capsule });
+      renderSettingsMain();
+    });
+    return;
+  }
+
+  if (activeSection === "pet") {
+    const sz = snapshot.config.pet.size_px || 220;
+    const fps = snapshot.config.pet.idle_fps || 30;
+    const petIslandMode: PetIslandMode =
+      snapshot.config.pet.pet_island_mode ??
+      (snapshot.config.pet.hover_island_enabled === false ? "off" : "orbit");
+    const orbitAutoRotate = snapshot.config.pet.orbit_auto_rotate !== false;
+    const ambientBubble = snapshot.config.pet.ambient_bubble_enabled !== false;
+    const nightSleep = snapshot.config.pet.night_sleep_enabled !== false;
+
+    const TUNNEL_META: {
+      id: string;
+      label: string;
+      color: string;
+      iconName: IconName | null;
+      sample: string;
+    }[] = [
+      { id: "clock", label: "时钟", color: "#5CA0F0", iconName: null, sample: "" },
+      { id: "pomodoro-focus", label: "番茄专注", color: "#FB7185", iconName: "timer", sample: "24:10" },
+      { id: "sysinfo", label: "性能", color: "#38BDF8", iconName: "cpu", sample: "34%" },
+      { id: "weather", label: "天气", color: "#FBBF24", iconName: "sun", sample: "24°" },
+      { id: "wireless-battery", label: "电量", color: "#34D399", iconName: "battery", sample: "88%" },
+      { id: "health-water", label: "喝水提醒", color: "#2DD4BF", iconName: "droplet", sample: "600ml" },
+      { id: "health-sedentary", label: "久坐提醒", color: "#F59E0B", iconName: "chair", sample: "25m" },
+      { id: "clipboard-shelf", label: "剪贴板", color: "#A78BFA", iconName: "clipboard", sample: "4" },
+      { id: "ai-quota", label: "AI 额度", color: "#10A37F", iconName: "spark", sample: "85%" },
+      { id: "live-pay", label: "实时工资", color: "#F59E0B", iconName: "wallet", sample: "¥312" },
+      { id: "word-cards", label: "背词", color: "#60A5FA", iconName: "book", sample: "focus" },
+    ];
+    const tunnelMetaMap = new Map(TUNNEL_META.map((m) => [m.id, m]));
+    const defaultTunnelOrder = TUNNEL_META.map((m) => m.id);
+    const savedTunnelOrder = snapshot.config.pet.orbit_tunnel_order ?? [];
+    const tunnelOrder = [
+      ...savedTunnelOrder.filter((id) => tunnelMetaMap.has(id)),
+      ...defaultTunnelOrder.filter((id) => !savedTunnelOrder.includes(id)),
+    ];
+    const savedSelected = snapshot.config.pet.orbit_tunnel_modules ?? [
+      "clock",
+      "pomodoro-focus",
+    ];
+    const selectedSet = new Set(savedSelected.filter((id) => tunnelMetaMap.has(id)).slice(0, 3));
+    const orderedSelected = tunnelOrder.filter((id) => selectedSet.has(id)).slice(0, 3);
+    const isDefaultTunnelOrder = tunnelOrder.every((id, idx) => id === defaultTunnelOrder[idx]);
+
+    const nowClock = new Date();
+    const rawH = nowClock.getHours();
+    const clockH = g.clock_12h ? rawH % 12 || 12 : rawH;
+    const previewClockText = `${String(clockH).padStart(2, "0")}:${String(nowClock.getMinutes()).padStart(2, "0")}`;
+    const tunnelPreviewIds = orderedSelected.length > 0 ? orderedSelected : ["clock"];
+    const tunnelPreviewHtml = tunnelPreviewIds
+      .map((id) => {
+        const meta = tunnelMetaMap.get(id)!;
+        const txt = id === "clock" ? previewClockText : meta.sample;
+        const ic = meta.iconName ? `<span style="display:inline-flex;align-items:center">${icon(meta.iconName, 10)}</span>` : "";
+        return `<span style="display:inline-flex;align-items:center;gap:3px">${ic}<span>${escapeHtml(txt)}</span></span>`;
+      })
+      .join(`<span class="tunnel-preview-sep">·</span>`);
+
+    const tunnelChipGridHtml = renderChipGridHtml(
+      tunnelOrder.map((id) => {
+        const meta = tunnelMetaMap.get(id)!;
+        return {
+          id: meta.id,
+          label: meta.label,
+          color: meta.color,
+          selected: selectedSet.has(meta.id),
+        };
+      })
+    );
+
+    const RING_META = TUNNEL_META.filter((m) => m.id !== "clock");
+    const ringMetaMap = new Map(RING_META.map((m) => [m.id, m]));
+    const defaultRingOrder = RING_META.map((m) => m.id);
+    const savedRingOrder = snapshot.config.pet.orbit_ring_order ?? [];
+    const ringOrder = [
+      ...savedRingOrder.filter((id) => ringMetaMap.has(id)),
+      ...defaultRingOrder.filter((id) => !savedRingOrder.includes(id)),
+    ];
+    const savedRingSelected = snapshot.config.pet.orbit_ring_modules ?? defaultRingOrder;
+    const ringSelectedSet = new Set(savedRingSelected.filter((id) => ringMetaMap.has(id)));
+    const ringSelected = ringOrder.filter((id) => ringSelectedSet.has(id));
+    const isDefaultRingOrder = ringOrder.every((id, idx) => id === defaultRingOrder[idx]);
+
+    const ringChipGridHtml = renderChipGridHtml(
+      ringOrder.map((id) => {
+        const meta = ringMetaMap.get(id)!;
+        return {
+          id: meta.id,
+          label: selectedSet.has(meta.id) ? `${meta.label} · 顶部` : meta.label,
+          color: meta.color,
+          selected: ringSelectedSet.has(meta.id),
+        };
+      })
+    );
+
+    const orbitSettingsHtml =
+      petIslandMode === "orbit"
+        ? `
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">环轨自动旋转</div>
+            <div class="sec-row-desc">开启后下方圆形组件沿轨道持续匀速轮转；关闭后静止排布在汉堡下方弧段（仍支持滚轮轻拨）</div>
+          </div>
+          ${switchHtml("set-orbit-auto-rotate", orbitAutoRotate, orbitAutoRotate ? "已开启" : "已关闭")}
+        </div>
+        <div class="np-drawer${orbitDrawerOpen ? " is-open" : ""}">
+          <button id="btn-toggle-orbit-drawer" class="np-drawer-head" type="button">
+            <div class="np-drawer-head-left">
+              <span class="np-drawer-title">自定义隧道与环轨模块</span>
+              <span class="np-drawer-sub">顶部 ${orderedSelected.length}/3 · 环轨 ${ringSelected.length}/${RING_META.length}（点击展开拖拽搭配与排序）</span>
+            </div>
+            <div class="np-drawer-head-right">
+              <div class="tunnel-preview-bar" title="顶部隧道实时排版预览">${tunnelPreviewHtml}</div>
+              <span class="np-drawer-chevron">${icon("chevronRight", 14)}</span>
+            </div>
+          </button>
+          ${
+            orbitDrawerOpen
+              ? `<div class="np-drawer-body">
+                  <div class="np-drawer-section" style="display:flex;flex-direction:column;gap:8px">
+                    <div class="tunnel-header-row">
+                      <div>
+                        <div class="sec-row-title">顶部 1/3 隧道模块分配</div>
+                        <div class="sec-row-desc">自由搭配顶部固定文字舱（最多 3 项）；未选中的模块将以圆形组件排入下方轨道</div>
+                      </div>
+                      <span class="tunnel-count-badge">已选 ${orderedSelected.length} / 3</span>
+                    </div>
+                    <div id="orbit-tunnel-grid" style="width:100%">${tunnelChipGridHtml}</div>
+                    <div class="np-chip-footer">
+                      <span class="np-chip-hint">点击勾选（最多 3 个），拖动调整左右顺序；时钟在顶部隧道自动省略秒数。</span>
+                      <button id="btn-tunnel-reset-order" class="np-btn mini" type="button" ${isDefaultTunnelOrder ? "disabled" : ""}>恢复默认顺序</button>
+                    </div>
+                  </div>
+                  <div class="np-drawer-section" style="display:flex;flex-direction:column;gap:8px">
+                    <div class="tunnel-header-row">
+                      <div>
+                        <div class="sec-row-title">下方 2/3 环轨圆形模块分配</div>
+                        <div class="sec-row-desc">自由搭配下方旋转轨道上的圆形组件（已在顶部隧道显示的模块会自动去重）</div>
+                      </div>
+                      <span class="tunnel-count-badge">已选 ${ringSelected.length} / ${RING_META.length}</span>
+                    </div>
+                    <div id="orbit-ring-grid" style="width:100%">${ringChipGridHtml}</div>
+                    <div class="np-chip-footer">
+                      <span class="np-chip-hint">点击勾选显示，拖动调整环轨排列顺序；模块需在左侧启用后才会实时显示。</span>
+                      <button id="btn-ring-reset-order" class="np-btn mini" type="button" ${isDefaultRingOrder ? "disabled" : ""}>恢复默认顺序</button>
+                    </div>
+                  </div>
+                </div>`
+              : ""
+          }
+        </div>`
+        : "";
+
+    const bubbleRowHtml =
+      petIslandMode === "orbit"
+        ? `
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">悬浮提醒气泡</div>
+            <div class="sec-row-desc">环状常驻模式下已由环轨直接展示提醒</div>
+          </div>
+          <span class="np-tag">环轨接管</span>
+        </div>`
+        : `
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">悬浮提醒气泡</div>
+            <div class="sec-row-desc">喝水、久坐、番茄专注或低电量时在汉堡头顶弹出可点击小气泡</div>
+          </div>
+          ${switchHtml("set-pet-ambient-bubble", ambientBubble, ambientBubble ? "已开启" : "已关闭")}
+        </div>`;
+
+    settingsMain.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 class="sec-page-title">汉堡吉祥物</h2>
+        <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+      </div>
+
+      <div class="sec-label">配色与形态校准</div>
+      <div class="adopt-layout">
+        <div>
+          <div class="preview-shell">
+            <div class="preview-box np-ticks">
+              <div class="preview-reticle" aria-hidden="true"></div>
+              <span class="preview-tag-tl">LIVE SVG</span>
+              <span class="preview-tag-br" id="preview-scale-tag">SCALE: ${sz} PX</span>
+              <svg id="settings-preview-bot" role="img" aria-label="汉堡预览"></svg>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button id="btn-reset-pos" class="np-btn" style="flex:1">回到屏幕中央</button>
+          </div>
+        </div>
+        <div>
+          <div class="palette-grid">${renderPaletteCardsHtml(snapshot.config.pet.palette)}</div>
+          <div class="pet-controls">
+            <div class="mini-setting">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span style="font-weight:600">桌宠尺寸</span>
+                <strong class="np-mono" id="pet-size-label">${sz} px</strong>
+              </div>
+              <input id="pet-size-slider" class="np-range" type="range" min="140" max="300" step="10" value="${sz}" />
+            </div>
+            <div class="mini-setting">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span style="font-weight:600">静置节能帧率</span>
+                <select id="pet-fps-select" class="ctrl-select">
+                  <option value="10" ${fps === 10 ? "selected" : ""}>10 FPS</option>
+                  <option value="20" ${fps === 20 ? "selected" : ""}>20 FPS</option>
+                  <option value="30" ${fps === 30 ? "selected" : ""}>30 FPS (推荐)</option>
+                  <option value="60" ${fps === 60 ? "selected" : ""}>60 FPS</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-label">汉堡灵动岛形态</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">悬浮汉堡灵动岛形态</div>
+            <div class="sec-row-desc">${
+              petIslandMode === "orbit"
+                ? "单环摩天轮环绕汉堡，顶部 1/3 隧道展示长文本与跑马灯，其余 2/3 承载圆形模块；拖拽或靠边时自动隐入"
+                : petIslandMode === "hover"
+                  ? "鼠标悬停汉堡时贴身弹出便携胶囊与面板；移开后自动收起"
+                  : "仅保留纯桌面汉堡互动，点击或悬停不弹出悬浮灵动岛"
+            }</div>
+          </div>
+          <div class="theme-seg">
+            <button class="theme-seg-btn${petIslandMode === "off" ? " is-active" : ""}" data-pet-island-mode="off">关闭</button>
+            <button class="theme-seg-btn${petIslandMode === "hover" ? " is-active" : ""}" data-pet-island-mode="hover">悬停弹出</button>
+            <button class="theme-seg-btn${petIslandMode === "orbit" ? " is-active" : ""}" data-pet-island-mode="orbit">环状常驻</button>
+          </div>
+        </div>
+        ${orbitSettingsHtml}
+      </div>
+
+      <div class="sec-label">互动与陪伴</div>
+      <div class="sec-card">
+        ${bubbleRowHtml}
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">夜间自动入睡</div>
+            <div class="sec-row-desc">深夜时段无交互自动进入柔和睡眠呼吸状态，点击或互动随时唤醒</div>
+          </div>
+          ${switchHtml("set-pet-night-sleep", nightSleep, nightSleep ? "已开启" : "已关闭")}
+        </div>
+      </div>
+    `;
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-pet-island-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.petIslandMode as PetIslandMode;
+        if (!mode || !snapshot) return;
+        snapshot.config.pet.pet_island_mode = mode;
+        snapshot.config.pet.hover_island_enabled = mode !== "off";
+        void invoke("update_pet_settings", { patch: { pet_island_mode: mode } });
+        renderSettingsMain();
+      });
+    });
+    settingsMain.querySelector("#set-orbit-auto-rotate")?.addEventListener("click", () => {
+      if (!snapshot) return;
+      const next = !orbitAutoRotate;
+      snapshot.config.pet.orbit_auto_rotate = next;
+      void invoke("update_pet_settings", { patch: { orbit_auto_rotate: next } });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#btn-toggle-orbit-drawer")?.addEventListener("click", () => {
+      orbitDrawerOpen = !orbitDrawerOpen;
+      renderSettingsMain();
+    });
+    const tunnelGridHost = settingsMain.querySelector<HTMLElement>("#orbit-tunnel-grid .np-chip-grid");
+    if (tunnelGridHost) {
+      bindDraggableChipGrid(tunnelGridHost, {
+        getOrder: () => tunnelOrder,
+        onToggle: (id) => {
+          if (!snapshot) return;
+          const nextSelected = new Set(selectedSet);
+          if (nextSelected.has(id)) {
+            nextSelected.delete(id);
+          } else {
+            if (nextSelected.size >= 3) {
+              showToast("顶部隧道最多固定 3 个模块，请先取消一个");
+              return;
+            }
+            nextSelected.add(id);
+          }
+          const nextModules = tunnelOrder.filter((x) => nextSelected.has(x)).slice(0, 3);
+          snapshot.config.pet.orbit_tunnel_modules = nextModules;
+          snapshot.config.pet.orbit_tunnel_order = tunnelOrder;
+          void invoke("update_pet_settings", {
+            patch: { orbit_tunnel_modules: nextModules, orbit_tunnel_order: tunnelOrder },
+          });
+          renderSettingsMain();
+        },
+        onReorder: (nextOrder) => {
+          if (!snapshot) return;
+          const nextModules = nextOrder.filter((x) => selectedSet.has(x)).slice(0, 3);
+          snapshot.config.pet.orbit_tunnel_order = nextOrder;
+          snapshot.config.pet.orbit_tunnel_modules = nextModules;
+          void invoke("update_pet_settings", {
+            patch: { orbit_tunnel_order: nextOrder, orbit_tunnel_modules: nextModules },
+          });
+          renderSettingsMain();
+        },
+      });
+    }
+    settingsMain.querySelector("#btn-tunnel-reset-order")?.addEventListener("click", () => {
+      if (!snapshot) return;
+      const nextModules = defaultTunnelOrder.filter((x) => selectedSet.has(x)).slice(0, 3);
+      snapshot.config.pet.orbit_tunnel_order = defaultTunnelOrder;
+      snapshot.config.pet.orbit_tunnel_modules = nextModules;
+      void invoke("update_pet_settings", {
+        patch: { orbit_tunnel_order: defaultTunnelOrder, orbit_tunnel_modules: nextModules },
+      });
+      renderSettingsMain();
+    });
+    const ringGridHost = settingsMain.querySelector<HTMLElement>("#orbit-ring-grid .np-chip-grid");
+    if (ringGridHost) {
+      bindDraggableChipGrid(ringGridHost, {
+        getOrder: () => ringOrder,
+        onToggle: (id) => {
+          if (!snapshot) return;
+          const nextSelected = new Set(ringSelectedSet);
+          if (nextSelected.has(id)) nextSelected.delete(id);
+          else nextSelected.add(id);
+          const nextModules = ringOrder.filter((x) => nextSelected.has(x));
+          snapshot.config.pet.orbit_ring_modules = nextModules;
+          snapshot.config.pet.orbit_ring_order = ringOrder;
+          void invoke("update_pet_settings", {
+            patch: { orbit_ring_modules: nextModules, orbit_ring_order: ringOrder },
+          });
+          renderSettingsMain();
+        },
+        onReorder: (nextOrder) => {
+          if (!snapshot) return;
+          const nextModules = nextOrder.filter((x) => ringSelectedSet.has(x));
+          snapshot.config.pet.orbit_ring_order = nextOrder;
+          snapshot.config.pet.orbit_ring_modules = nextModules;
+          void invoke("update_pet_settings", {
+            patch: { orbit_ring_order: nextOrder, orbit_ring_modules: nextModules },
+          });
+          renderSettingsMain();
+        },
+      });
+    }
+    settingsMain.querySelector("#btn-ring-reset-order")?.addEventListener("click", () => {
+      if (!snapshot) return;
+      const nextModules = defaultRingOrder.filter((x) => ringSelectedSet.has(x));
+      snapshot.config.pet.orbit_ring_order = defaultRingOrder;
+      snapshot.config.pet.orbit_ring_modules = nextModules;
+      void invoke("update_pet_settings", {
+        patch: { orbit_ring_order: defaultRingOrder, orbit_ring_modules: nextModules },
+      });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-pet-ambient-bubble")?.addEventListener("click", () => {
+      if (!snapshot) return;
+      const next = !ambientBubble;
+      snapshot.config.pet.ambient_bubble_enabled = next;
+      void invoke("update_pet_settings", { patch: { ambient_bubble_enabled: next } });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-pet-night-sleep")?.addEventListener("click", () => {
+      if (!snapshot) return;
+      const next = !nightSleep;
+      snapshot.config.pet.night_sleep_enabled = next;
+      void invoke("update_pet_settings", { patch: { night_sleep_enabled: next } });
+      renderSettingsMain();
+    });
+    bindAppearanceHandlers(settingsMain);
+    void mountPreviewBot(settingsMain.querySelector<SVGSVGElement>("#settings-preview-bot"));
+    return;
+  }
+
+  if (activeSection === "island") {
+    const edge: DockEdge = snapshot.dock_edge || "top";
+    const ratioPct = Math.round((snapshot.dock_ratio ?? 0.5) * 100);
+    const isSide = edge === "left" || edge === "right";
+    const posLabel =
+      ratioPct === 50
+        ? "居中 (50%)"
+        : ratioPct < 50
+          ? `${isSide ? "偏上" : "偏左"} ${ratioPct}%`
+          : `${isSide ? "偏下" : "偏右"} ${ratioPct}%`;
+
+    const minimalOn = Boolean(g.minimal_capsule);
+    const hoverOpenModule = Boolean(g.hover_open_module);
+    const mascotOn = g.show_mascot_in_capsule !== false;
+    const mascotPos: MascotCapsulePosition = g.mascot_capsule_position ?? "left";
+    const layout: IslandLayoutMode = g.island_layout || "single";
+    const panelStyle: IslandPanelStyle = g.island_panel_style || "instrument";
+    const showShortcuts = g.show_page_shortcuts !== false;
+    const hideArrows = Boolean(g.hide_page_arrows);
+    const inputStatusMod = modMap.get("input-status");
+    const inputStatusEnabled = Boolean(inputStatusMod?.enabled);
+
     const avoidApps = g.avoid_apps ?? [];
     const avoidOn = Boolean(g.auto_avoid);
     const avoidFullscreen = g.avoid_fullscreen !== false;
     const avoidBrowsers = g.avoid_browsers !== false;
-    const hideCapture = Boolean(g.hide_from_capture);
+    const gameGuardOn = g.fullscreen_game_guard !== false;
+    const passthroughOn = Boolean(g.mouse_passthrough_enabled);
+    const passthroughKey = g.mouse_passthrough_key || "Alt";
+    const passthroughKeyOptions = [
+      "Alt", "Ctrl", "Shift",
+      "F1", "F2", "F3", "F4", "F5", "F6",
+      "F7", "F8", "F9", "F10", "F11", "F12",
+    ];
     const avoidAddedSet = new Set(avoidApps.map((a) => a.process_name.toLowerCase()));
     const q = avoidSearch.trim().toLowerCase();
     const filteredCandidates = avoidCandidates.filter(
@@ -649,35 +1478,293 @@ function renderSettingsMain() {
       `
       : "";
 
+    const avoidSubrowsHtml = avoidOn
+      ? `
+        <div class="sec-row" style="border-top:1px solid var(--np-rule)">
+          <div>
+            <div class="sec-row-title">全屏应用与游戏</div>
+            <div class="sec-row-desc">检测到全屏应用或全屏播放时自动避让</div>
+          </div>
+          ${switchHtml("set-avoid-fullscreen", avoidFullscreen, avoidFullscreen ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row" style="border-top:1px solid var(--np-rule)">
+          <div>
+            <div class="sec-row-title">常用浏览器</div>
+            <div class="sec-row-desc">前台浏览器（Chrome / Edge / Firefox 等）窗口覆盖灵动岛时自动避让</div>
+          </div>
+          ${switchHtml("set-avoid-browsers", avoidBrowsers, avoidBrowsers ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row" style="border-top:1px solid var(--np-rule);padding-bottom:6px">
+          <div>
+            <div class="sec-row-title">自定义避让应用</div>
+            <div class="sec-row-desc">指定窗口遮住灵动岛时自动收缩为细线</div>
+          </div>
+          <button id="btn-avoid-add-open" class="np-btn mini">${avoidPickerOpen ? "收起列表" : "＋ 添加应用"}</button>
+        </div>
+        ${avoidChipsHtml}
+        ${avoidPickerHtml}`
+      : "";
+
     settingsMain.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between">
-        <h2 class="sec-page-title">通用</h2>
+        <h2 class="sec-page-title">边缘灵动岛</h2>
         <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
       </div>
 
-      <div class="sec-label">设置页外观</div>
+      <div class="sec-label">停靠与位置</div>
       <div class="sec-card">
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">主题色温</div>
-            <div class="sec-row-desc">切换日间印刷质感与深空暗色控制台主题，灵动岛实时同步</div>
+            <div class="sec-row-title">停靠边缘</div>
+            <div class="sec-row-desc">上下停靠为横向灵动岛；左右停靠自动转为竖向胶囊并支持侧边拖拽</div>
           </div>
           <div class="theme-seg">
-            <button id="sec-theme-light" class="theme-seg-btn${theme === "light" ? " is-active" : ""}">${icon("themeLight", 12)} 亮色</button>
-            <button id="sec-theme-console" class="theme-seg-btn${theme === "console" ? " is-active" : ""}">${icon("themeDark", 12)} 暗色</button>
+            ${(["top", "bottom", "left", "right"] as DockEdge[])
+              .map((e) => {
+                const name = e === "top" ? "顶部" : e === "bottom" ? "底部" : e === "left" ? "左侧" : "右侧";
+                return `<button class="theme-seg-btn${edge === e ? " is-active" : ""}" data-dock-edge="${e}">${name}</button>`;
+              })
+              .join("")}
+          </div>
+        </div>
+
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">${isSide ? "上下位置偏移" : "水平位置偏移"}</div>
+            <div class="sec-row-desc">当前：${posLabel}（也可直接按住灵动岛胶囊或顶栏沿着屏幕边缘拖动）</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button id="btn-pos-dec" class="np-btn mini">${isSide ? "↑" : "←"}</button>
+            <input id="dock-ratio-slider" class="np-range" style="width:128px" type="range" min="8" max="92" step="2" value="${ratioPct}" />
+            <button id="btn-pos-inc" class="np-btn mini">${isSide ? "↓" : "→"}</button>
+            <button id="btn-pos-center" class="np-btn mini" ${ratioPct === 50 ? "disabled" : ""}>居中</button>
+          </div>
+        </div>
+
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">多显示器与混合 DPI 自适应</div>
+            <div class="sec-row-desc">自动锁定停靠时刻所在显示器的物理像素工作区，避免跨屏缩放偏移</div>
+          </div>
+          <span class="np-tag is-live">${snapshot.docked || g.coexistence_mode ? "已停靠" : "桌面形态"}</span>
+        </div>
+      </div>
+
+      <div class="sec-label">胶囊外观</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">极简刘海模式</div>
+            <div class="sec-row-desc">收起时隐藏内容仅显示一条精致窄条，鼠标悬停或点击立刻展开完整面板</div>
+          </div>
+          ${switchHtml("set-minimal", minimalOn, minimalOn ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">滑入打开对应模组</div>
+            <div class="sec-row-desc">鼠标滑入灵动岛胶囊的某个小组件区域时直接展开对应模组；滑入汉堡头像或空白处则打开上次页面</div>
+          </div>
+          ${switchHtml("set-hover-open-mod", hoverOpenModule, hoverOpenModule ? "已开启" : "已关闭")}
+        </div>
+        ${
+          minimalOn
+            ? ""
+            : `<div class="sec-row">
+                <div>
+                  <div class="sec-row-title">灵动岛吉祥物表情脸</div>
+                  <div class="sec-row-desc">在收起态胶囊内展示汉堡双眸，跟随桌面鼠标视线移动，听歌/专注/提醒时同步表情</div>
+                </div>
+                ${switchHtml("set-cap-mascot", mascotOn, mascotOn ? "已开启" : "已关闭")}
+              </div>
+              ${
+                mascotOn
+                  ? `<div class="sec-row">
+                      <div>
+                        <div class="sec-row-title">吉祥物表情位置</div>
+                        <div class="sec-row-desc">选择汉堡双眸在收起态灵动岛胶囊中的显示位置</div>
+                      </div>
+                      <div class="theme-seg">
+                        ${(["left", "center", "right"] as MascotCapsulePosition[])
+                          .map((p) => {
+                            const lbl = p === "left" ? "左侧" : p === "center" ? "居中" : "右侧";
+                            return `<button class="theme-seg-btn${mascotPos === p ? " is-active" : ""}" data-mascot-pos="${p}">${lbl}</button>`;
+                          })
+                          .join("")}
+                      </div>
+                    </div>`
+                  : ""
+              }`
+        }
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">OLED 像素偏移</div>
+            <div class="sec-row-desc">收起静止时沿停靠边每 45 秒缓慢微移 1 像素（±3px），减轻 OLED 屏幕静态显示残影，不改动保存的位置</div>
+          </div>
+          ${switchHtml("set-oled-shift", Boolean(g.oled_pixel_shift), g.oled_pixel_shift ? "已开启" : "已关闭")}
+        </div>
+      </div>
+
+      <div class="sec-label">键盘与输入提示</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">输入状态灯（整合大小写与中英文切换）</div>
+            <div class="sec-row-desc">已整合为独立功能模块，支持中/英徽章、Caps / Num / Scroll 锁定灯及切换短提示</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="np-tag${inputStatusEnabled ? " is-live" : ""}">${inputStatusEnabled ? "已开启" : "未开启"}</span>
+            <button id="btn-goto-input-status" class="np-btn mini is-primary">前往配置</button>
           </div>
         </div>
       </div>
 
-      <div class="sec-label">隐私与自动避让</div>
+      <div class="sec-label">展开面板排列与样式</div>
+      <div class="sec-card">
+        <div class="sec-row" style="flex-direction:column;align-items:stretch;gap:4px">
+          <div>
+            <div class="sec-row-title">面板排列布局（6 种）</div>
+            <div class="sec-row-desc">选择灵动岛展开后各功能模块的组织方式，也可直接点击岛顶栏的布局按钮循环切换</div>
+          </div>
+          <div class="visual-grid-3">
+            ${(
+              [
+                {
+                  id: "single",
+                  name: "单页切换",
+                  desc: "单模块占满面板，细节完整",
+                  wf: `<div class="wf-block" style="height:100%"></div>`,
+                  cols: "1fr",
+                },
+                {
+                  id: "bento",
+                  name: "便当看板",
+                  desc: "1 主卡横跨 + 多卫星卡",
+                  wf: `<div class="wf-block" style="grid-column:1/-1;height:14px"></div><div class="wf-block"></div><div class="wf-block"></div>`,
+                  cols: "1fr 1fr",
+                },
+                {
+                  id: "sidebar",
+                  name: "左侧导航",
+                  desc: "左侧模块栏 + 右侧详情",
+                  wf: `<div class="wf-block" style="width:14px"></div><div class="wf-block"></div>`,
+                  cols: "14px 1fr",
+                },
+                {
+                  id: "tabs",
+                  name: "顶部标签",
+                  desc: "顶部胶囊切换 + 详情区",
+                  wf: `<div class="wf-block" style="height:6px"></div><div class="wf-block" style="height:18px"></div>`,
+                  cols: "1fr",
+                },
+                {
+                  id: "grid",
+                  name: "双列网格",
+                  desc: "两列精简总览卡片",
+                  wf: `<div class="wf-block"></div><div class="wf-block"></div><div class="wf-block"></div><div class="wf-block"></div>`,
+                  cols: "1fr 1fr",
+                },
+                {
+                  id: "stack",
+                  name: "纵向信息流",
+                  desc: "单列紧凑瀑布流列表",
+                  wf: `<div class="wf-block" style="height:8px"></div><div class="wf-block" style="height:8px"></div><div class="wf-block" style="height:8px"></div>`,
+                  cols: "1fr",
+                },
+              ] as { id: IslandLayoutMode; name: string; desc: string; wf: string; cols: string }[]
+            )
+              .map(
+                (opt) => `<button type="button" class="visual-opt${layout === opt.id ? " is-active" : ""}" data-island-layout="${opt.id}">
+                  <div class="visual-wireframe" style="grid-template-columns:${opt.cols}">${opt.wf}</div>
+                  <div class="visual-opt-title">${opt.name}</div>
+                  <div class="visual-opt-desc">${opt.desc}</div>
+                </button>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="sec-row" style="flex-direction:column;align-items:stretch;gap:4px">
+          <div>
+            <div class="sec-row-title">面板视觉样式（5 种）</div>
+            <div class="sec-row-desc">切换展开面板的质感、圆角、边框与背景纹理风格</div>
+          </div>
+          <div class="visual-grid-5">
+            ${(
+              [
+                { id: "instrument", name: "宇航仪表", desc: "默认工业图纸" },
+                { id: "glass", name: "液态通透", desc: "大圆角磨砂玻璃" },
+                { id: "minimal", name: "极简无界", desc: "去边框分割线" },
+                { id: "hud", name: "战术终端", desc: "直角瞄准框线" },
+                { id: "card", name: "柔和卡片", desc: "高圆角立体阴影" },
+              ] as { id: IslandPanelStyle; name: string; desc: string }[]
+            )
+              .map(
+                (st) => `<button type="button" class="visual-opt${panelStyle === st.id ? " is-active" : ""}" data-panel-style="${st.id}">
+                  <div class="visual-opt-title">${st.name}</div>
+                  <div class="visual-opt-desc">${st.desc}</div>
+                </button>`
+              )
+              .join("")}
+          </div>
+        </div>
+        ${
+          layout === "single"
+            ? `<div class="sec-row">
+                <div>
+                  <div class="sec-row-title">底部快捷图标栏</div>
+                  <div class="sec-row-desc">在单页底部页码圆点旁显示各功能模块直达图标</div>
+                </div>
+                ${switchHtml("set-show-shortcuts", showShortcuts, showShortcuts ? "已开启" : "已关闭")}
+              </div>
+              <div class="sec-row">
+                <div>
+                  <div class="sec-row-title">隐藏左右翻页箭头</div>
+                  <div class="sec-row-desc">隐藏单页两侧 ‹ › 箭头（仍支持鼠标滚轮、键盘方向键与底部圆点切换）</div>
+                </div>
+                ${switchHtml("set-hide-arrows", hideArrows, hideArrows ? "已隐藏" : "显示")}
+              </div>`
+            : ""
+        }
+      </div>
+
+      <div class="sec-label">交互与防误触</div>
       <div class="sec-card">
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">在截图和录屏中隐藏</div>
-            <div class="sec-row-desc">通过 Windows 窗口显示亲和性将桌面汉堡与灵动岛从截图、录屏和屏幕共享中排除</div>
+            <div class="sec-row-title">按键鼠标穿透</div>
+            <div class="sec-row-desc">开启后按住指定按键即可穿透点击灵动岛下方窗口，正常悬停与点击不受影响</div>
           </div>
-          ${switchHtml("set-hide-capture", hideCapture, hideCapture ? "已开启" : "已关闭")}
+          ${switchHtml("set-passthrough-enabled", passthroughOn, passthroughOn ? "已开启" : "已关闭")}
         </div>
+        ${
+          passthroughOn
+            ? `<div class="sec-row" style="border-top:1px solid var(--np-rule)">
+                <div>
+                  <div class="sec-row-title">穿透快捷键</div>
+                  <div class="sec-row-desc">按住该键时，鼠标点击与滚轮会直接落到灵动岛下方的窗口</div>
+                </div>
+                <select id="sel-passthrough-key" class="np-input" style="width:96px;padding:4px 8px;font-size:12px">
+                  ${passthroughKeyOptions
+                    .map(
+                      (k) =>
+                        `<option value="${k}"${passthroughKey.toUpperCase() === k.toUpperCase() ? " selected" : ""}>${k}</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>`
+            : ""
+        }
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">同屏游戏全屏自动隐藏</div>
+            <div class="sec-row-desc">同屏运行全屏游戏时自动隐藏灵动岛，鼠标移到屏幕边缘也不会误展开</div>
+          </div>
+          ${switchHtml("set-game-guard", gameGuardOn, gameGuardOn ? "已开启" : "已关闭")}
+        </div>
+      </div>
+
+      <div class="sec-label">自动避让</div>
+      <div class="sec-card">
         <div class="sec-row">
           <div>
             <div class="sec-row-title">自动避让</div>
@@ -685,86 +1772,95 @@ function renderSettingsMain() {
           </div>
           ${switchHtml("set-auto-avoid", avoidOn, avoidOn ? "已开启" : "已关闭")}
         </div>
-        <div class="sec-subrows${avoidOn ? "" : " is-disabled"}">
-          <div class="sec-row" style="border-top:1px solid var(--np-rule)">
-            <div>
-              <div class="sec-row-title">全屏应用与游戏</div>
-              <div class="sec-row-desc">检测到全屏应用或全屏播放时自动避让</div>
-            </div>
-            ${switchHtml("set-avoid-fullscreen", avoidFullscreen, avoidFullscreen ? "已开启" : "已关闭")}
-          </div>
-          <div class="sec-row" style="border-top:1px solid var(--np-rule)">
-            <div>
-              <div class="sec-row-title">常用浏览器</div>
-              <div class="sec-row-desc">前台浏览器（Chrome / Edge / Firefox 等）窗口覆盖灵动岛时自动避让</div>
-            </div>
-            ${switchHtml("set-avoid-browsers", avoidBrowsers, avoidBrowsers ? "已开启" : "已关闭")}
-          </div>
-          <div class="sec-row" style="border-top:1px solid var(--np-rule);padding-bottom:6px">
-            <div>
-              <div class="sec-row-title">自定义避让应用</div>
-              <div class="sec-row-desc">指定窗口遮住灵动岛时自动收缩为细线</div>
-            </div>
-            <button id="btn-avoid-add-open" class="np-btn mini">${avoidPickerOpen ? "收起列表" : "＋ 添加应用"}</button>
-          </div>
-          ${avoidChipsHtml}
-          ${avoidPickerHtml}
-        </div>
-      </div>
-
-      <div class="sec-label">时间与日期格式</div>
-      <div class="sec-card">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">时间制式</div>
-            <div class="sec-row-desc">选择灵动岛胶囊时钟使用 24 小时制或 12 小时制</div>
-          </div>
-          <div class="theme-seg">
-            <button id="sec-clk-24" class="theme-seg-btn${!g.clock_12h ? " is-active" : ""}">24 小时</button>
-            <button id="sec-clk-12" class="theme-seg-btn${g.clock_12h ? " is-active" : ""}">12 小时</button>
-          </div>
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">显示秒数</div>
-            <div class="sec-row-desc">胶囊时钟精确到秒（如 14:32:08）</div>
-          </div>
-          ${switchHtml("sec-clk-sec", Boolean(g.clock_seconds), g.clock_seconds ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">日期常驻</div>
-            <div class="sec-row-desc">在收起态横向胶囊时钟前显示月/日（如 12/3）</div>
-          </div>
-          ${switchHtml("sec-cap-date", Boolean(g.show_date_in_capsule), g.show_date_in_capsule ? "已开启" : "已关闭")}
-        </div>
-      </div>
-
-      <div class="sec-label">启动与形态</div>
-      <div class="sec-card">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">汉堡与灵动岛同时出现</div>
-            <div class="sec-row-desc">开启：桌面汉堡与边缘灵动岛共存；关闭：拖到屏幕边缘变形为胶囊，向外拖出变回汉堡</div>
-          </div>
-          ${switchHtml("set-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">开机自启动</div>
-            <div class="sec-row-desc">登录 Windows 后自动启动汉堡桌宠</div>
-          </div>
-          ${switchHtml("set-autostart", g.autostart, g.autostart ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">全局展开 / 收起快捷键</div>
-            <div class="sec-row-desc">在任意应用前快速呼出或收起灵动岛</div>
-          </div>
-          ${shortcutHtml(g.toggle_island_shortcut)}
-        </div>
+        ${avoidSubrowsHtml}
       </div>
     `;
+
+    const commitPos = (nextEdge: DockEdge, nextPct: number) => {
+      if (!snapshot) return;
+      const ratio = Math.max(0.08, Math.min(0.92, nextPct / 100));
+      snapshot.dock_edge = nextEdge;
+      snapshot.dock_ratio = ratio;
+      void invoke("set_dock_position", { edge: nextEdge, ratio });
+      renderSettingsMain();
+    };
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-dock-edge]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextEdge = btn.dataset.dockEdge as DockEdge;
+        commitPos(nextEdge, 50);
+      });
+    });
+
+    const slider = settingsMain.querySelector<HTMLInputElement>("#dock-ratio-slider");
+    slider?.addEventListener("change", () => {
+      commitPos(edge, Number(slider.value));
+    });
+    settingsMain.querySelector("#btn-pos-dec")?.addEventListener("click", () => {
+      commitPos(edge, Math.max(8, ratioPct - 5));
+    });
+    settingsMain.querySelector("#btn-pos-inc")?.addEventListener("click", () => {
+      commitPos(edge, Math.min(92, ratioPct + 5));
+    });
+    settingsMain.querySelector("#btn-pos-center")?.addEventListener("click", () => {
+      commitPos(edge, 50);
+    });
+
+    settingsMain.querySelector("#set-minimal")?.addEventListener("click", () => {
+      updateGeneralPatch({ minimal_capsule: !minimalOn });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-hover-open-mod")?.addEventListener("click", () => {
+      updateGeneralPatch({ hover_open_module: !hoverOpenModule });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-cap-mascot")?.addEventListener("click", () => {
+      updateGeneralPatch({ show_mascot_in_capsule: !mascotOn });
+      renderSettingsMain();
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-mascot-pos]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pos = btn.dataset.mascotPos as MascotCapsulePosition;
+        if (!pos) return;
+        updateGeneralPatch({ mascot_capsule_position: pos });
+        renderSettingsMain();
+      });
+    });
+    settingsMain.querySelector("#set-oled-shift")?.addEventListener("click", () => {
+      updateGeneralPatch({ oled_pixel_shift: !g.oled_pixel_shift });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#btn-goto-input-status")?.addEventListener("click", () => {
+      activeSection = "input-status";
+      renderSettingsView();
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-island-layout]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextLayout = btn.dataset.islandLayout as IslandLayoutMode;
+        if (!nextLayout) return;
+        snapshot!.config.general.island_layout = nextLayout;
+        void invoke("set_island_layout", { layout: nextLayout });
+        renderSettingsMain();
+      });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-panel-style]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextStyle = btn.dataset.panelStyle as IslandPanelStyle;
+        if (!nextStyle) return;
+        updateGeneralPatch({ island_panel_style: nextStyle });
+        renderSettingsMain();
+      });
+    });
+    settingsMain.querySelector("#set-show-shortcuts")?.addEventListener("click", () => {
+      updateGeneralPatch({ show_page_shortcuts: !showShortcuts });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-hide-arrows")?.addEventListener("click", () => {
+      updateGeneralPatch({ hide_page_arrows: !hideArrows });
+      renderSettingsMain();
+    });
+
     const loadRunningApps = async () => {
       avoidLoading = true;
       renderSettingsMain();
@@ -776,16 +1872,17 @@ function renderSettingsMain() {
       avoidLoading = false;
       renderSettingsMain();
     };
-    settingsMain.querySelector("#sec-theme-light")?.addEventListener("click", () => {
-      setUiTheme("light");
+    settingsMain.querySelector("#set-passthrough-enabled")?.addEventListener("click", () => {
+      updateGeneralPatch({ mouse_passthrough_enabled: !passthroughOn });
       renderSettingsMain();
     });
-    settingsMain.querySelector("#sec-theme-console")?.addEventListener("click", () => {
-      setUiTheme("console");
+    settingsMain.querySelector<HTMLSelectElement>("#sel-passthrough-key")?.addEventListener("change", (e) => {
+      const val = (e.target as HTMLSelectElement).value;
+      updateGeneralPatch({ mouse_passthrough_key: val });
       renderSettingsMain();
     });
-    settingsMain.querySelector("#set-hide-capture")?.addEventListener("click", () => {
-      updateGeneralPatch({ hide_from_capture: !hideCapture });
+    settingsMain.querySelector("#set-game-guard")?.addEventListener("click", () => {
+      updateGeneralPatch({ fullscreen_game_guard: !gameGuardOn });
       renderSettingsMain();
     });
     settingsMain.querySelector("#set-auto-avoid")?.addEventListener("click", () => {
@@ -866,220 +1963,12 @@ function renderSettingsMain() {
         renderSettingsMain();
       });
     });
-    settingsMain.querySelector("#sec-clk-24")?.addEventListener("click", () => {
-      updateGeneralPatch({ clock_12h: false });
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#sec-clk-12")?.addEventListener("click", () => {
-      updateGeneralPatch({ clock_12h: true });
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#sec-clk-sec")?.addEventListener("click", () => {
-      updateGeneralPatch({ clock_seconds: !g.clock_seconds });
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#sec-cap-date")?.addEventListener("click", () => {
-      updateGeneralPatch({ show_date_in_capsule: !g.show_date_in_capsule });
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#set-coexist")?.addEventListener("click", () => {
-      void invoke("set_coexistence_mode", { enabled: !g.coexistence_mode });
-    });
-    settingsMain.querySelector("#set-autostart")?.addEventListener("click", () => {
-      void invoke("set_autostart", { enabled: !g.autostart });
-    });
     return;
   }
 
-  if (activeSection === "appearance") {
-    const sz = snapshot.config.pet.size_px || 220;
-    const fps = snapshot.config.pet.idle_fps || 30;
-    const mascotOn = g.show_mascot_in_capsule !== false;
-    settingsMain.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between">
-        <h2 class="sec-page-title">外观</h2>
-        <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
-      </div>
-
-      <div class="sec-label">岛体显示</div>
-      <div class="sec-card">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">极简刘海模式</div>
-            <div class="sec-row-desc">收起时隐藏内容仅显示一条精致窄条，鼠标悬停或点击立刻展开完整面板</div>
-          </div>
-          ${switchHtml("set-minimal", Boolean(g.minimal_capsule), g.minimal_capsule ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">灵动岛吉祥物表情脸</div>
-            <div class="sec-row-desc">在收起态胶囊内展示汉堡双眸，跟随桌面鼠标视线移动，听歌/专注/提醒时同步表情</div>
-          </div>
-          ${switchHtml("set-cap-mascot", mascotOn, mascotOn ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">OLED 像素偏移</div>
-            <div class="sec-row-desc">收起静止时沿停靠边每 45 秒缓慢微移 1 像素（±3px），减轻 OLED 屏幕静态显示残影，不改动保存的位置</div>
-          </div>
-          ${switchHtml("set-oled-shift", Boolean(g.oled_pixel_shift), g.oled_pixel_shift ? "已开启" : "已关闭")}
-        </div>
-      </div>
-
-      <div class="sec-label">汉堡配色与形态校准</div>
-      <div class="adopt-layout">
-        <div>
-          <div class="preview-shell">
-            <div class="preview-box np-ticks">
-              <div class="preview-reticle" aria-hidden="true"></div>
-              <span class="preview-tag-tl">LIVE SVG</span>
-              <span class="preview-tag-br" id="preview-scale-tag">SCALE: ${sz} PX</span>
-              <svg id="preview-bot" role="img" aria-label="汉堡预览"></svg>
-            </div>
-          </div>
-          <div style="display:flex;gap:8px;margin-top:8px">
-            <button id="btn-reset-pos" class="np-btn" style="flex:1">回到屏幕中央</button>
-          </div>
-        </div>
-        <div>
-          <div class="palette-grid">${renderPaletteCardsHtml(snapshot.config.pet.palette)}</div>
-          <div class="pet-controls">
-            <div class="mini-setting">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <span style="font-weight:600">桌宠尺寸</span>
-                <strong class="np-mono" id="pet-size-label">${sz} px</strong>
-              </div>
-              <input id="pet-size-slider" class="np-range" type="range" min="140" max="300" step="10" value="${sz}" />
-            </div>
-            <div class="mini-setting">
-              <div style="display:flex;justify-content:space-between;align-items:center">
-                <span style="font-weight:600">静置节能帧率</span>
-                <select id="pet-fps-select" class="ctrl-select">
-                  <option value="10" ${fps === 10 ? "selected" : ""}>10 FPS</option>
-                  <option value="20" ${fps === 20 ? "selected" : ""}>20 FPS</option>
-                  <option value="30" ${fps === 30 ? "selected" : ""}>30 FPS (推荐)</option>
-                  <option value="60" ${fps === 60 ? "selected" : ""}>60 FPS</option>
-                </select>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-    settingsMain.querySelector("#set-minimal")?.addEventListener("click", () => {
-      updateGeneralPatch({ minimal_capsule: !g.minimal_capsule });
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#set-cap-mascot")?.addEventListener("click", () => {
-      updateGeneralPatch({ show_mascot_in_capsule: !mascotOn });
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#set-oled-shift")?.addEventListener("click", () => {
-      updateGeneralPatch({ oled_pixel_shift: !g.oled_pixel_shift });
-      renderSettingsMain();
-    });
-    bindAppearanceHandlers(settingsMain);
-    void mountPreviewBot("preview-bot");
-    return;
-  }
-
-  if (activeSection === "position") {
-    const edge: DockEdge = snapshot.dock_edge || "top";
-    const ratioPct = Math.round((snapshot.dock_ratio ?? 0.5) * 100);
-    const isSide = edge === "left" || edge === "right";
-    const posLabel =
-      ratioPct === 50
-        ? "居中 (50%)"
-        : ratioPct < 50
-          ? `${isSide ? "偏上" : "偏左"} ${ratioPct}%`
-          : `${isSide ? "偏下" : "偏右"} ${ratioPct}%`;
-
-    settingsMain.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between">
-        <h2 class="sec-page-title">位置</h2>
-        <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
-      </div>
-
-      <div class="sec-label">灵动岛停靠位置</div>
-      <div class="sec-card">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">停靠边缘</div>
-            <div class="sec-row-desc">上下停靠为横向灵动岛；左右停靠自动转为竖向胶囊并支持侧边拖拽</div>
-          </div>
-          <div class="theme-seg">
-            ${(["top", "bottom", "left", "right"] as DockEdge[])
-              .map((e) => {
-                const name = e === "top" ? "顶部" : e === "bottom" ? "底部" : e === "left" ? "左侧" : "右侧";
-                return `<button class="theme-seg-btn${edge === e ? " is-active" : ""}" data-dock-edge="${e}">${name}</button>`;
-              })
-              .join("")}
-          </div>
-        </div>
-
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">${isSide ? "上下位置偏移" : "水平位置偏移"}</div>
-            <div class="sec-row-desc">当前：${posLabel}（也可直接按住灵动岛胶囊或顶栏沿着屏幕边缘拖动）</div>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <button id="btn-pos-dec" class="np-btn mini">${isSide ? "↑" : "←"}</button>
-            <input id="dock-ratio-slider" class="np-range" style="width:128px" type="range" min="8" max="92" step="2" value="${ratioPct}" />
-            <button id="btn-pos-inc" class="np-btn mini">${isSide ? "↓" : "→"}</button>
-            <button id="btn-pos-center" class="np-btn mini" ${ratioPct === 50 ? "disabled" : ""}>居中</button>
-          </div>
-        </div>
-
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">多显示器与混合 DPI 自适应</div>
-            <div class="sec-row-desc">自动锁定停靠时刻所在显示器的物理像素工作区，避免跨屏缩放偏移</div>
-          </div>
-          <span class="np-tag is-live">${snapshot.docked || g.coexistence_mode ? "已停靠" : "桌面形态"}</span>
-        </div>
-      </div>
-    `;
-
-    const commitPos = (nextEdge: DockEdge, nextPct: number) => {
-      if (!snapshot) return;
-      const ratio = Math.max(0.08, Math.min(0.92, nextPct / 100));
-      snapshot.dock_edge = nextEdge;
-      snapshot.dock_ratio = ratio;
-      void invoke("set_dock_position", { edge: nextEdge, ratio });
-      renderSettingsMain();
-    };
-
-    settingsMain.querySelectorAll<HTMLButtonElement>("[data-dock-edge]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const nextEdge = btn.dataset.dockEdge as DockEdge;
-        commitPos(nextEdge, 50);
-      });
-    });
-
-    const slider = settingsMain.querySelector<HTMLInputElement>("#dock-ratio-slider");
-    slider?.addEventListener("change", () => {
-      commitPos(edge, Number(slider.value));
-    });
-    settingsMain.querySelector("#btn-pos-dec")?.addEventListener("click", () => {
-      commitPos(edge, Math.max(8, ratioPct - 5));
-    });
-    settingsMain.querySelector("#btn-pos-inc")?.addEventListener("click", () => {
-      commitPos(edge, Math.min(92, ratioPct + 5));
-    });
-    settingsMain.querySelector("#btn-pos-center")?.addEventListener("click", () => {
-      commitPos(edge, 50);
-    });
-    return;
-  }
-
-  if (activeSection === "pages") {
-    const layout: IslandLayoutMode = g.island_layout || "single";
-    const showShortcuts = g.show_page_shortcuts !== false;
-    const hideArrows = Boolean(g.hide_page_arrows);
+  if (activeSection === "modules") {
     const hiddenSet = new Set(g.capsule_hidden_modules ?? []);
-    const hiddenEntrySet = new Set(g.hidden_sidebar_modules ?? []);
     const orderedIds = getOrderedFeatureIds();
-    const visibleEntryCount = orderedIds.filter((id) => !hiddenEntrySet.has(id)).length;
 
     const capsuleToggleRows = orderedIds
       .filter((id) => modMap.get(id)?.enabled)
@@ -1090,7 +1979,7 @@ function renderSettingsMain() {
           <div class="sec-row">
             <div>
               <div class="sec-row-title">${escapeHtml(mod.manifest.name)}</div>
-              <div class="sec-row-desc">在收起态胶囊芯片中显示状态摘要</div>
+              <div class="sec-row-desc">在边缘灵动岛收起态胶囊中显示状态摘要</div>
             </div>
             ${switchHtml("", shown, shown ? "显示" : "隐藏", `data-cap-vis="${escapeHtml(id)}"`)}
           </div>
@@ -1102,9 +1991,6 @@ function renderSettingsMain() {
       .map((id) => {
         const mod = modMap.get(id);
         if (!mod) return "";
-        const isHidden = hiddenEntrySet.has(id);
-        const canHide = isHidden || visibleEntryCount > 1;
-        const entryLabel = isHidden ? "显示入口" : mod.enabled ? "关闭并隐藏" : "隐藏入口";
         return `
           <div class="sec-row page-sort-row" data-sort-id="${escapeHtml(id)}">
             <div style="display:flex;align-items:center;gap:8px;min-width:0">
@@ -1116,7 +2002,6 @@ function renderSettingsMain() {
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
               <button class="np-btn mini" data-jump-sec="${escapeHtml(id)}">设置 ›</button>
-              <button class="np-btn mini entry-vis-btn" data-toggle-entry="${escapeHtml(id)}" ${canHide ? "" : "disabled"} title="${canHide ? "控制左侧栏是否显示此功能入口" : "至少保留一个功能入口"}">${entryLabel}</button>
               ${switchHtml("", mod.enabled, mod.enabled ? "已开启" : "已关闭", `data-mod-toggle="${escapeHtml(id)}"`)}
             </div>
           </div>
@@ -1125,59 +2010,16 @@ function renderSettingsMain() {
       .join("");
 
     settingsMain.innerHTML = `
-      <h2 class="sec-page-title">页面管理</h2>
+      <h2 class="sec-page-title">模块与常驻</h2>
 
-      <div class="sec-label">展开面板导览样式</div>
-      <div class="sec-card">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">展开详情视图</div>
-            <div class="sec-row-desc">单页切换（默认）：单功能占满面板并带完整子视图；全功能列表：精简总览卡片</div>
-          </div>
-          <div class="theme-seg">
-            <button id="sec-layout-single" class="theme-seg-btn${layout === "single" ? " is-active" : ""}">单页切换</button>
-            <button id="sec-layout-grid" class="theme-seg-btn${layout === "grid" ? " is-active" : ""}">全功能列表</button>
-          </div>
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">底部快捷图标栏</div>
-            <div class="sec-row-desc">在单页底部页码圆点旁显示各功能模块直达图标</div>
-          </div>
-          ${switchHtml("set-show-shortcuts", showShortcuts, showShortcuts ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">隐藏左右翻页箭头</div>
-            <div class="sec-row-desc">隐藏单页两侧 ‹ › 箭头（仍支持鼠标滚轮、键盘方向键与底部圆点切换）</div>
-          </div>
-          ${switchHtml("set-hide-arrows", hideArrows, hideArrows ? "已隐藏" : "显示")}
-        </div>
-      </div>
-
-      <div class="sec-label">岛上常驻芯片</div>
+      <div class="sec-label">边缘胶囊常驻芯片</div>
       <div class="sec-card">
         ${capsuleToggleRows || `<div class="sec-row"><div class="sec-row-desc">当前暂无已开启的功能模块</div></div>`}
       </div>
 
-      <div class="sec-label">功能页面排序与入口管理（拖动左侧把手排序 · 关闭的模块零后台开销）</div>
+      <div class="sec-label">功能模块排序与开关（拖动左侧把手排序 · 灵动岛页面与胶囊芯片同步按此顺序显示）</div>
       <div class="sec-card" id="page-sort-list">${pageOrderRows}</div>
     `;
-
-    settingsMain.querySelector("#sec-layout-single")?.addEventListener("click", () => {
-      void invoke("set_island_layout", { layout: "single" });
-    });
-    settingsMain.querySelector("#sec-layout-grid")?.addEventListener("click", () => {
-      void invoke("set_island_layout", { layout: "grid" });
-    });
-    settingsMain.querySelector("#set-show-shortcuts")?.addEventListener("click", () => {
-      updateGeneralPatch({ show_page_shortcuts: !showShortcuts });
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#set-hide-arrows")?.addEventListener("click", () => {
-      updateGeneralPatch({ hide_page_arrows: !hideArrows });
-      renderSettingsMain();
-    });
 
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-cap-vis]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1271,24 +2113,6 @@ function renderSettingsMain() {
       });
     }
 
-    settingsMain.querySelectorAll<HTMLButtonElement>("[data-toggle-entry]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.toggleEntry!;
-        const mod = modMap.get(id);
-        const nextHidden = new Set(hiddenEntrySet);
-        if (nextHidden.has(id)) {
-          nextHidden.delete(id);
-        } else {
-          nextHidden.add(id);
-          if (mod?.enabled) {
-            void invoke("set_module_enabled", { moduleId: id, enabled: false });
-          }
-        }
-        updateGeneralPatch({ hidden_sidebar_modules: Array.from(nextHidden) });
-        renderSettingsView();
-      });
-    });
-
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-jump-sec]").forEach((btn) => {
       btn.addEventListener("click", () => {
         activeSection = btn.dataset.jumpSec as SettingsSectionId;
@@ -1301,21 +2125,87 @@ function renderSettingsMain() {
 
   if (activeSection === "sysinfo") {
     const mod = modMap.get("sysinfo")!;
+    if (!mod.enabled) {
+      settingsMain.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="sec-page-title">系统性能</h2>
+          <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+        </div>
+        ${renderFeatureHeaderCard(mod, "cpu")}
+        ${renderModuleDisabledHint(mod.manifest.name)}
+      `;
+      bindFeatureHeaderToggle("sysinfo");
+      return;
+    }
+
+    const sysData = (snapshot.module_data["sysinfo"] ?? mod.last_data) as SysinfoPayload | undefined;
     const intervalMs = Number(snapshot.config.modules["sysinfo"]?.settings?.interval_ms ?? 2000);
-    const capMode = (localStorage.getItem(LS_SYS_CAPSULE_MODE) || "cpu") as
-      | "cpu"
-      | "mem"
-      | "both"
-      | "rings"
-      | "net";
+    const hiddenCaps = new Set(g.capsule_hidden_modules ?? []);
+    const showInIsland = !hiddenCaps.has("sysinfo");
+    const perfStyle: PerfBarStyle = g.perf_bar_style ?? "gauges";
+    const customMetrics = (g.perf_custom_metrics ?? DEFAULT_PERF_CUSTOM_METRICS) as PerfMetricId[];
+    const metricOrder = normalizePerfMetricOrder(g.perf_metric_order);
+    const isDefaultOrder = metricOrder.every((id, idx) => id === DEFAULT_PERF_METRIC_ORDER[idx]);
+    const customSet = new Set<string>(customMetrics);
+    const metricMetaMap = new Map(PERF_METRICS.map((m) => [m.id, m]));
+
+    const styleCardsHtml = PERF_BAR_STYLES.map((st) => {
+      const selected = perfStyle === st.id;
+      const previewHtml = renderPerfBarHtml(st.id, sysData, {
+        customMetrics,
+        metricOrder,
+        isSide: false,
+        preview: true,
+      });
+      const customPanelHtml =
+        selected && st.id === "custom"
+          ? `<div class="perf-style-custom-panel">
+              <div id="perf-custom-chip-grid">${renderChipGridHtml(
+                metricOrder.map((id) => {
+                  const m = metricMetaMap.get(id)!;
+                  return {
+                    id: m.id,
+                    label: m.label,
+                    color: m.color,
+                    selected: customSet.has(m.id),
+                  };
+                })
+              )}</div>
+              <div class="np-chip-footer">
+                <span class="np-chip-hint">${
+                  customMetrics.length === 0
+                    ? "勾选指标后显示在岛上。"
+                    : "拖动调整顺序，预览显示已勾选的指标。"
+                }</span>
+                <button id="btn-perf-reset-order" class="np-btn mini" type="button" ${isDefaultOrder ? "disabled" : ""}>恢复默认顺序</button>
+              </div>
+            </div>`
+          : "";
+      return `<button class="perf-style-card${selected ? " is-selected" : ""}" type="button" data-perf-style="${st.id}">
+          <div class="perf-style-meta">
+            <span class="perf-style-name">${escapeHtml(st.label)}</span>
+            <span class="perf-style-sum">${escapeHtml(st.summary)}</span>
+          </div>
+          <div class="perf-style-preview-slot">
+            <div class="perf-style-preview-pill">${previewHtml}</div>
+          </div>
+        </button>${customPanelHtml}`;
+    }).join("");
+
+    const selectedStyleMeta = PERF_BAR_STYLES.find((s) => s.id === perfStyle);
+    const styleHintHtml =
+      selectedStyleMeta && selectedStyleMeta.hint
+        ? `<div class="perf-style-hint">${escapeHtml(selectedStyleMeta.hint)}</div>`
+        : "";
+
     settingsMain.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between">
         <h2 class="sec-page-title">系统性能</h2>
         <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
       </div>
       ${renderFeatureHeaderCard(mod, "cpu")}
-      <div class="sec-label">采样与常驻显示</div>
-      <div class="sec-card${mod.enabled ? "" : " is-disabled"}">
+      <div class="sec-label">采样设置</div>
+      <div class="sec-card">
         <div class="sec-row">
           <div>
             <div class="sec-row-title">性能采样间隔</div>
@@ -1330,21 +2220,41 @@ function renderSettingsMain() {
               .join("")}
           </div>
         </div>
+      </div>
+
+      <div class="sec-label">常驻显示</div>
+      <div class="sec-card">
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">胶囊常驻指标内容</div>
-            <div class="sec-row-desc">选择收起态胶囊优先展示 CPU、内存、三联环或网速</div>
+            <div class="sec-row-title">显示在岛上</div>
+            <div class="sec-row-desc">点击指标可展开系统性能</div>
           </div>
-          <div class="theme-seg">
-            <button class="theme-seg-btn${capMode === "cpu" ? " is-active" : ""}" data-sys-cap="cpu">仅 CPU</button>
-            <button class="theme-seg-btn${capMode === "mem" ? " is-active" : ""}" data-sys-cap="mem">仅内存</button>
-            <button class="theme-seg-btn${capMode === "both" ? " is-active" : ""}" data-sys-cap="both">CPU+内存</button>
-            <button class="theme-seg-btn${capMode === "rings" ? " is-active" : ""}" data-sys-cap="rings">三联环</button>
-            <button class="theme-seg-btn${capMode === "net" ? " is-active" : ""}" data-sys-cap="net">网速</button>
-          </div>
+          ${switchHtml("set-perf-show-island", showInIsland, showInIsland ? "已开启" : "已关闭")}
         </div>
+        ${
+          showInIsland
+            ? `<div class="perf-style-list">
+                ${styleCardsHtml}
+                ${styleHintHtml}
+              </div>`
+            : ""
+        }
       </div>
     `;
+
+    // Scale down wide style preview pills so they always fit inside the right preview slot
+    settingsMain.querySelectorAll<HTMLElement>(".perf-style-preview-slot").forEach((slot) => {
+      const pill = slot.querySelector<HTMLElement>(".perf-style-preview-pill");
+      if (!pill) return;
+      const avail = slot.clientWidth;
+      const w = pill.scrollWidth;
+      if (avail > 20 && w > avail) {
+        pill.style.transform = `scale(${(avail / w).toFixed(3)})`;
+      } else {
+        pill.style.transform = "";
+      }
+    });
+
     bindFeatureHeaderToggle("sysinfo");
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-sys-ms]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1353,17 +2263,71 @@ function renderSettingsMain() {
         showToast(`采样间隔已设为 ${ms / 1000} 秒`);
       });
     });
-    settingsMain.querySelectorAll<HTMLButtonElement>("[data-sys-cap]").forEach((btn) => {
+    settingsMain.querySelector("#set-perf-show-island")?.addEventListener("click", () => {
+      const nextHidden = new Set(g.capsule_hidden_modules ?? []);
+      if (nextHidden.has("sysinfo")) nextHidden.delete("sysinfo");
+      else nextHidden.add("sysinfo");
+      updateGeneralPatch({ capsule_hidden_modules: Array.from(nextHidden) });
+      renderSettingsMain();
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-perf-style]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        localStorage.setItem(LS_SYS_CAPSULE_MODE, btn.dataset.sysCap!);
+        if (!showInIsland) return;
+        const nextStyle = btn.dataset.perfStyle as PerfBarStyle;
+        if (!nextStyle || nextStyle === perfStyle) return;
+        updateGeneralPatch({ perf_bar_style: nextStyle });
         renderSettingsMain();
       });
+    });
+
+    const perfGridHost = settingsMain.querySelector<HTMLElement>(
+      "#perf-custom-chip-grid .np-chip-grid"
+    );
+    if (perfGridHost) {
+      bindDraggableChipGrid(perfGridHost, {
+        disabled: !showInIsland,
+        getOrder: () => metricOrder,
+        onToggle: (id) => {
+          const next = new Set(customMetrics);
+          if (next.has(id as PerfMetricId)) next.delete(id as PerfMetricId);
+          else next.add(id as PerfMetricId);
+          const orderedNext = metricOrder.filter((m) => next.has(m));
+          updateGeneralPatch({ perf_custom_metrics: orderedNext });
+          renderSettingsMain();
+        },
+        onReorder: (nextOrder) => {
+          const orderedNext = nextOrder.filter((m) => customSet.has(m)) as PerfMetricId[];
+          updateGeneralPatch({
+            perf_metric_order: nextOrder as PerfMetricId[],
+            perf_custom_metrics: orderedNext,
+          });
+          renderSettingsMain();
+        },
+      });
+    }
+    settingsMain.querySelector("#btn-perf-reset-order")?.addEventListener("click", () => {
+      const orderedNext = DEFAULT_PERF_METRIC_ORDER.filter((m) => customSet.has(m));
+      updateGeneralPatch({
+        perf_metric_order: DEFAULT_PERF_METRIC_ORDER,
+        perf_custom_metrics: orderedNext,
+      });
+      renderSettingsMain();
     });
     return;
   }
 
   if (activeSection === "wireless-battery") {
     const mod = modMap.get("wireless-battery")!;
+    if (!mod.enabled) {
+      settingsMain.innerHTML = `
+        <h2 class="sec-page-title">无线设备</h2>
+        ${renderFeatureHeaderCard(mod, "battery")}
+        ${renderModuleDisabledHint(mod.manifest.name)}
+      `;
+      bindFeatureHeaderToggle("wireless-battery");
+      return;
+    }
+
     const data = (snapshot.module_data["wireless-battery"] ?? mod.last_data) as WirelessBatteryPayload | null;
     const bw = snapshot.config.battery_widget ?? {
       location: "both" as BatteryResidentLocation,
@@ -1514,17 +2478,21 @@ function renderSettingsMain() {
               .join("")}
           </div>
         </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">任务栏环形样式显示百分比</div>
-            <div class="sec-row-desc">关闭后任务栏仅保留紧凑环形图标（悬停仍可查看完整电量与续航）</div>
-          </div>
-          ${switchHtml("set-bat-tb-pct", bw.taskbar_show_percent, bw.taskbar_show_percent ? "显示数字" : "仅图标")}
-        </div>
+        ${
+          bw.location !== "island" && bw.style === "ring"
+            ? `<div class="sec-row">
+                <div>
+                  <div class="sec-row-title">任务栏环形样式显示百分比</div>
+                  <div class="sec-row-desc">关闭后任务栏仅保留紧凑环形图标（悬停仍可查看完整电量与续航）</div>
+                </div>
+                ${switchHtml("set-bat-tb-pct", bw.taskbar_show_percent, bw.taskbar_show_percent ? "显示数字" : "仅图标")}
+              </div>`
+            : ""
+        }
       </div>
 
       <div class="sec-label">低电提醒阈值</div>
-      <div class="sec-card${mod.enabled ? "" : " is-disabled"}">
+      <div class="sec-card">
         <div class="sec-row">
           <div>
             <div class="sec-row-title">触发低电量警告与担心表情</div>
@@ -1632,66 +2600,20 @@ function renderSettingsMain() {
     return;
   }
 
-  if (activeSection === "media-smtc") {
-    const mod = modMap.get("media-smtc")!;
-    const islandLyrics = localStorage.getItem(LS_ISLAND_LYRICS) === "1";
-    const defaultSplit = localStorage.getItem(LS_DEFAULT_LYRICS_SPLIT) === "1";
-    const offset = Number(localStorage.getItem(LS_LYRIC_OFFSET) ?? "0");
-    settingsMain.innerHTML = `
-      <h2 class="sec-page-title">媒体与歌词</h2>
-      ${renderFeatureHeaderCard(mod, "music")}
-      <div class="sec-label">歌词与同步</div>
-      <div class="sec-card${mod.enabled ? "" : " is-disabled"}">
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">岛上歌词</div>
-            <div class="sec-row-desc">播放音乐时收起的胶囊滚动显示当前句歌词</div>
-          </div>
-          ${switchHtml("set-island-lyrics", islandLyrics, islandLyrics ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">展开时默认显示双栏歌词</div>
-            <div class="sec-row-desc">展开媒体页时自动在右侧展开同步滚动歌词栏</div>
-          </div>
-          ${switchHtml("set-default-split", defaultSplit, defaultSplit ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
-            <div class="sec-row-title">歌词时间偏移</div>
-            <div class="sec-row-desc">歌词和歌声对不上时微调：正数提前显示，负数延后显示</div>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px">
-            <button id="btn-lyr-dec" class="np-btn mini">-0.2s</button>
-            <strong class="np-mono" style="min-width:52px;text-align:center">${offset >= 0 ? "+" : ""}${offset.toFixed(1)}s</strong>
-            <button id="btn-lyr-inc" class="np-btn mini">+0.2s</button>
-            <button id="btn-lyr-reset" class="np-btn mini" ${Math.abs(offset) < 0.05 ? "disabled" : ""}>归零</button>
-          </div>
-        </div>
-      </div>
-    `;
-    bindFeatureHeaderToggle("media-smtc");
-    settingsMain.querySelector("#set-island-lyrics")?.addEventListener("click", () => {
-      localStorage.setItem(LS_ISLAND_LYRICS, islandLyrics ? "0" : "1");
-      renderSettingsMain();
-    });
-    settingsMain.querySelector("#set-default-split")?.addEventListener("click", () => {
-      localStorage.setItem(LS_DEFAULT_LYRICS_SPLIT, defaultSplit ? "0" : "1");
-      renderSettingsMain();
-    });
-    const setOffset = (v: number) => {
-      const clamped = Math.max(-5, Math.min(5, Math.round(v * 10) / 10));
-      localStorage.setItem(LS_LYRIC_OFFSET, String(clamped));
-      renderSettingsMain();
-    };
-    settingsMain.querySelector("#btn-lyr-dec")?.addEventListener("click", () => setOffset(offset - 0.2));
-    settingsMain.querySelector("#btn-lyr-inc")?.addEventListener("click", () => setOffset(offset + 0.2));
-    settingsMain.querySelector("#btn-lyr-reset")?.addEventListener("click", () => setOffset(0));
-    return;
-  }
-
   if (activeSection === "weather") {
     const mod = modMap.get("weather")!;
+    if (!mod.enabled) {
+      settingsMain.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="sec-page-title">天气</h2>
+          <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+        </div>
+        ${renderFeatureHeaderCard(mod, "sun")}
+        ${renderModuleDisabledHint(mod.manifest.name)}
+      `;
+      bindFeatureHeaderToggle("weather");
+      return;
+    }
     const data = (snapshot.module_data["weather"] ?? mod.last_data) as WeatherPayload | null;
     const cfgCity = String(snapshot.config.modules["weather"]?.settings?.city ?? "");
     const unit = localStorage.getItem(LS_TEMP_UNIT) === "f" ? "f" : "c";
@@ -1706,7 +2628,7 @@ function renderSettingsMain() {
       </div>
       ${renderFeatureHeaderCard(mod, "sun")}
       <div class="sec-label">单位与定位</div>
-      <div class="sec-card${mod.enabled ? "" : " is-disabled"}">
+      <div class="sec-card">
         <div class="sec-row">
           <div>
             <div class="sec-row-title">温度单位</div>
@@ -1801,6 +2723,18 @@ function renderSettingsMain() {
 
   if (activeSection === "pomodoro-focus") {
     const mod = modMap.get("pomodoro-focus")!;
+    if (!mod.enabled) {
+      settingsMain.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="sec-page-title">番茄专注</h2>
+          <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+        </div>
+        ${renderFeatureHeaderCard(mod, "timer")}
+        ${renderModuleDisabledHint(mod.manifest.name)}
+      `;
+      bindFeatureHeaderToggle("pomodoro-focus");
+      return;
+    }
     const data = (snapshot.module_data["pomodoro-focus"] ?? mod.last_data) as PomodoroFocusPayload | null;
     const s = (snapshot.config.modules["pomodoro-focus"]?.settings ?? {}) as Record<string, unknown>;
     const fMin = data?.focus_minutes ?? Number(s.focus_minutes ?? 25);
@@ -1814,7 +2748,7 @@ function renderSettingsMain() {
       ${renderFeatureHeaderCard(mod, "timer")}
 
       <div class="sec-label">番茄钟与休息计时</div>
-      <div class="sec-card${mod.enabled ? "" : " is-disabled"}">
+      <div class="sec-card">
         <div class="form-grid-2">
           <label class="num-field"><span>专注时长 (分钟)</span><input id="inp-focus-min" class="num-input" type="number" min="1" max="180" value="${fMin}" /></label>
           <label class="num-field"><span>休息时长 (分钟)</span><input id="inp-break-min" class="num-input" type="number" min="1" max="60" value="${bMin}" /></label>
@@ -1842,6 +2776,18 @@ function renderSettingsMain() {
 
   if (activeSection === "health-reminder") {
     const mod = modMap.get("health-reminder")!;
+    if (!mod.enabled) {
+      settingsMain.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="sec-page-title">健康提醒</h2>
+          <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+        </div>
+        ${renderFeatureHeaderCard(mod, "droplet")}
+        ${renderModuleDisabledHint(mod.manifest.name)}
+      `;
+      bindFeatureHeaderToggle("health-reminder");
+      return;
+    }
     const data = (snapshot.module_data["health-reminder"] ?? mod.last_data) as HealthReminderPayload | null;
     const s = (snapshot.config.modules["health-reminder"]?.settings ?? {}) as Record<string, unknown>;
     const wMin = data?.water_interval_minutes ?? Number(s.water_interval_minutes ?? 45);
@@ -1860,9 +2806,14 @@ function renderSettingsMain() {
     const parseHhmm = (val: string, fallback: number) => {
       const parts = val.split(":");
       if (parts.length !== 2) return fallback;
-      const h = Number(parts[0]);
-      const mm = Number(parts[1]);
-      return Number.isFinite(h) && Number.isFinite(mm) ? h * 60 + mm : fallback;
+      const hRaw = parts[0].trim();
+      const mRaw = parts[1].trim();
+      if (!hRaw || !mRaw) return fallback;
+      const h = Number(hRaw);
+      const mm = Number(mRaw);
+      return Number.isFinite(h) && Number.isFinite(mm)
+        ? Math.max(0, Math.min(1439, Math.round(h) * 60 + Math.round(mm)))
+        : fallback;
     };
     const anyReminder = wRem || sRem;
 
@@ -1874,59 +2825,80 @@ function renderSettingsMain() {
       ${renderFeatureHeaderCard(mod, "droplet")}
 
       <div class="sec-label">喝水与久坐提醒</div>
-      <div class="sec-card${mod.enabled ? "" : " is-disabled"}">
+      <div class="sec-card">
         <div class="sec-row">
           <div><div class="sec-row-title">喝水提醒</div><div class="sec-row-desc">点击气泡或喝水后记录一次并重新计时；达标后停止提醒</div></div>
           ${switchHtml("tog-water-rem", wRem, wRem ? "开启" : "关闭")}
         </div>
-        <div class="form-grid-2${wRem ? "" : " is-disabled"}" style="grid-template-columns:repeat(3,minmax(0,1fr))">
-          <label class="num-field"><span>提醒间隔 (分钟)</span><input id="inp-water-min" class="num-input" type="number" min="5" max="180" value="${wMin}" ${wRem ? "" : "disabled"} /></label>
-          <label class="num-field"><span>每次记录 (ml)</span><input id="inp-water-serv" class="num-input" type="number" min="50" max="1000" step="25" value="${wServ}" ${wRem ? "" : "disabled"} /></label>
-          <label class="num-field"><span>每日目标 (ml)</span><input id="inp-water-goal" class="num-input" type="number" min="500" max="6000" step="50" value="${wGoal}" ${wRem ? "" : "disabled"} /></label>
-        </div>
+        ${
+          wRem
+            ? `<div class="form-grid-2" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+                <label class="num-field"><span>提醒间隔 (分钟)</span><input id="inp-water-min" class="num-input" type="number" min="1" max="180" value="${wMin}" /></label>
+                <label class="num-field"><span>每次记录 (ml)</span><input id="inp-water-serv" class="num-input" type="number" min="50" max="1000" step="25" value="${wServ}" /></label>
+                <label class="num-field"><span>每日目标 (ml)</span><input id="inp-water-goal" class="num-input" type="number" min="500" max="6000" step="50" value="${wGoal}" /></label>
+              </div>`
+            : ""
+        }
 
         <div class="sec-row">
           <div><div class="sec-row-title">久坐提醒</div><div class="sec-row-desc">点击气泡或「起身活动」后记录一次并重新计时</div></div>
           ${switchHtml("tog-sit-rem", sRem, sRem ? "开启" : "关闭")}
         </div>
-        <div class="form-grid-2${sRem ? "" : " is-disabled"}">
-          <label class="num-field"><span>久坐时长 (分钟)</span><input id="inp-sit-min" class="num-input" type="number" min="15" max="180" value="${sMin}" ${sRem ? "" : "disabled"} /></label>
-        </div>
-      </div>
-
-      <div class="sec-label">提醒时段与午休</div>
-      <div class="sec-card${mod.enabled && anyReminder ? "" : " is-disabled"}">
-        <div class="form-grid-2">
-          <label class="num-field"><span>开始时段 (0-23 时)</span><input id="inp-rem-start" class="num-input" type="number" min="0" max="23" value="${rStart}" ${anyReminder ? "" : "disabled"} /></label>
-          <label class="num-field"><span>结束时段 (0-24 时)</span><input id="inp-rem-end" class="num-input" type="number" min="0" max="24" value="${rEnd}" ${anyReminder ? "" : "disabled"} /></label>
-        </div>
-        <div class="sec-row">
-          <div><div class="sec-row-title">午休不提醒</div><div class="sec-row-desc">午休时间内喝水和久坐都不弹提醒</div></div>
-          ${switchHtml("tog-lunch-rest", lunchRest, lunchRest ? "开启" : "关闭")}
-        </div>
         ${
-          lunchRest
+          sRem
             ? `<div class="form-grid-2">
-                <label class="num-field"><span>午休开始</span><input id="inp-lunch-start" class="num-input" type="time" value="${fmtHhmm(lStartMin)}" ${anyReminder ? "" : "disabled"} /></label>
-                <label class="num-field"><span>午休结束</span><input id="inp-lunch-end" class="num-input" type="time" value="${fmtHhmm(lEndMin)}" ${anyReminder ? "" : "disabled"} /></label>
+                <label class="num-field"><span>久坐时长 (分钟)</span><input id="inp-sit-min" class="num-input" type="number" min="1" max="180" value="${sMin}" /></label>
               </div>`
             : ""
         }
-        <div class="sec-row">
-          <div class="sec-row-desc">提醒时段和午休对喝水、久坐都生效；专注计时进行中不打扰，结束后再提醒。今日饮水 ${data?.water_ml_today ?? 0} / ${wGoal} ml · 今日起身 ${data?.stand_up_count_today ?? 0} 次</div>
-          <button id="btn-save-health" class="np-btn is-primary">保存并应用</button>
-        </div>
       </div>
+
+      ${
+        anyReminder
+          ? `<div class="sec-label">提醒时段与午休</div>
+             <div class="sec-card">
+               <div class="form-grid-2">
+                 <label class="num-field"><span>开始时段 (0-23 时)</span><input id="inp-rem-start" class="num-input" type="number" min="0" max="23" value="${rStart}" /></label>
+                 <label class="num-field"><span>结束时段 (0-24 时)</span><input id="inp-rem-end" class="num-input" type="number" min="0" max="24" value="${rEnd}" /></label>
+               </div>
+               <div class="sec-row">
+                 <div><div class="sec-row-title">午休不提醒</div><div class="sec-row-desc">午休时间内喝水和久坐都不弹提醒</div></div>
+                 ${switchHtml("tog-lunch-rest", lunchRest, lunchRest ? "开启" : "关闭")}
+               </div>
+               ${
+                 lunchRest
+                   ? `<div class="form-grid-2">
+                       <label class="num-field"><span>午休开始</span><input id="inp-lunch-start" class="num-input" type="time" value="${fmtHhmm(lStartMin)}" /></label>
+                       <label class="num-field"><span>午休结束</span><input id="inp-lunch-end" class="num-input" type="time" value="${fmtHhmm(lEndMin)}" /></label>
+                     </div>`
+                   : ""
+               }
+               <div class="sec-row">
+                 <div class="sec-row-desc">提醒时段和午休对喝水、久坐都生效；专注计时进行中不打扰，结束后再提醒。今日饮水 ${data?.water_ml_today ?? 0} / ${wGoal} ml · 今日起身 ${data?.stand_up_count_today ?? 0} 次</div>
+                 <button id="btn-save-health" class="np-btn is-primary">保存并应用</button>
+               </div>
+             </div>`
+          : ""
+      }
     `;
     bindFeatureHeaderToggle("health-reminder");
 
+    const numVal = (sel: string, fallback: number) => {
+      const el = settingsMain.querySelector<HTMLInputElement>(sel);
+      if (!el) return fallback;
+      const raw = el.value.trim();
+      if (!raw) return fallback;
+      const v = Number(raw);
+      return Number.isFinite(v) ? Math.max(0, Math.round(v)) : fallback;
+    };
+
     const saveAllHealth = (rerenderAfter = false) => {
-      const waterMins = Number((settingsMain.querySelector("#inp-water-min") as HTMLInputElement).value);
-      const sedentaryMins = Number((settingsMain.querySelector("#inp-sit-min") as HTMLInputElement).value);
-      const waterServingMl = Number((settingsMain.querySelector("#inp-water-serv") as HTMLInputElement).value);
-      const waterGoalMl = Number((settingsMain.querySelector("#inp-water-goal") as HTMLInputElement).value);
-      const remindStartHour = Number((settingsMain.querySelector("#inp-rem-start") as HTMLInputElement).value);
-      const remindEndHour = Number((settingsMain.querySelector("#inp-rem-end") as HTMLInputElement).value);
+      const waterMins = numVal("#inp-water-min", wMin);
+      const sedentaryMins = numVal("#inp-sit-min", sMin);
+      const waterServingMl = numVal("#inp-water-serv", wServ);
+      const waterGoalMl = numVal("#inp-water-goal", wGoal);
+      const remindStartHour = numVal("#inp-rem-start", rStart);
+      const remindEndHour = numVal("#inp-rem-end", rEnd);
       const lunchStartInput = settingsMain.querySelector<HTMLInputElement>("#inp-lunch-start");
       const lunchEndInput = settingsMain.querySelector<HTMLInputElement>("#inp-lunch-end");
       const lunchStartMin = lunchStartInput ? parseHhmm(lunchStartInput.value, lStartMin) : lStartMin;
@@ -1944,10 +2916,14 @@ function renderSettingsMain() {
         lunchRestEnabled: lunchRest,
         lunchStartMin,
         lunchEndMin,
-      }).then(() => {
-        if (rerenderAfter) renderSettingsMain();
-      });
-      showToast("健康提醒参数已保存");
+      })
+        .then(() => {
+          showToast("健康提醒参数已保存");
+          if (rerenderAfter) renderSettingsMain();
+        })
+        .catch((err) => {
+          showToast(`保存失败: ${String(err)}`);
+        });
     };
 
     settingsMain.querySelector("#tog-water-rem")?.addEventListener("click", () => {
@@ -1962,21 +2938,60 @@ function renderSettingsMain() {
       lunchRest = !lunchRest;
       saveAllHealth(true);
     });
+    [
+      "#inp-water-min",
+      "#inp-water-serv",
+      "#inp-water-goal",
+      "#inp-sit-min",
+      "#inp-rem-start",
+      "#inp-rem-end",
+      "#inp-lunch-start",
+      "#inp-lunch-end",
+    ].forEach((sel) => {
+      settingsMain.querySelector(sel)?.addEventListener("change", () => saveAllHealth(false));
+    });
     settingsMain.querySelector("#btn-save-health")?.addEventListener("click", () => saveAllHealth(false));
     return;
   }
 
   if (activeSection === "clipboard-shelf") {
     const mod = modMap.get("clipboard-shelf")!;
+    if (!mod.enabled) {
+      settingsMain.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <h2 class="sec-page-title">剪贴板与暂存架</h2>
+          <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+        </div>
+        ${renderFeatureHeaderCard(mod, "clipboard")}
+        ${renderModuleDisabledHint(mod.manifest.name)}
+      `;
+      bindFeatureHeaderToggle("clipboard-shelf");
+      return;
+    }
     const data = (snapshot.module_data["clipboard-shelf"] ?? mod.last_data) as ClipboardShelfPayload | null;
+    const clipLayout: ClipboardShelfLayout =
+      snapshot.config.general.clipboard_shelf_layout ?? "vertical";
     settingsMain.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between">
         <h2 class="sec-page-title">剪贴板与暂存架</h2>
         <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
       </div>
       ${renderFeatureHeaderCard(mod, "clipboard")}
+      <div class="sec-label">面板排版</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">暂存架与剪贴板排列方式</div>
+            <div class="sec-row-desc">在灵动岛单页内同屏展示文件暂存架与剪贴板历史，可切换上下或左右分栏</div>
+          </div>
+          <div class="theme-seg">
+            <button class="theme-seg-btn${clipLayout === "vertical" ? " is-active" : ""}" data-clip-layout="vertical">上下（暂存架在上）</button>
+            <button class="theme-seg-btn${clipLayout === "horizontal" ? " is-active" : ""}" data-clip-layout="horizontal">左右（左暂存右剪贴）</button>
+          </div>
+        </div>
+      </div>
       <div class="sec-label">数据管理</div>
-      <div class="sec-card${mod.enabled ? "" : " is-disabled"}">
+      <div class="sec-card">
         <div class="sec-row">
           <div>
             <div class="sec-row-title">剪贴板历史 (${data?.clips.length ?? 0} 条)</div>
@@ -1994,6 +3009,15 @@ function renderSettingsMain() {
       </div>
     `;
     bindFeatureHeaderToggle("clipboard-shelf");
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-clip-layout]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.clipLayout as ClipboardShelfLayout;
+        if (!next || next === clipLayout) return;
+        updateGeneralPatch({ clipboard_shelf_layout: next });
+        showToast(next === "vertical" ? "已切换为上下排版" : "已切换为左右排版");
+        renderSettingsMain();
+      });
+    });
     settingsMain.querySelector("#btn-sec-clear-clips")?.addEventListener("click", () => {
       void invoke("clipboard_clear_recent");
       showToast("已清空未置顶剪贴板记录");
@@ -2005,7 +3029,1181 @@ function renderSettingsMain() {
     return;
   }
 
+  if (activeSection === "ai-quota") {
+    const mod = modMap.get("ai-quota")!;
+    const payload = (snapshot.module_data["ai-quota"] ?? mod.last_data) as AiQuotaPayload | null;
+    const accounts: AiQuotaAccountDto[] = payload?.accounts ?? [];
+    const selectedId = payload?.selected_id ?? "";
+
+    const providerGroups = [
+      { label: "本机 / CLI 零配置", ids: ["codex", "claude", "kimi", "kiro", "antigravity"] },
+      { label: "官方 API Key / 订阅计划", ids: ["deepseek", "opencode_go", "minimax", "glm"] },
+      { label: "中转站 / 兼容接口", ids: ["relay_auto", "new_api", "one_api", "sub2api", "relay_general", "relay_custom"] },
+      { label: "浏览器 OAuth / Cookie", ids: ["workbuddy", "grok_bot", "gemini", "doubao"] },
+    ];
+
+    const renderAddForm = (): string => {
+      if (!aiAddOpen) return "";
+      const p = aiSelectedProvider;
+      const meta = getAiProviderMeta(p);
+      const isLocal = ["codex", "claude", "kimi", "kiro", "antigravity"].includes(p);
+      const isRegionPlan = p === "minimax" || p === "glm";
+      const isApi = p === "deepseek" || p === "opencode_go" || isRegionPlan;
+      const isRelay = ["relay_auto", "new_api", "one_api", "sub2api", "relay_general", "relay_custom"].includes(p);
+      const isOauth = p === "workbuddy" || p === "grok_bot";
+
+      let fieldsHtml = "";
+      if (isLocal) {
+        fieldsHtml = `
+          <div class="sec-row-desc">${escapeHtml(meta.hint)}</div>
+          <div class="ai-form-row">
+            <span class="ai-form-label">路径覆盖（可选，留空自动识别本机默认位置）</span>
+            <input id="ai-add-source" class="np-input" placeholder="留空自动识别" />
+          </div>
+          ${
+            p === "claude"
+              ? `<div style="display:flex;gap:8px;align-items:center">
+                  <button type="button" id="btn-ai-claude-hook" class="np-btn mini">安装 Claude Code 状态栏采集脚本</button>
+                  <span class="sec-hint">不联网，仅写入 ~/.claude/settings.json 的 statusLine</span>
+                </div>`
+              : ""
+          }
+        `;
+      } else if (isApi) {
+        fieldsHtml = `
+          ${
+            isRegionPlan
+              ? `<div class="ai-form-row">
+                  <span class="ai-form-label">区域站点</span>
+                  <select id="ai-add-region" class="np-input">
+                    <option value="cn">国内版 (CN)</option>
+                    <option value="global">国际版 (Global)</option>
+                  </select>
+                </div>`
+              : ""
+          }
+          <div class="ai-form-row">
+            <span class="ai-form-label">API Key（使用 Windows DPAPI 加密存放在本地）</span>
+            <input id="ai-add-key" type="password" class="np-input" placeholder="sk-..." />
+          </div>
+        `;
+      } else if (isRelay) {
+        fieldsHtml = `
+          <div class="ai-form-row">
+            <span class="ai-form-label">中转站 Base URL</span>
+            <input id="ai-add-baseurl" class="np-input" placeholder="https://api.example.com" />
+          </div>
+          <div class="ai-form-row">
+            <span class="ai-form-label">${p === "new_api" ? "API Key（或留空改用下方 Access Token + User ID）" : "API Key"}</span>
+            <input id="ai-add-key" type="password" class="np-input" placeholder="sk-..." />
+          </div>
+          ${
+            p === "new_api"
+              ? `<div class="form-grid-2" style="padding:2px 0">
+                  <div class="ai-form-row">
+                    <span class="ai-form-label">Access Token（可选）</span>
+                    <input id="ai-add-acctok" type="password" class="np-input" placeholder="用户 Token" />
+                  </div>
+                  <div class="ai-form-row">
+                    <span class="ai-form-label">User ID（New-Api-User）</span>
+                    <input id="ai-add-uid" class="np-input" placeholder="例如 1" />
+                  </div>
+                </div>`
+              : ""
+          }
+          ${
+            p === "relay_custom"
+              ? `<div class="form-grid-2" style="padding:2px 0">
+                  <div class="ai-form-row">
+                    <span class="ai-form-label">完整请求 URL（支持 {{baseUrl}} {{apiKey}}）</span>
+                    <input id="ai-add-url" class="np-input" placeholder="{{baseUrl}}/v1/quota" />
+                  </div>
+                  <div class="ai-form-row">
+                    <span class="ai-form-label">请求方式 / 单位</span>
+                    <div style="display:flex;gap:6px">
+                      <select id="ai-add-method" class="np-input" style="width:90px"><option value="GET">GET</option><option value="POST">POST</option></select>
+                      <input id="ai-add-unit" class="np-input" value="USD" placeholder="USD / CNY" />
+                    </div>
+                  </div>
+                  <div class="ai-form-row">
+                    <span class="ai-form-label">剩余额度 JSON 点路径</span>
+                    <input id="ai-add-rempath" class="np-input" placeholder="data.remaining" />
+                  </div>
+                  <div class="ai-form-row">
+                    <span class="ai-form-label">总额度 JSON 点路径（可选）</span>
+                    <input id="ai-add-totpath" class="np-input" placeholder="data.total" />
+                  </div>
+                </div>`
+              : ""
+          }
+        `;
+      } else if (isOauth) {
+        fieldsHtml = `
+          <div class="sec-row-desc">${escapeHtml(meta.hint)}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" id="btn-ai-oauth-start" class="np-btn is-primary" ${aiOauthBusy ? "disabled" : ""}>
+              ${aiOauthBusy ? "等待浏览器完成授权…" : "打开浏览器 OAuth 登录"}
+            </button>
+            <button type="button" id="btn-ai-local-import" class="np-btn" ${aiBusy ? "disabled" : ""}>尝试导入本机客户端凭证</button>
+          </div>
+        `;
+      } else if (p === "gemini") {
+        fieldsHtml = `
+          <div class="ai-form-row">
+            <span class="ai-form-label">Google 邮箱</span>
+            <input id="ai-add-email" class="np-input" placeholder="you@gmail.com" />
+          </div>
+          <div class="ai-form-row">
+            <span class="ai-form-label">Cookie（从 gemini.google.com/usage 请求头复制，含 SID / __Secure-1PSID）</span>
+            <textarea id="ai-add-cookie" class="ai-textarea" placeholder="SID=...; __Secure-1PSID=..."></textarea>
+          </div>
+        `;
+      } else if (p === "doubao") {
+        fieldsHtml = `
+          <div style="display:flex;gap:8px;align-items:center">
+            <button type="button" id="btn-ai-doubao-local" class="np-btn is-primary" ${aiBusy ? "disabled" : ""}>一键从本地豆包客户端导入</button>
+            <span class="sec-hint">自动读取本地豆包客户端登录 Cookie（DPAPI 解密）</span>
+          </div>
+          <div class="ai-form-row">
+            <span class="ai-form-label">或手动粘贴豆包 Cookie（含 sessionid=...）</span>
+            <textarea id="ai-add-cookie" class="ai-textarea" placeholder="sessionid=..."></textarea>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="sec-card" style="padding:12px 14px;gap:10px;border-color:var(--np-accent-border)">
+          <div class="row-between">
+            <strong style="font-size:13px">添加 AI 额度账号</strong>
+            <button type="button" id="btn-ai-add-cancel" class="np-btn mini">收起</button>
+          </div>
+          <div class="form-grid-2" style="padding:0">
+            <div class="ai-form-row">
+              <span class="ai-form-label">服务商 / 协议</span>
+              <select id="ai-add-provider" class="np-input">
+                ${providerGroups
+                  .map(
+                    (grp) => `<optgroup label="${grp.label}">${grp.ids
+                      .map((id) => {
+                        const label = id === "relay_auto" ? "中转站自动识别协议" : getAiProviderMeta(id).name;
+                        return `<option value="${id}"${p === id ? " selected" : ""}>${label}</option>`;
+                      })
+                      .join("")}</optgroup>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            <div class="ai-form-row">
+              <span class="ai-form-label">自定义备注名（可选）</span>
+              <input id="ai-add-alias" class="np-input" placeholder="默认使用服务商/站点名" />
+            </div>
+          </div>
+          ${fieldsHtml}
+          ${
+            !isOauth
+              ? `<div style="display:flex;justify-content:flex-end;gap:8px">
+                  <button type="button" id="btn-ai-add-submit" class="np-btn is-primary" ${aiBusy ? "disabled" : ""}>${aiBusy ? "连接中…" : "确认添加并刷新"}</button>
+                </div>`
+              : ""
+          }
+        </div>
+      `;
+    };
+
+    const discoveredHtml =
+      aiDiscovered.length > 0
+        ? `<div class="sec-label">本机已识别账号 (${aiDiscovered.length})</div>
+           <div class="sec-card">
+             ${aiDiscovered
+               .map((d, idx) => {
+                 const meta = getAiProviderMeta(d.provider);
+                 return `
+                   <div class="ai-disc-item">
+                     <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                       <span style="color:${meta.brandColor};display:inline-flex">${aiProviderIcon(d.provider, "layers", 16)}</span>
+                       <div style="min-width:0">
+                         <div class="sec-row-title">${escapeHtml(meta.name)} · ${escapeHtml(d.alias)}</div>
+                         <div class="sec-row-desc">${escapeHtml(d.detail)}</div>
+                       </div>
+                     </div>
+                     <button type="button" class="np-btn mini${d.already_added ? "" : " is-primary"}" data-disc-add="${idx}" ${d.already_added ? "disabled" : ""}>${d.already_added ? "已添加" : "＋ 添加"}</button>
+                   </div>
+                 `;
+               })
+               .join("")}
+           </div>`
+        : "";
+
+    const accountsHtml =
+      accounts.length === 0
+        ? `<div class="sec-card"><div class="sec-row"><div class="sec-row-desc">暂无监控账号，点击上方「＋ 添加账号」或「一键识别本机账号」开始使用</div></div></div>`
+        : accounts
+            .map((acc) => {
+              const meta = getAiProviderMeta(acc.provider);
+              const col = aiAccentColor(acc.provider, acc.accent);
+              const expanded = aiExpandedIds.has(acc.id);
+              const snap = acc.snapshot;
+              const isRelay = ["new_api", "one_api", "sub2api", "relay_general", "relay_custom"].includes(acc.provider);
+              let summaryBadge = "等待刷新";
+              if (!acc.enabled) summaryBadge = "已暂停";
+              else if (acc.refreshing) summaryBadge = "更新中…";
+              else if (acc.status === "needs_auth") summaryBadge = "需要重新授权";
+              else if (acc.error) summaryBadge = acc.error;
+              else if (snap?.wallet?.balances?.length) summaryBadge = `${snap.wallet.balances[0].total.toFixed(2)} ${snap.wallet.balances[0].currency}`;
+              else if (snap?.credits) summaryBadge = `${snap.credits.remaining.toFixed(0)} Credits`;
+              else if (snap?.relay?.amounts?.length) {
+                const a = snap.relay.amounts[0];
+                summaryBadge = a.unlimited ? "无限配额" : `${(a.remaining ?? 0).toFixed(2)} ${a.unit}`;
+              } else if (snap?.windows?.length) {
+                summaryBadge = snap.windows
+                  .slice(0, 2)
+                  .map((w) => `${w.label} ${Math.round(w.remaining)}%`)
+                  .join(" · ");
+              }
+
+              const detailBars = snap
+                ? [
+                    ...snap.windows.map((w) => {
+                      const pct = Math.max(0, Math.min(100, w.remaining));
+                      const valStr = w.amount ? `${Math.round(w.amount.remaining)} / ${Math.round(w.amount.limit)}` : `${Math.round(pct)}%`;
+                      return `<div style="display:flex;flex-direction:column;gap:3px">
+                        <div class="row-between" style="font-size:11px"><span>${escapeHtml(w.label)}</span><strong class="np-mono">${valStr}</strong></div>
+                        <div class="ai-bar-track"><div class="ai-bar-fill" style="width:${pct}%;background:${col}"></div></div>
+                      </div>`;
+                    }),
+                    ...snap.extra.map((w) => {
+                      const pct = Math.max(0, Math.min(100, w.remaining));
+                      return `<div style="display:flex;flex-direction:column;gap:3px">
+                        <div class="row-between" style="font-size:11px"><span class="muted">${escapeHtml(w.label)}</span><strong class="np-mono">${Math.round(pct)}%</strong></div>
+                        <div class="ai-bar-track"><div class="ai-bar-fill" style="width:${pct}%;background:${col}99"></div></div>
+                      </div>`;
+                    }),
+                  ].join("")
+                : "";
+
+              const bodyHtml = expanded
+                ? `<div class="ai-acc-body">
+                    <div class="form-grid-2" style="padding:0">
+                      <div class="ai-form-row">
+                        <span class="ai-form-label">显示别名</span>
+                        <div style="display:flex;gap:6px">
+                          <input class="np-input" data-ai-alias-input="${escapeHtml(acc.id)}" value="${escapeHtml(acc.alias)}" />
+                          <button type="button" class="np-btn mini" data-ai-alias-save="${escapeHtml(acc.id)}">保存</button>
+                        </div>
+                      </div>
+                      <div style="display:flex;align-items:flex-end;gap:10px;justify-content:flex-end">
+                        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px">
+                          <span>监控</span>
+                          ${switchHtml("", acc.enabled, acc.enabled ? "开启" : "暂停", `data-ai-enable="${escapeHtml(acc.id)}"`)}
+                        </label>
+                        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px">
+                          <span>常驻胶囊</span>
+                          ${switchHtml("", acc.pinned, acc.pinned ? "常驻" : "隐藏", `data-ai-pin="${escapeHtml(acc.id)}"`)}
+                        </label>
+                      </div>
+                    </div>
+                    ${detailBars}
+                    <div class="row-between">
+                      <span class="ai-form-label">配色</span>
+                      <div class="ai-swatch-row">
+                        ${AI_ACCENTS.map((sw) => {
+                          const c = sw.color || meta.brandColor;
+                          return `<button type="button" class="ai-swatch-dot${acc.accent === sw.id ? " is-active" : ""}" style="background:${c}" title="${sw.name}" data-ai-accent="${escapeHtml(acc.id)}" data-accent-val="${sw.id}"></button>`;
+                        }).join("")}
+                      </div>
+                    </div>
+                    ${
+                      isRelay
+                        ? `<div class="row-between">
+                            <span class="ai-form-label">中转图标</span>
+                            <div class="ai-swatch-row">
+                              ${AI_RELAY_ICONS.map(
+                                (ri) => `<button type="button" class="np-btn mini${acc.relay_icon === ri.id ? " is-primary" : ""}" title="${ri.name}" data-ai-ricon="${escapeHtml(acc.id)}" data-ricon-val="${ri.id}">${aiProviderIcon(acc.provider, ri.id, 12)}</button>`
+                              ).join("")}
+                            </div>
+                          </div>`
+                        : ""
+                    }
+                    <div class="row-between">
+                      <div style="display:flex;gap:6px">
+                        <button type="button" class="np-btn mini" data-ai-select="${escapeHtml(acc.id)}" ${selectedId === acc.id ? "disabled" : ""}>${selectedId === acc.id ? "当前选中" : "设为当前"}</button>
+                        <button type="button" class="np-btn mini" data-ai-refresh-one="${escapeHtml(acc.id)}">刷新此账号</button>
+                      </div>
+                      <button type="button" class="np-btn mini" style="color:var(--np-warn)" data-ai-remove="${escapeHtml(acc.id)}">移除账号</button>
+                    </div>
+                  </div>`
+                : "";
+
+              return `
+                <div class="ai-acc-card" data-ai-sort-id="${escapeHtml(acc.id)}">
+                  <div class="ai-acc-head" data-ai-expand="${escapeHtml(acc.id)}">
+                    <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                      <span class="drag-handle" title="拖动排序">${icon("grip", 13)}</span>
+                      <span style="color:${col};display:inline-flex">${aiProviderIcon(acc.provider, acc.relay_icon, 16)}</span>
+                      <div style="min-width:0">
+                        <div class="sec-row-title">${escapeHtml(acc.alias)} <span class="np-mono muted" style="font-size:10px">${escapeHtml(meta.name)}</span></div>
+                        <div class="sec-row-desc" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px">${escapeHtml(summaryBadge)}</div>
+                      </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                      ${acc.pinned ? `<span class="np-tag is-live">常驻</span>` : ""}
+                      <span class="np-btn mini">${expanded ? "收起" : "详情"}</span>
+                    </div>
+                  </div>
+                  ${bodyHtml}
+                </div>
+              `;
+            })
+            .join("");
+
+    settingsMain.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 class="sec-page-title">AI 额度监控</h2>
+        <span id="sec-toast" class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(settingsToast)}</span>
+      </div>
+      ${renderFeatureHeaderCard(mod, "spark")}
+      <div class="ai-toolbar">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" id="btn-ai-toggle-add" class="np-btn is-primary">＋ 添加账号</button>
+          <button type="button" id="btn-ai-discover" class="np-btn" ${aiBusy ? "disabled" : ""}>${aiBusy ? "识别中…" : "一键识别本机账号"}</button>
+          <button type="button" id="btn-ai-claude-quick" class="np-btn">安装 Claude Code 状态栏</button>
+        </div>
+        <button type="button" id="btn-ai-refresh-all" class="np-btn">${icon("refresh", 12)} 刷新全部额度</button>
+      </div>
+      ${renderAddForm()}
+      ${discoveredHtml}
+      <div class="sec-label">已接入账号 (${accounts.length})</div>
+      <div style="display:flex;flex-direction:column;gap:8px">${accountsHtml}</div>
+    `;
+
+    bindFeatureHeaderToggle("ai-quota");
+
+    settingsMain.querySelector("#btn-ai-toggle-add")?.addEventListener("click", () => {
+      aiAddOpen = !aiAddOpen;
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#btn-ai-add-cancel")?.addEventListener("click", () => {
+      aiAddOpen = false;
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#btn-ai-refresh-all")?.addEventListener("click", () => {
+      void invoke("ai_quota_refresh", { accountId: null });
+      showToast("正在刷新全部 AI 额度…");
+    });
+    settingsMain.querySelector("#btn-ai-discover")?.addEventListener("click", async () => {
+      aiBusy = true;
+      renderSettingsMain();
+      try {
+        aiDiscovered = await invoke<AiQuotaDiscoveredDto[]>("ai_quota_discover");
+        showToast(aiDiscovered.length > 0 ? `已识别 ${aiDiscovered.length} 个本机账号` : "未检测到本机可用 AI 凭证");
+      } catch (e) {
+        showToast(`识别失败: ${String(e)}`);
+      } finally {
+        aiBusy = false;
+        renderSettingsMain();
+      }
+    });
+    settingsMain.querySelector("#btn-ai-claude-quick")?.addEventListener("click", async () => {
+      try {
+        const msg = await invoke<string>("ai_quota_install_claude_hook", { configDir: null });
+        showToast(msg);
+      } catch (e) {
+        showToast(`安装失败: ${String(e)}`);
+      }
+    });
+    settingsMain.querySelector("#btn-ai-claude-hook")?.addEventListener("click", async () => {
+      try {
+        const msg = await invoke<string>("ai_quota_install_claude_hook", { configDir: null });
+        showToast(msg);
+      } catch (e) {
+        showToast(`安装失败: ${String(e)}`);
+      }
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-disc-add]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.dataset.discAdd);
+        const item = aiDiscovered[idx];
+        if (!item) return;
+        aiBusy = true;
+        renderSettingsMain();
+        try {
+          await invoke("ai_quota_add_account", {
+            input: {
+              provider: item.provider,
+              alias: item.alias,
+              source: item.source,
+              slot: item.slot,
+            },
+          });
+          item.already_added = true;
+          showToast(`已添加 ${item.alias}`);
+        } catch (e) {
+          showToast(`添加失败: ${String(e)}`);
+        } finally {
+          aiBusy = false;
+          renderSettingsMain();
+        }
+      });
+    });
+
+    settingsMain.querySelector<HTMLSelectElement>("#ai-add-provider")?.addEventListener("change", (e) => {
+      aiSelectedProvider = (e.target as HTMLSelectElement).value;
+      renderSettingsMain();
+    });
+
+    settingsMain.querySelector("#btn-ai-oauth-start")?.addEventListener("click", async () => {
+      const alias = settingsMain.querySelector<HTMLInputElement>("#ai-add-alias")?.value.trim();
+      aiOauthBusy = true;
+      renderSettingsMain();
+      try {
+        await invoke("ai_quota_start_oauth", {
+          provider: aiSelectedProvider,
+          alias: alias || null,
+        });
+        aiAddOpen = false;
+        showToast("OAuth 登录成功，正在拉取额度");
+      } catch (e) {
+        showToast(`OAuth 失败: ${String(e)}`);
+      } finally {
+        aiOauthBusy = false;
+        renderSettingsMain();
+      }
+    });
+
+    settingsMain.querySelector("#btn-ai-local-import")?.addEventListener("click", async () => {
+      const alias = settingsMain.querySelector<HTMLInputElement>("#ai-add-alias")?.value.trim();
+      aiBusy = true;
+      renderSettingsMain();
+      try {
+        await invoke("ai_quota_add_account", {
+          input: { provider: aiSelectedProvider, alias: alias || undefined },
+        });
+        aiAddOpen = false;
+        showToast("已从本机客户端导入");
+      } catch (e) {
+        showToast(`导入失败: ${String(e)}`);
+      } finally {
+        aiBusy = false;
+        renderSettingsMain();
+      }
+    });
+
+    settingsMain.querySelector("#btn-ai-doubao-local")?.addEventListener("click", async () => {
+      const alias = settingsMain.querySelector<HTMLInputElement>("#ai-add-alias")?.value.trim();
+      aiBusy = true;
+      renderSettingsMain();
+      try {
+        await invoke("ai_quota_add_account", {
+          input: { provider: "doubao", import_local: true, alias: alias || undefined },
+        });
+        aiAddOpen = false;
+        showToast("已导入本地豆包登录态");
+      } catch (e) {
+        showToast(`导入失败: ${String(e)}`);
+      } finally {
+        aiBusy = false;
+        renderSettingsMain();
+      }
+    });
+
+    settingsMain.querySelector("#btn-ai-add-submit")?.addEventListener("click", async () => {
+      const alias = settingsMain.querySelector<HTMLInputElement>("#ai-add-alias")?.value.trim();
+      const input: Record<string, unknown> = {
+        provider: aiSelectedProvider,
+        alias: alias || undefined,
+        source: settingsMain.querySelector<HTMLInputElement>("#ai-add-source")?.value.trim() || undefined,
+        region: settingsMain.querySelector<HTMLSelectElement>("#ai-add-region")?.value || undefined,
+        api_key: settingsMain.querySelector<HTMLInputElement>("#ai-add-key")?.value.trim() || undefined,
+        base_url: settingsMain.querySelector<HTMLInputElement>("#ai-add-baseurl")?.value.trim() || undefined,
+        access_token: settingsMain.querySelector<HTMLInputElement>("#ai-add-acctok")?.value.trim() || undefined,
+        user_id: settingsMain.querySelector<HTMLInputElement>("#ai-add-uid")?.value.trim() || undefined,
+        url: settingsMain.querySelector<HTMLInputElement>("#ai-add-url")?.value.trim() || undefined,
+        method: settingsMain.querySelector<HTMLSelectElement>("#ai-add-method")?.value || undefined,
+        unit: settingsMain.querySelector<HTMLInputElement>("#ai-add-unit")?.value.trim() || undefined,
+        remaining_path: settingsMain.querySelector<HTMLInputElement>("#ai-add-rempath")?.value.trim() || undefined,
+        total_path: settingsMain.querySelector<HTMLInputElement>("#ai-add-totpath")?.value.trim() || undefined,
+        email: settingsMain.querySelector<HTMLInputElement>("#ai-add-email")?.value.trim() || undefined,
+        cookie: settingsMain.querySelector<HTMLTextAreaElement>("#ai-add-cookie")?.value.trim() || undefined,
+      };
+      aiBusy = true;
+      renderSettingsMain();
+      try {
+        await invoke("ai_quota_add_account", { input });
+        aiAddOpen = false;
+        showToast("已添加账号并开始同步");
+      } catch (e) {
+        showToast(`添加失败: ${String(e)}`);
+      } finally {
+        aiBusy = false;
+        renderSettingsMain();
+      }
+    });
+
+    settingsMain.querySelectorAll<HTMLElement>("[data-ai-expand]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if ((e.target as HTMLElement).closest(".drag-handle")) return;
+        const id = el.dataset.aiExpand!;
+        if (aiExpandedIds.has(id)) aiExpandedIds.delete(id);
+        else aiExpandedIds.add(id);
+        renderSettingsMain();
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-alias-save]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiAliasSave!;
+        const val = settingsMain.querySelector<HTMLInputElement>(`[data-ai-alias-input="${id}"]`)?.value.trim();
+        if (val) {
+          void invoke("ai_quota_update_account", { id, patch: { alias: val } });
+          showToast("已更新备注名");
+        }
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-enable]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiEnable!;
+        const acc = accounts.find((a) => a.id === id);
+        if (acc) {
+          void invoke("ai_quota_update_account", { id, patch: { enabled: !acc.enabled } });
+        }
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-pin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiPin!;
+        const acc = accounts.find((a) => a.id === id);
+        if (acc) {
+          void invoke("ai_quota_update_account", { id, patch: { pinned: !acc.pinned } });
+        }
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-accent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiAccent!;
+        const accent = btn.dataset.accentVal!;
+        void invoke("ai_quota_update_account", { id, patch: { accent } });
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-ricon]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiRicon!;
+        const relay_icon = btn.dataset.riconVal!;
+        void invoke("ai_quota_update_account", { id, patch: { relay_icon } });
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-select]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiSelect!;
+        void invoke("ai_quota_select_account", { id });
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-refresh-one]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiRefreshOne!;
+        void invoke("ai_quota_refresh", { accountId: id });
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ai-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.aiRemove!;
+        void invoke("ai_quota_remove_account", { id });
+        showToast("已移除账号及本地加密凭证");
+      });
+    });
+
+    const aiSortRows = Array.from(settingsMain.querySelectorAll<HTMLElement>(".ai-acc-card[data-ai-sort-id]"));
+    let aiDragState: {
+      srcId: string;
+      srcEl: HTMLElement;
+      startY: number;
+      active: boolean;
+      dropTargetId: string | null;
+      dropAfter: boolean;
+    } | null = null;
+
+    const onAiMove = (e: PointerEvent) => {
+      if (!aiDragState) return;
+      if (!aiDragState.active) {
+        if (Math.abs(e.clientY - aiDragState.startY) < 4) return;
+        aiDragState.active = true;
+        aiDragState.srcEl.classList.add("is-dragging");
+      }
+      for (const r of aiSortRows) r.classList.remove("drop-before", "drop-after");
+      aiDragState.dropTargetId = null;
+      for (const r of aiSortRows) {
+        const rect = r.getBoundingClientRect();
+        if (e.clientY >= rect.top && e.clientY <= rect.bottom) {
+          const tid = r.dataset.aiSortId!;
+          if (tid !== aiDragState.srcId) {
+            const after = e.clientY > rect.top + rect.height * 0.5;
+            aiDragState.dropTargetId = tid;
+            aiDragState.dropAfter = after;
+            r.classList.add(after ? "drop-after" : "drop-before");
+          }
+          break;
+        }
+      }
+    };
+
+    const onAiUp = () => {
+      window.removeEventListener("pointermove", onAiMove);
+      window.removeEventListener("pointerup", onAiUp);
+      window.removeEventListener("pointercancel", onAiUp);
+      if (!aiDragState) return;
+      const { active, srcId, dropTargetId, dropAfter } = aiDragState;
+      aiDragState = null;
+      for (const r of aiSortRows) r.classList.remove("is-dragging", "drop-before", "drop-after");
+      if (active && dropTargetId && dropTargetId !== srcId) {
+        const ids = accounts.map((a) => a.id).filter((x) => x !== srcId);
+        let idx = ids.indexOf(dropTargetId);
+        if (idx >= 0) {
+          if (dropAfter) idx += 1;
+          ids.splice(idx, 0, srcId);
+          void invoke("ai_quota_reorder_accounts", { ids });
+        }
+      }
+    };
+
+    for (const card of aiSortRows) {
+      const handle = card.querySelector<HTMLElement>(".drag-handle");
+      handle?.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const srcId = card.dataset.aiSortId;
+        if (!srcId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        aiDragState = {
+          srcId,
+          srcEl: card,
+          startY: e.clientY,
+          active: false,
+          dropTargetId: null,
+          dropAfter: false,
+        };
+        window.addEventListener("pointermove", onAiMove);
+        window.addEventListener("pointerup", onAiUp);
+        window.addEventListener("pointercancel", onAiUp);
+      });
+    }
+    return;
+  }
+
+  if (activeSection === "live-pay") {
+    const mod = modMap.get("live-pay");
+    if (!mod) return;
+    const saved = (snapshot.config.modules["live-pay"]?.settings ?? {}) as Partial<{
+      monthly_salary: number;
+      work_start: string;
+      work_end: string;
+      breaks: LivePayBreakDto[];
+      work_days: number[];
+      pinned_show: "amount" | "countdown" | "rotate";
+    }>;
+    const lp = snapshot.module_data["live-pay"] as LivePayPayload | undefined;
+    const salary = Number(saved.monthly_salary ?? lp?.monthly_salary ?? 0);
+    const workStart = saved.work_start ?? lp?.work_start ?? "09:00";
+    const workEnd = saved.work_end ?? lp?.work_end ?? "18:00";
+    const breaks: LivePayBreakDto[] = Array.isArray(saved.breaks)
+      ? saved.breaks
+      : lp?.breaks ?? [{ from: "12:00", to: "13:30", paid: false }];
+    const workDays: number[] = Array.isArray(saved.work_days)
+      ? saved.work_days
+      : lp?.work_days ?? [1, 2, 3, 4, 5];
+    const pinnedShow = saved.pinned_show ?? lp?.pinned_show ?? "amount";
+
+    const commitLivePay = (patch: Record<string, unknown>, rerender = false) => {
+      void invoke("live_pay_action", { patch });
+      if (rerender) {
+        const curMod = snapshot!.config.modules["live-pay"] ?? { enabled: mod.enabled, settings: {} };
+        Object.assign(curMod.settings, patch);
+        snapshot!.config.modules["live-pay"] = curMod;
+        renderSettingsMain();
+      }
+    };
+
+    const weekNames = ["一", "二", "三", "四", "五", "六", "日"];
+    const breaksHtml = breaks
+      .map(
+        (b, idx) => `
+        <div class="sec-row" style="gap:8px">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="np-mono muted" style="font-size:11px">#${idx + 1}</span>
+            <input type="time" class="np-input" style="width:104px;padding:3px 6px" data-lp-brk-from="${idx}" value="${escapeHtml(b.from)}" />
+            <span>-</span>
+            <input type="time" class="np-input" style="width:104px;padding:3px 6px" data-lp-brk-to="${idx}" value="${escapeHtml(b.to)}" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            ${switchHtml("", b.paid, b.paid ? "计薪" : "不计薪", `data-lp-brk-paid="${idx}"`)}
+            <button type="button" class="np-btn mini" data-lp-brk-del="${idx}">删除</button>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+
+    settingsMain.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 class="sec-page-title">实时工资</h2>
+        <span id="lp-live-status" class="np-mono" style="font-size:11px;color:var(--np-accent)">${lp && lp.monthly_salary > 0 ? `今日已赚 ¥${lp.earned_today.toFixed(2)}` : "自动保存 · 修改即生效"}</span>
+      </div>
+      ${renderFeatureHeaderCard(mod, "wallet")}
+      ${mod.enabled ? "" : renderModuleDisabledHint("实时工资")}
+
+      <div id="lp-validation-msg">${lp?.validation_error ? `<div class="modules-banner" style="margin-bottom:10px;border-color:var(--np-warn-border);color:var(--np-warn)">${escapeHtml(lp.validation_error)}</div>` : ""}</div>
+
+      <div class="sec-label">薪资与班次（即时自动保存）</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">税前/税后月薪（元/月）</div>
+            <div class="sec-row-desc">按当月实际工作日数折算日薪与每秒增量</div>
+          </div>
+          <input id="lp-salary-inp" class="np-input" style="width:130px;text-align:right" type="number" min="0" step="100" placeholder="例如 15000" value="${salary > 0 ? salary : ""}" />
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">上下班时间</div>
+            <div class="sec-row-desc">支持跨午夜夜班（如下班时间早于上班时间，如 22:00 - 06:00）</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <input id="lp-start-inp" type="time" class="np-input" style="width:108px;padding:3px 6px" value="${escapeHtml(workStart)}" />
+            <span>-</span>
+            <input id="lp-end-inp" type="time" class="np-input" style="width:108px;padding:3px 6px" value="${escapeHtml(workEnd)}" />
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">每周工作日</div>
+            <div class="sec-row-desc">非工作日显示「今天不打怪」与距离下个工作日上班倒计时</div>
+          </div>
+          <div class="theme-seg">
+            ${weekNames
+              .map((name, i) => {
+                const wd = i + 1;
+                const on = workDays.includes(wd);
+                return `<button type="button" class="theme-seg-btn${on ? " is-active" : ""}" data-lp-wd="${wd}">${name}</button>`;
+              })
+              .join("")}
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">胶囊常驻显示</div>
+            <div class="sec-row-desc">选择灵动岛收起态胶囊芯片展示的内容</div>
+          </div>
+          <div class="theme-seg">
+            ${(
+              [
+                ["amount", "今日金额"],
+                ["countdown", "下班倒计时"],
+                ["rotate", "8s 轮换"],
+              ] as const
+            )
+              .map(
+                ([id, lbl]) =>
+                  `<button type="button" class="theme-seg-btn${pinnedShow === id ? " is-active" : ""}" data-lp-pinned="${id}">${lbl}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-label" style="display:flex;align-items:center;justify-content:space-between">
+        <span>休息段（最多 4 段 · 不计薪段计价器暂停）</span>
+        ${breaks.length < 4 ? `<button id="lp-brk-add" class="np-btn mini">＋ 添加休息段</button>` : ""}
+      </div>
+      <div class="sec-card">
+        ${breaks.length > 0 ? breaksHtml : `<div class="sec-row"><span class="sec-row-desc">暂无休息段（全程连续计薪）</span></div>`}
+      </div>
+    `;
+
+    bindFeatureHeaderToggle("live-pay");
+
+    let salaryDebounce: number | null = null;
+    const salaryInp = settingsMain.querySelector<HTMLInputElement>("#lp-salary-inp");
+    salaryInp?.addEventListener("input", () => {
+      if (salaryDebounce !== null) window.clearTimeout(salaryDebounce);
+      salaryDebounce = window.setTimeout(() => {
+        const val = Math.max(0, Number(salaryInp.value) || 0);
+        commitLivePay({ monthly_salary: val });
+      }, 280);
+    });
+    salaryInp?.addEventListener("change", () => {
+      const val = Math.max(0, Number(salaryInp.value) || 0);
+      commitLivePay({ monthly_salary: val });
+    });
+
+    settingsMain.querySelector<HTMLInputElement>("#lp-start-inp")?.addEventListener("change", (e) => {
+      commitLivePay({ work_start: (e.target as HTMLInputElement).value });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#lp-end-inp")?.addEventListener("change", (e) => {
+      commitLivePay({ work_end: (e.target as HTMLInputElement).value });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-lp-wd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const wd = Number(btn.dataset.lpWd);
+        const next = workDays.includes(wd)
+          ? workDays.filter((x) => x !== wd)
+          : [...workDays, wd].sort((a, b) => a - b);
+        commitLivePay({ work_days: next }, true);
+      });
+    });
+
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-lp-pinned]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = btn.dataset.lpPinned;
+        if (p) commitLivePay({ pinned_show: p }, true);
+      });
+    });
+
+    settingsMain.querySelector("#lp-brk-add")?.addEventListener("click", () => {
+      if (breaks.length >= 4) return;
+      const next = [...breaks, { from: "12:00", to: "13:00", paid: false }];
+      commitLivePay({ breaks: next }, true);
+    });
+
+    settingsMain.querySelectorAll<HTMLInputElement>("[data-lp-brk-from]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const idx = Number(inp.dataset.lpBrkFrom);
+        const next = breaks.map((b, i) => (i === idx ? { ...b, from: inp.value } : b));
+        commitLivePay({ breaks: next }, true);
+      });
+    });
+    settingsMain.querySelectorAll<HTMLInputElement>("[data-lp-brk-to]").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const idx = Number(inp.dataset.lpBrkTo);
+        const next = breaks.map((b, i) => (i === idx ? { ...b, to: inp.value } : b));
+        commitLivePay({ breaks: next }, true);
+      });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-lp-brk-paid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.lpBrkPaid);
+        const next = breaks.map((b, i) => (i === idx ? { ...b, paid: !b.paid } : b));
+        commitLivePay({ breaks: next }, true);
+      });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-lp-brk-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.lpBrkDel);
+        const next = breaks.filter((_, i) => i !== idx);
+        commitLivePay({ breaks: next }, true);
+      });
+    });
+    return;
+  }
+
+  if (activeSection === "input-status") {
+    const mod = modMap.get("input-status");
+    if (!mod) return;
+    const saved = (snapshot.config.modules["input-status"]?.settings ?? {}) as Partial<InputStatusPayload>;
+    const inp = snapshot.module_data["input-status"] as InputStatusPayload | undefined;
+    const showLang = saved.show_lang_indicator ?? inp?.show_lang_indicator ?? true;
+    const showCaps = saved.show_caps_indicator ?? inp?.show_caps_indicator ?? true;
+    const showNum = saved.show_num_indicator ?? inp?.show_num_indicator ?? false;
+    const showScroll = saved.show_scroll_indicator ?? inp?.show_scroll_indicator ?? false;
+    const capsHud = saved.caps_lock_hud ?? inp?.caps_lock_hud ?? true;
+    const langHud = saved.input_language_hud ?? inp?.input_language_hud ?? true;
+
+    const commitInputStatus = (patch: Record<string, boolean>) => {
+      const curMod = snapshot!.config.modules["input-status"] ?? { enabled: mod.enabled, settings: {} };
+      Object.assign(curMod.settings, patch);
+      snapshot!.config.modules["input-status"] = curMod;
+      void invoke("input_status_action", { patch });
+      renderSettingsMain();
+    };
+
+    settingsMain.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 class="sec-page-title">输入状态灯</h2>
+        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">自动保存 · 关闭模块零钩子</span>
+      </div>
+      ${renderFeatureHeaderCard(mod, "keyboard")}
+      ${mod.enabled ? "" : renderModuleDisabledHint("输入状态灯")}
+
+      <div class="sec-label">灵动岛最右侧常驻指示灯</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">中 / 英输入模式徽章</div>
+            <div class="sec-row-desc">在灵动岛最右侧常驻显示当前输入模式（中文显示「中」，英文显示「英」）</div>
+          </div>
+          ${switchHtml("inp-show-lang", showLang, showLang ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">大写锁定（Caps Lock）绿色指示灯</div>
+            <div class="sec-row-desc">大写开启时，在灵动岛最右侧常驻显示绿色 ↑ 箭头 + 下横杠图标</div>
+          </div>
+          ${switchHtml("inp-show-caps", showCaps, showCaps ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">数字小键盘（Num Lock）指示灯</div>
+            <div class="sec-row-desc">在灵动岛最右侧显示 NUM 状态小灯</div>
+          </div>
+          ${switchHtml("inp-show-num", showNum, showNum ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">滚动锁定（Scroll Lock）指示灯</div>
+            <div class="sec-row-desc">在灵动岛最右侧显示 SCR 状态小灯</div>
+          </div>
+          ${switchHtml("inp-show-scroll", showScroll, showScroll ? "已开启" : "已关闭")}
+        </div>
+      </div>
+
+      <div class="sec-label">切换弹出动画通知</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">大写锁定切换提示</div>
+            <div class="sec-row-desc">按下 Caps Lock 时在灵动岛弹出短提示动画</div>
+          </div>
+          ${switchHtml("inp-caps-hud", capsHud, capsHud ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">中英文输入法切换提示</div>
+            <div class="sec-row-desc">按 Shift / Ctrl+Shift / Win+Space 切换输入语言时在灵动岛弹出短提示</div>
+          </div>
+          ${switchHtml("inp-lang-hud", langHud, langHud ? "已开启" : "已关闭")}
+        </div>
+      </div>
+    `;
+
+    bindFeatureHeaderToggle("input-status");
+    settingsMain.querySelector("#inp-show-lang")?.addEventListener("click", () => commitInputStatus({ show_lang_indicator: !showLang }));
+    settingsMain.querySelector("#inp-show-caps")?.addEventListener("click", () => commitInputStatus({ show_caps_indicator: !showCaps }));
+    settingsMain.querySelector("#inp-show-num")?.addEventListener("click", () => commitInputStatus({ show_num_indicator: !showNum }));
+    settingsMain.querySelector("#inp-show-scroll")?.addEventListener("click", () => commitInputStatus({ show_scroll_indicator: !showScroll }));
+    settingsMain.querySelector("#inp-caps-hud")?.addEventListener("click", () => commitInputStatus({ caps_lock_hud: !capsHud }));
+    settingsMain.querySelector("#inp-lang-hud")?.addEventListener("click", () => commitInputStatus({ input_language_hud: !langHud }));
+    return;
+  }
+
+  if (activeSection === "word-cards") {
+    const mod = modMap.get("word-cards");
+    if (!mod) return;
+    const saved = (snapshot.config.modules["word-cards"]?.settings ?? {}) as Partial<WordCardsPayload>;
+    const wc = snapshot.module_data["word-cards"] as WordCardsPayload | undefined;
+    const lang = saved.lang ?? wc?.lang ?? "en";
+    const mode = saved.mode ?? wc?.mode ?? "flashcard";
+    const dailyGoal = Number(saved.daily_goal ?? wc?.daily_goal ?? 15);
+    const showInCap = saved.show_in_capsule ?? wc?.show_in_capsule ?? true;
+    const rotateSecs = Number(saved.capsule_rotate_secs ?? wc?.capsule_rotate_secs ?? 30);
+    const customWords = wc?.custom_words ?? [];
+
+    const commitWcSettings = (patch: Record<string, unknown>, rerender = true) => {
+      const curMod = snapshot!.config.modules["word-cards"] ?? { enabled: mod.enabled, settings: {} };
+      Object.assign(curMod.settings, patch);
+      snapshot!.config.modules["word-cards"] = curMod;
+      void invoke("word_cards_action", { action: "set_settings", payload: patch });
+      if (rerender) renderSettingsMain();
+    };
+
+    settingsMain.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 class="sec-page-title">随手背词</h2>
+        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">英/日双语 · 自动保存</span>
+      </div>
+      ${renderFeatureHeaderCard(mod, "book")}
+      ${mod.enabled ? "" : renderModuleDisabledHint("随手背词")}
+
+      <div class="sec-label">词库与学习偏好</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">学习语种</div>
+            <div class="sec-row-desc">内置 60 个高频英文词汇与 60 个高频日文（假名+罗马音）词汇，可随时切换</div>
+          </div>
+          <div class="theme-seg">
+            <button type="button" class="theme-seg-btn${lang === "en" ? " is-active" : ""}" data-wc-set-lang="en">英文词库</button>
+            <button type="button" class="theme-seg-btn${lang === "ja" ? " is-active" : ""}" data-wc-set-lang="ja">日文词库</button>
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">练习模式</div>
+            <div class="sec-row-desc">支持闪卡翻面记忆、四选一测验以及专门强化已标「不熟」词条的错词复习</div>
+          </div>
+          <div class="theme-seg">
+            <button type="button" class="theme-seg-btn${mode === "flashcard" ? " is-active" : ""}" data-wc-set-mode="flashcard">闪卡</button>
+            <button type="button" class="theme-seg-btn${mode === "quiz" ? " is-active" : ""}" data-wc-set-mode="quiz">四选一</button>
+            <button type="button" class="theme-seg-btn${mode === "review" ? " is-active" : ""}" data-wc-set-mode="review">错词复习</button>
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">每日学习目标</div>
+            <div class="sec-row-desc">每日计划掌握词条数（5 - 100）</div>
+          </div>
+          <input id="wc-goal-inp" type="number" min="5" max="100" class="np-input" style="width:90px;text-align:right" value="${dailyGoal}" />
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">灵动岛胶囊常驻显示</div>
+            <div class="sec-row-desc">在收起态胶囊中展示当前词条，抬头即可扫一眼加深印象</div>
+          </div>
+          ${switchHtml("wc-cap-show", showInCap, showInCap ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">胶囊自动轮换间隔</div>
+            <div class="sec-row-desc">每隔指定时间自动切换到下一个生词</div>
+          </div>
+          <select id="wc-rot-sel" class="ctrl-select">
+            <option value="0" ${rotateSecs === 0 ? "selected" : ""}>手动切换</option>
+            <option value="15" ${rotateSecs === 15 ? "selected" : ""}>15 秒</option>
+            <option value="30" ${rotateSecs === 30 ? "selected" : ""}>30 秒</option>
+            <option value="60" ${rotateSecs === 60 ? "selected" : ""}>60 秒</option>
+            <option value="120" ${rotateSecs === 120 ? "selected" : ""}>2 分钟</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="sec-label" style="display:flex;align-items:center;justify-content:space-between">
+        <span>自建生词本（当前语种：${lang === "ja" ? "日文" : "英文"}）</span>
+        <button id="wc-reset-prog" class="np-btn mini">重置当前语种进度</button>
+      </div>
+      <div class="sec-card">
+        <div class="sec-row" style="flex-direction:column;align-items:stretch;gap:8px">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+            <input id="wc-add-word" class="np-input" placeholder="${lang === "ja" ? "日文单词（如 桜）" : "英文单词（如 serendipity）"}" />
+            <input id="wc-add-read" class="np-input" placeholder="${lang === "ja" ? "读音（如 さくら / sakura）" : "音标（可选）"}" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px">
+            <input id="wc-add-mean" class="np-input" placeholder="中文释义（必填）" />
+            <input id="wc-add-ex" class="np-input" placeholder="例句（可选）" />
+            <button id="wc-add-btn" class="np-btn is-primary">添加</button>
+          </div>
+        </div>
+        ${
+          customWords.length > 0
+            ? customWords
+                .map(
+                  (w) => `
+                  <div class="sec-row">
+                    <div>
+                      <div class="sec-row-title">${escapeHtml(w.word)} <span class="np-mono muted" style="font-size:11px">${escapeHtml(w.reading)}</span></div>
+                      <div class="sec-row-desc">${escapeHtml(w.meaning)}</div>
+                    </div>
+                    <button class="np-btn mini" data-wc-del="${escapeHtml(w.id)}">删除</button>
+                  </div>
+                `
+                )
+                .join("")
+            : `<div class="sec-row"><span class="sec-row-desc">暂无自定义生词，上方可直接添加</span></div>`
+        }
+      </div>
+    `;
+
+    bindFeatureHeaderToggle("word-cards");
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-wc-set-lang]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const l = btn.dataset.wcSetLang;
+        if (l) commitWcSettings({ lang: l });
+      });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-wc-set-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = btn.dataset.wcSetMode;
+        if (m) commitWcSettings({ mode: m });
+      });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#wc-goal-inp")?.addEventListener("change", (e) => {
+      const val = Math.max(5, Math.min(100, Number((e.target as HTMLInputElement).value) || 15));
+      commitWcSettings({ daily_goal: val });
+    });
+    settingsMain.querySelector("#wc-cap-show")?.addEventListener("click", () => {
+      commitWcSettings({ show_in_capsule: !showInCap });
+    });
+    settingsMain.querySelector<HTMLSelectElement>("#wc-rot-sel")?.addEventListener("change", (e) => {
+      commitWcSettings({ capsule_rotate_secs: Number((e.target as HTMLSelectElement).value) || 0 });
+    });
+    settingsMain.querySelector("#wc-reset-prog")?.addEventListener("click", () => {
+      void invoke("word_cards_action", { action: "reset_progress" });
+      showToast("已重置当前语种进度");
+    });
+    settingsMain.querySelector("#wc-add-btn")?.addEventListener("click", () => {
+      const word = (settingsMain.querySelector<HTMLInputElement>("#wc-add-word")?.value ?? "").trim();
+      const reading = (settingsMain.querySelector<HTMLInputElement>("#wc-add-read")?.value ?? "").trim();
+      const meaning = (settingsMain.querySelector<HTMLInputElement>("#wc-add-mean")?.value ?? "").trim();
+      const example = (settingsMain.querySelector<HTMLInputElement>("#wc-add-ex")?.value ?? "").trim();
+      if (!word || !meaning) {
+        showToast("请填写单词和释义");
+        return;
+      }
+      void invoke("word_cards_action", {
+        action: "add_custom",
+        payload: { lang, word, reading, meaning, example },
+      });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-wc-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.wcDel;
+        if (id) void invoke("word_cards_action", { action: "delete_custom", payload: { id } });
+      });
+    });
+    return;
+  }
+
   // About section
+  const formatUpdateBytes = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+  const upd = snapshot.update;
+  const curVer = upd?.current_version || "1.0.0";
+  const updStatus = upd?.status ?? "idle";
+
+  let updDesc = "自动检测新版发布包，点击即可下载安装并清理旧版本";
+  let updExtra = "";
+  let updActionHtml = `<button id="btn-check-update" class="np-btn">${icon("refresh", 12)} 检查更新</button>`;
+
+  if (updStatus === "checking") {
+    updDesc = "正在连接 GitHub Releases 检查更新…";
+    updActionHtml = `<button id="btn-check-update" class="np-btn" disabled>检查中…</button>`;
+  } else if (updStatus === "available" && upd?.latest_version) {
+    const sizeText = upd.asset_size ? ` · ${formatUpdateBytes(upd.asset_size)}` : "";
+    updDesc = `发现新版本 v${escapeHtml(upd.latest_version)}${sizeText}`;
+    if (upd.error) {
+      updExtra += `<div class="sec-row-desc" style="color:var(--np-warn);margin-top:4px">${escapeHtml(upd.error)}</div>`;
+    }
+    if (upd.release_notes) {
+      updExtra += `<div class="update-notes-box">${escapeHtml(upd.release_notes)}</div>`;
+    }
+    updActionHtml = `<button id="btn-download-update" class="np-btn is-primary" style="display:inline-flex;align-items:center;gap:6px"><span class="nav-update-dot" style="box-shadow:none"></span> 立即下载并更新</button>`;
+  } else if (updStatus === "downloading") {
+    const total = upd?.total_bytes || upd?.asset_size || 0;
+    const dl = upd?.downloaded_bytes || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((dl / total) * 100)) : 0;
+    const bytesLabel = total > 0 ? `${formatUpdateBytes(dl)} / ${formatUpdateBytes(total)}` : formatUpdateBytes(dl);
+    updDesc = `正在下载新版本安装包 (${pct}% · ${bytesLabel})`;
+    updExtra = `<div class="update-progress-track"><div class="update-progress-fill" style="width:${pct}%"></div></div>`;
+    updActionHtml = `<button class="np-btn" disabled>下载中…</button>`;
+  } else if (updStatus === "installing") {
+    updDesc = "下载完成，正在自动替换更新并清理旧版本，程序即将重启…";
+    updExtra = `<div class="update-progress-track"><div class="update-progress-fill" style="width:100%"></div></div>`;
+    updActionHtml = `<button class="np-btn" disabled>正在安装…</button>`;
+  } else if (updStatus === "up_to_date") {
+    updDesc = `当前已是最新版本 (v${escapeHtml(curVer)})`;
+    updActionHtml = `<button id="btn-check-update" class="np-btn">${icon("refresh", 12)} 检查更新</button>`;
+  } else if (updStatus === "error") {
+    updDesc = upd?.error ? `检查失败：${escapeHtml(upd.error)}` : "检查更新失败，请稍后重试";
+    updActionHtml = `<button id="btn-check-update" class="np-btn">${icon("refresh", 12)} 重试检查</button>`;
+  }
+
   settingsMain.innerHTML = `
     <h2 class="sec-page-title">关于汉堡桌宠</h2>
     <div class="sec-card">
@@ -2014,7 +4212,18 @@ function renderSettingsMain() {
           <div class="sec-row-title">Hanbao Desktop (汉堡桌宠)</div>
           <div class="sec-row-desc">Windows 原生「悬浮桌宠 ⇄ 屏幕边缘灵动岛」双形态个人效率助手</div>
         </div>
-        <span class="np-tag is-live">v0.1.0</span>
+        <span class="np-tag is-live">v${escapeHtml(curVer)}</span>
+      </div>
+      <div class="sec-row" style="align-items:flex-start">
+        <div style="flex:1;min-width:0;padding-right:12px">
+          <div class="sec-row-title" style="display:flex;align-items:center;gap:6px">
+            <span>软件更新</span>
+            ${updStatus === "available" ? `<span class="np-tag is-live">NEW</span>` : ""}
+          </div>
+          <div class="sec-row-desc">${updDesc}</div>
+          ${updExtra}
+        </div>
+        <div style="flex-shrink:0">${updActionHtml}</div>
       </div>
       <div class="sec-row">
         <div>
@@ -2032,6 +4241,12 @@ function renderSettingsMain() {
       </div>
     </div>
   `;
+  settingsMain.querySelector("#btn-check-update")?.addEventListener("click", () => {
+    void invoke("check_for_updates");
+  });
+  settingsMain.querySelector("#btn-download-update")?.addEventListener("click", () => {
+    void invoke("download_and_install_update");
+  });
   settingsMain.querySelector("#btn-open-data-dir")?.addEventListener("click", () => {
     void invoke("open_data_dir");
   });
@@ -2039,11 +4254,14 @@ function renderSettingsMain() {
 
 function renderSettingsView() {
   if (!snapshot) return;
+  const p1 = document.getElementById("wiz-pane-1");
+  if (p1) p1.innerHTML = "";
   wizardShell.style.display = "none";
   settingsShell.style.display = "grid";
   btnCloseTop.style.display = "inline-flex";
+  btnReplayTutorial.style.display = "inline-flex";
   pageTitle.textContent = "汉堡桌宠 · 设置中心";
-  pageSubtitle.textContent = "左侧快速切换常规、外观、位置、页面管理与各功能模块设置";
+  pageSubtitle.textContent = "左侧快速切换通用、汉堡吉祥物、边缘灵动岛、模块与各功能设置";
   statusNote.textContent = "MODE: CONTROL DECK";
   renderSidebar();
   renderSettingsMain();
@@ -2060,19 +4278,27 @@ function renderRoot() {
 
 function applyTargetFromParams(step?: number, section?: string) {
   if (section) {
-    const mapped = section === "modules" ? "pages" : section;
+    const legacyMap: Record<string, SettingsSectionId> = {
+      appearance: "pet",
+      position: "island",
+      pages: "modules",
+    };
+    const mapped = legacyMap[section] ?? section;
     const validIds = new Set<SettingsSectionId>([
       "general",
-      "appearance",
-      "position",
-      "pages",
+      "pet",
+      "island",
+      "modules",
       "sysinfo",
       "wireless-battery",
-      "media-smtc",
       "weather",
       "pomodoro-focus",
       "health-reminder",
       "clipboard-shelf",
+      "ai-quota",
+      "live-pay",
+      "input-status",
+      "word-cards",
       "about",
     ]);
     if (validIds.has(mapped as SettingsSectionId)) {
@@ -2082,7 +4308,7 @@ function applyTargetFromParams(step?: number, section?: string) {
   if (step && step >= 1 && step <= 3) {
     currentStep = step;
     if (!section && !isWizardMode()) {
-      activeSection = step === 1 ? "appearance" : step === 2 ? "pages" : "general";
+      activeSection = step === 1 ? "pet" : step === 2 ? "modules" : "general";
     }
   }
 }
@@ -2100,7 +4326,7 @@ function handleEvent(ev: AppEvent) {
       snapshot.docked = ev.payload.docked;
       snapshot.dock_edge = ev.payload.edge;
       snapshot.dock_ratio = ev.payload.ratio;
-      if (!isWizardMode() && activeSection === "position") {
+      if (!isWizardMode() && activeSection === "island") {
         renderSettingsMain();
       }
       break;
@@ -2111,6 +4337,7 @@ function handleEvent(ev: AppEvent) {
       }
       break;
     case "onboarding_step_requested":
+      if (ev.payload.section) tutorialReplay = false;
       applyTargetFromParams(ev.payload.step, ev.payload.section);
       if (isWizardMode()) {
         setWizardStep(currentStep);
@@ -2129,12 +4356,64 @@ function handleEvent(ev: AppEvent) {
     }
     case "module_data_updated":
       snapshot.module_data[ev.payload.module_id] = ev.payload.payload;
+      if (
+        ev.payload.module_id === "ai-quota" &&
+        !isWizardMode() &&
+        activeSection === "ai-quota" &&
+        !aiAddOpen &&
+        !(document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement)
+      ) {
+        renderSettingsMain();
+      } else if (
+        ev.payload.module_id === "word-cards" &&
+        !isWizardMode() &&
+        activeSection === "word-cards" &&
+        !(document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement)
+      ) {
+        renderSettingsMain();
+      } else if (
+        ev.payload.module_id === "live-pay" &&
+        !isWizardMode() &&
+        activeSection === "live-pay"
+      ) {
+        const lp = ev.payload.payload as LivePayPayload;
+        const statusEl = document.getElementById("lp-live-status");
+        if (statusEl) {
+          statusEl.textContent =
+            lp && lp.monthly_salary > 0
+              ? `今日已赚 ¥${lp.earned_today.toFixed(2)}`
+              : "自动保存 · 修改即生效";
+        }
+        const valEl = document.getElementById("lp-validation-msg");
+        if (valEl) {
+          valEl.innerHTML = lp?.validation_error
+            ? `<div class="modules-banner" style="margin-bottom:10px;border-color:var(--np-warn-border);color:var(--np-warn)">${escapeHtml(lp.validation_error)}</div>`
+            : "";
+        }
+      }
       break;
-    case "config_updated":
+    case "update_status_changed":
+      snapshot.update = ev.payload;
+      if (!isWizardMode()) {
+        renderSidebar();
+        if (activeSection === "about") {
+          renderSettingsMain();
+        }
+      }
+      break;
+    case "config_updated": {
       snapshot.config = ev.payload.config;
       applyBurgerTheme(snapshot.config.pet.palette);
-      renderRoot();
+      const activeEl = document.activeElement;
+      const editingInput =
+        !isWizardMode() &&
+        (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement) &&
+        settingsMain.contains(activeEl);
+      if (!editingInput) {
+        renderRoot();
+      }
       break;
+    }
     default:
       break;
   }
@@ -2158,12 +4437,9 @@ function bindStaticListeners() {
 
   btnPrev.addEventListener("click", () => setWizardStep(currentStep - 1));
   btnNext.addEventListener("click", () => setWizardStep(currentStep + 1));
-  btnFinish.addEventListener("click", () => {
-    void invoke("complete_onboarding");
-  });
-  btnSkip.addEventListener("click", () => {
-    void invoke("complete_onboarding");
-  });
+  btnFinish.addEventListener("click", finishWizard);
+  btnSkip.addEventListener("click", finishWizard);
+  btnReplayTutorial.addEventListener("click", startTutorialReplay);
   btnCloseTop.addEventListener("click", () => {
     void invoke("hide_onboarding");
   });

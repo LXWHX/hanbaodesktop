@@ -8,7 +8,8 @@ notices are reproduced below.
 1. xiaotang-daozai (https://github.com/Renly1994/xiaotang-daozai)
    Used as design reference for Windows non-activating layered/regioned overlay
    window mechanics (WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, SetWindowRgn,
-   WM_MOUSEACTIVATE, SetWinEventHook foreground detection).
+   WM_MOUSEACTIVATE, SetWinEventHook foreground detection), as well as AI quota
+   provider protocol specifications and quota UI patterns.
    License: MIT License
 
 MIT License

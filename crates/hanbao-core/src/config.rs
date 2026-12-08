@@ -9,6 +9,120 @@ pub const ALLOWED_PALETTES: [&str; 8] = [
     "teal", "butter", "pink", "dusk", "lilac", "slate", "black", "blue",
 ];
 
+pub const ALLOWED_PASSTHROUGH_KEYS: [&str; 15] = [
+    "Alt", "Ctrl", "Shift", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11",
+    "F12",
+];
+
+pub fn normalize_passthrough_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    ALLOWED_PASSTHROUGH_KEYS
+        .iter()
+        .find(|k| k.eq_ignore_ascii_case(trimmed))
+        .copied()
+        .unwrap_or("Alt")
+        .to_string()
+}
+
+pub const ALLOWED_ORBIT_TUNNEL_MODULES: [&str; 11] = [
+    "clock",
+    "pomodoro-focus",
+    "sysinfo",
+    "weather",
+    "wireless-battery",
+    "health-water",
+    "health-sedentary",
+    "clipboard-shelf",
+    "ai-quota",
+    "live-pay",
+    "word-cards",
+];
+
+pub const ALLOWED_ORBIT_RING_MODULES: [&str; 10] = [
+    "sysinfo",
+    "wireless-battery",
+    "weather",
+    "health-water",
+    "health-sedentary",
+    "pomodoro-focus",
+    "clipboard-shelf",
+    "ai-quota",
+    "live-pay",
+    "word-cards",
+];
+
+pub const ALLOWED_PERF_METRICS: [&str; 9] = [
+    "cpu",
+    "gpu",
+    "ram",
+    "vram",
+    "gpu_temp",
+    "upload",
+    "download",
+    "read",
+    "write",
+];
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PerfBarStyle {
+    #[default]
+    Gauges,
+    Custom,
+    Cores,
+    Pulse,
+    Network,
+    Dashboard,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PetIslandMode {
+    Off,
+    Hover,
+    #[default]
+    Orbit,
+}
+
+pub fn default_orbit_tunnel_modules() -> Vec<String> {
+    vec![
+        "clock".to_string(),
+        "pomodoro-focus".to_string(),
+    ]
+}
+
+pub fn default_orbit_tunnel_order() -> Vec<String> {
+    ALLOWED_ORBIT_TUNNEL_MODULES
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+pub fn default_orbit_ring_modules() -> Vec<String> {
+    ALLOWED_ORBIT_RING_MODULES
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+pub fn default_orbit_ring_order() -> Vec<String> {
+    ALLOWED_ORBIT_RING_MODULES
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+pub fn default_perf_custom_metrics() -> Vec<String> {
+    vec!["cpu".to_string(), "gpu".to_string(), "ram".to_string()]
+}
+
+pub fn default_perf_metric_order() -> Vec<String> {
+    ALLOWED_PERF_METRICS
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
@@ -27,7 +141,7 @@ impl Default for AppConfig {
         modules.insert(
             "sysinfo".to_string(),
             ModuleConfig {
-                enabled: true,
+                enabled: false,
                 settings: serde_json::json!({ "interval_ms": 2000 }),
             },
         );
@@ -55,6 +169,88 @@ impl AppConfig {
             _ => 30,
         };
         self.pet.size_px = self.pet.size_px.clamp(120, 360);
+        self.pet.hover_island_enabled = self.pet.pet_island_mode != PetIslandMode::Off;
+        let expand_orbit_list = |src: &[String], allowed: &[&str], split_legacy: bool| {
+            let mut out = Vec::new();
+            let mut push_if_valid = |candidate: &str| {
+                if allowed.contains(&candidate) && !out.iter().any(|x: &String| x == candidate) {
+                    out.push(candidate.to_string());
+                }
+            };
+            for id in src {
+                if id == "health-reminder" {
+                    push_if_valid("health-water");
+                    if split_legacy {
+                        push_if_valid("health-sedentary");
+                    }
+                } else {
+                    push_if_valid(id);
+                }
+            }
+            out
+        };
+
+        let mut clean_tunnel = expand_orbit_list(
+            &self.pet.orbit_tunnel_modules,
+            &ALLOWED_ORBIT_TUNNEL_MODULES,
+            false,
+        );
+        clean_tunnel.truncate(3);
+        self.pet.orbit_tunnel_modules = clean_tunnel;
+
+        let mut clean_tunnel_order = expand_orbit_list(
+            &self.pet.orbit_tunnel_order,
+            &ALLOWED_ORBIT_TUNNEL_MODULES,
+            true,
+        );
+        for id in ALLOWED_ORBIT_TUNNEL_MODULES {
+            let s = id.to_string();
+            if !clean_tunnel_order.contains(&s) {
+                clean_tunnel_order.push(s);
+            }
+        }
+        self.pet.orbit_tunnel_order = clean_tunnel_order;
+
+        self.pet.orbit_ring_modules = expand_orbit_list(
+            &self.pet.orbit_ring_modules,
+            &ALLOWED_ORBIT_RING_MODULES,
+            true,
+        );
+
+        let mut clean_ring_order = expand_orbit_list(
+            &self.pet.orbit_ring_order,
+            &ALLOWED_ORBIT_RING_MODULES,
+            true,
+        );
+        for id in ALLOWED_ORBIT_RING_MODULES {
+            let s = id.to_string();
+            if !clean_ring_order.contains(&s) {
+                clean_ring_order.push(s);
+            }
+        }
+        self.pet.orbit_ring_order = clean_ring_order;
+
+        let mut clean_perf_metrics = Vec::new();
+        for id in &self.general.perf_custom_metrics {
+            if ALLOWED_PERF_METRICS.contains(&id.as_str()) && !clean_perf_metrics.contains(id) {
+                clean_perf_metrics.push(id.clone());
+            }
+        }
+        self.general.perf_custom_metrics = clean_perf_metrics;
+
+        let mut clean_perf_order = Vec::new();
+        for id in &self.general.perf_metric_order {
+            if ALLOWED_PERF_METRICS.contains(&id.as_str()) && !clean_perf_order.contains(id) {
+                clean_perf_order.push(id.clone());
+            }
+        }
+        for id in ALLOWED_PERF_METRICS {
+            let s = id.to_string();
+            if !clean_perf_order.contains(&s) {
+                clean_perf_order.push(s);
+            }
+        }
+        self.general.perf_metric_order = clean_perf_order;
         self.battery_widget.low_battery_threshold =
             self.battery_widget.low_battery_threshold.clamp(5, 50);
         let mut clean_colors = HashMap::new();
@@ -74,11 +270,62 @@ impl AppConfig {
                 }
             }
         }
+        self.general.mouse_passthrough_key =
+            normalize_passthrough_key(&self.general.mouse_passthrough_key);
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct PetConfigWire {
+    pub palette: String,
+    pub x: f64,
+    pub y: f64,
+    pub display_id: Option<String>,
+    pub idle_fps: u32,
+    pub size_px: u32,
+    pub hover_island_enabled: Option<bool>,
+    pub pet_island_mode: Option<PetIslandMode>,
+    #[serde(default = "default_orbit_tunnel_modules")]
+    pub orbit_tunnel_modules: Vec<String>,
+    #[serde(default = "default_orbit_tunnel_order")]
+    pub orbit_tunnel_order: Vec<String>,
+    #[serde(default = "default_orbit_ring_modules")]
+    pub orbit_ring_modules: Vec<String>,
+    #[serde(default = "default_orbit_ring_order")]
+    pub orbit_ring_order: Vec<String>,
+    #[serde(default = "default_true")]
+    pub orbit_auto_rotate: bool,
+    #[serde(default = "default_true")]
+    pub ambient_bubble_enabled: bool,
+    #[serde(default = "default_true")]
+    pub night_sleep_enabled: bool,
+}
+
+impl Default for PetConfigWire {
+    fn default() -> Self {
+        Self {
+            palette: "teal".to_string(),
+            x: 120.0,
+            y: 120.0,
+            display_id: None,
+            idle_fps: 30,
+            size_px: 220,
+            hover_island_enabled: None,
+            pet_island_mode: None,
+            orbit_tunnel_modules: default_orbit_tunnel_modules(),
+            orbit_tunnel_order: default_orbit_tunnel_order(),
+            orbit_ring_modules: default_orbit_ring_modules(),
+            orbit_ring_order: default_orbit_ring_order(),
+            orbit_auto_rotate: true,
+            ambient_bubble_enabled: true,
+            night_sleep_enabled: true,
+        }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(from = "PetConfigWire")]
 pub struct PetConfig {
     pub palette: String,
     pub x: f64,
@@ -86,12 +333,45 @@ pub struct PetConfig {
     pub display_id: Option<String>,
     pub idle_fps: u32,
     pub size_px: u32,
-    #[serde(default = "default_true")]
     pub hover_island_enabled: bool,
-    #[serde(default = "default_true")]
+    pub pet_island_mode: PetIslandMode,
+    pub orbit_tunnel_modules: Vec<String>,
+    pub orbit_tunnel_order: Vec<String>,
+    pub orbit_ring_modules: Vec<String>,
+    pub orbit_ring_order: Vec<String>,
+    pub orbit_auto_rotate: bool,
     pub ambient_bubble_enabled: bool,
-    #[serde(default = "default_true")]
     pub night_sleep_enabled: bool,
+}
+
+impl From<PetConfigWire> for PetConfig {
+    fn from(wire: PetConfigWire) -> Self {
+        let mode = match wire.pet_island_mode {
+            Some(m) => m,
+            None => match wire.hover_island_enabled {
+                Some(false) => PetIslandMode::Off,
+                Some(true) => PetIslandMode::Hover,
+                None => PetIslandMode::Orbit,
+            },
+        };
+        Self {
+            palette: wire.palette,
+            x: wire.x,
+            y: wire.y,
+            display_id: wire.display_id,
+            idle_fps: wire.idle_fps,
+            size_px: wire.size_px,
+            hover_island_enabled: mode != PetIslandMode::Off,
+            pet_island_mode: mode,
+            orbit_tunnel_modules: wire.orbit_tunnel_modules,
+            orbit_tunnel_order: wire.orbit_tunnel_order,
+            orbit_ring_modules: wire.orbit_ring_modules,
+            orbit_ring_order: wire.orbit_ring_order,
+            orbit_auto_rotate: wire.orbit_auto_rotate,
+            ambient_bubble_enabled: wire.ambient_bubble_enabled,
+            night_sleep_enabled: wire.night_sleep_enabled,
+        }
+    }
 }
 
 impl Default for PetConfig {
@@ -104,6 +384,12 @@ impl Default for PetConfig {
             idle_fps: 30,
             size_px: 220,
             hover_island_enabled: true,
+            pet_island_mode: PetIslandMode::Orbit,
+            orbit_tunnel_modules: default_orbit_tunnel_modules(),
+            orbit_tunnel_order: default_orbit_tunnel_order(),
+            orbit_ring_modules: default_orbit_ring_modules(),
+            orbit_ring_order: default_orbit_ring_order(),
+            orbit_auto_rotate: true,
             ambient_bubble_enabled: true,
             night_sleep_enabled: true,
         }
@@ -132,21 +418,43 @@ pub enum IslandLayoutMode {
     #[default]
     Single,
     Grid,
+    Bento,
+    Sidebar,
+    Stack,
+    Tabs,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IslandPanelStyle {
+    #[default]
+    Instrument,
+    Glass,
+    Minimal,
+    Hud,
+    Card,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_passthrough_key() -> String {
+    "Alt".to_string()
+}
+
 fn default_page_order() -> Vec<String> {
     vec![
         "sysinfo".to_string(),
         "wireless-battery".to_string(),
-        "media-smtc".to_string(),
         "weather".to_string(),
         "pomodoro-focus".to_string(),
         "health-reminder".to_string(),
         "clipboard-shelf".to_string(),
+        "ai-quota".to_string(),
+        "live-pay".to_string(),
+        "input-status".to_string(),
+        "word-cards".to_string(),
     ]
 }
 
@@ -154,6 +462,23 @@ fn default_page_order() -> Vec<String> {
 pub struct AvoidAppEntry {
     pub process_name: String,
     pub display_name: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MascotCapsulePosition {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardShelfLayout {
+    #[default]
+    Vertical,
+    Horizontal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -164,6 +489,8 @@ pub struct GeneralConfig {
     pub coexistence_mode: bool,
     pub island_layout: IslandLayoutMode,
     #[serde(default)]
+    pub island_panel_style: IslandPanelStyle,
+    #[serde(default)]
     pub clock_12h: bool,
     #[serde(default)]
     pub clock_seconds: bool,
@@ -171,6 +498,8 @@ pub struct GeneralConfig {
     pub show_date_in_capsule: bool,
     #[serde(default = "default_true")]
     pub show_mascot_in_capsule: bool,
+    #[serde(default)]
+    pub mascot_capsule_position: MascotCapsulePosition,
     #[serde(default)]
     pub minimal_capsule: bool,
     #[serde(default = "default_true")]
@@ -195,6 +524,28 @@ pub struct GeneralConfig {
     pub oled_pixel_shift: bool,
     #[serde(default)]
     pub hidden_sidebar_modules: Vec<String>,
+    #[serde(default)]
+    pub perf_bar_style: PerfBarStyle,
+    #[serde(default = "default_perf_custom_metrics")]
+    pub perf_custom_metrics: Vec<String>,
+    #[serde(default = "default_perf_metric_order")]
+    pub perf_metric_order: Vec<String>,
+    #[serde(default)]
+    pub mouse_passthrough_enabled: bool,
+    #[serde(default = "default_passthrough_key")]
+    pub mouse_passthrough_key: String,
+    #[serde(default = "default_true")]
+    pub fullscreen_game_guard: bool,
+    #[serde(default)]
+    pub hover_open_module: bool,
+    #[serde(default)]
+    pub clipboard_shelf_layout: ClipboardShelfLayout,
+    #[serde(default = "default_true")]
+    pub caps_lock_hud: bool,
+    #[serde(default = "default_true")]
+    pub input_language_hud: bool,
+    #[serde(default)]
+    pub update_feed_url: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -261,10 +612,12 @@ impl Default for GeneralConfig {
             toggle_island_shortcut: "Alt+Space".to_string(),
             coexistence_mode: false,
             island_layout: IslandLayoutMode::Single,
+            island_panel_style: IslandPanelStyle::Instrument,
             clock_12h: false,
             clock_seconds: false,
             show_date_in_capsule: false,
             show_mascot_in_capsule: true,
+            mascot_capsule_position: MascotCapsulePosition::Left,
             minimal_capsule: false,
             show_page_shortcuts: true,
             hide_page_arrows: false,
@@ -277,6 +630,17 @@ impl Default for GeneralConfig {
             avoid_apps: Vec::new(),
             oled_pixel_shift: false,
             hidden_sidebar_modules: Vec::new(),
+            perf_bar_style: PerfBarStyle::Gauges,
+            perf_custom_metrics: default_perf_custom_metrics(),
+            perf_metric_order: default_perf_metric_order(),
+            mouse_passthrough_enabled: false,
+            mouse_passthrough_key: default_passthrough_key(),
+            fullscreen_game_guard: true,
+            hover_open_module: false,
+            clipboard_shelf_layout: ClipboardShelfLayout::Vertical,
+            caps_lock_hud: true,
+            input_language_hud: true,
+            update_feed_url: String::new(),
         }
     }
 }
@@ -293,6 +657,8 @@ pub struct AppRuntimeState {
     pub docked: bool,
     pub dock_edge: DockEdge,
     pub dock_ratio: f64,
+    #[serde(default)]
+    pub last_island_page: Option<String>,
 }
 
 impl Default for AppRuntimeState {
@@ -306,6 +672,7 @@ impl Default for AppRuntimeState {
             docked: false,
             dock_edge: DockEdge::Top,
             dock_ratio: 0.5,
+            last_island_page: None,
         }
     }
 }
@@ -349,5 +716,221 @@ mod tests {
         assert!(json.contains(r#""style":"vertical""#));
         let back: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back.battery_widget.style, BatteryResidentStyle::Vertical);
+    }
+
+    #[test]
+    fn pet_island_mode_legacy_migration_and_sanitize() {
+        let legacy_off: PetConfig =
+            serde_json::from_str(r#"{"hover_island_enabled":false}"#).unwrap();
+        assert_eq!(legacy_off.pet_island_mode, PetIslandMode::Off);
+        assert!(!legacy_off.hover_island_enabled);
+
+        let legacy_on: PetConfig =
+            serde_json::from_str(r#"{"hover_island_enabled":true}"#).unwrap();
+        assert_eq!(legacy_on.pet_island_mode, PetIslandMode::Hover);
+        assert!(legacy_on.hover_island_enabled);
+
+        let def = PetConfig::default();
+        assert_eq!(def.pet_island_mode, PetIslandMode::Orbit);
+        assert!(def.orbit_auto_rotate);
+
+        let empty_wire: PetConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty_wire.pet_island_mode, PetIslandMode::Orbit);
+        assert!(empty_wire.orbit_auto_rotate);
+
+        let mut cfg = AppConfig::default();
+        cfg.pet.pet_island_mode = PetIslandMode::Orbit;
+        cfg.pet.hover_island_enabled = false;
+        cfg.pet.orbit_tunnel_modules = vec![
+            "clock".to_string(),
+            "invalid-mod".to_string(),
+            "clock".to_string(),
+            "weather".to_string(),
+        ];
+        cfg.sanitize();
+        assert!(cfg.pet.hover_island_enabled);
+        assert_eq!(
+            cfg.pet.orbit_tunnel_modules,
+            vec!["clock".to_string(), "weather".to_string()]
+        );
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains(r#""pet_island_mode":"orbit""#));
+        let back: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pet.pet_island_mode, PetIslandMode::Orbit);
+        assert_eq!(
+            back.pet.orbit_tunnel_modules,
+            vec!["clock".to_string(), "weather".to_string()]
+        );
+    }
+
+    #[test]
+    fn perf_bar_style_and_tunnel_order_roundtrip_and_sanitize() {
+        let mut cfg = AppConfig::default();
+        cfg.general.perf_bar_style = PerfBarStyle::Dashboard;
+        cfg.general.perf_custom_metrics = vec![
+            "cpu".to_string(),
+            "bogus".to_string(),
+            "cpu".to_string(),
+            "vram".to_string(),
+        ];
+        cfg.general.perf_metric_order = vec!["write".to_string(), "invalid".to_string()];
+        cfg.pet.orbit_tunnel_modules = vec![
+            "clock".to_string(),
+            "weather".to_string(),
+            "sysinfo".to_string(),
+            "wireless-battery".to_string(),
+        ];
+        cfg.pet.orbit_tunnel_order = vec!["sysinfo".to_string(), "invalid".to_string()];
+        cfg.pet.orbit_ring_modules = vec![
+            "weather".to_string(),
+            "clock".to_string(),
+            "weather".to_string(),
+            "sysinfo".to_string(),
+        ];
+        cfg.pet.orbit_ring_order = vec!["clipboard-shelf".to_string(), "bogus".to_string()];
+        cfg.pet.orbit_auto_rotate = false;
+        cfg.sanitize();
+
+        assert_eq!(
+            cfg.general.perf_custom_metrics,
+            vec!["cpu".to_string(), "vram".to_string()]
+        );
+        assert_eq!(cfg.general.perf_metric_order.len(), ALLOWED_PERF_METRICS.len());
+        assert_eq!(cfg.general.perf_metric_order[0], "write");
+        assert_eq!(
+            cfg.pet.orbit_tunnel_modules,
+            vec![
+                "clock".to_string(),
+                "weather".to_string(),
+                "sysinfo".to_string()
+            ]
+        );
+        assert_eq!(
+            cfg.pet.orbit_tunnel_order.len(),
+            ALLOWED_ORBIT_TUNNEL_MODULES.len()
+        );
+        assert_eq!(cfg.pet.orbit_tunnel_order[0], "sysinfo");
+        assert_eq!(
+            cfg.pet.orbit_ring_modules,
+            vec!["weather".to_string(), "sysinfo".to_string()]
+        );
+        assert_eq!(
+            cfg.pet.orbit_ring_order.len(),
+            ALLOWED_ORBIT_RING_MODULES.len()
+        );
+        assert_eq!(cfg.pet.orbit_ring_order[0], "clipboard-shelf");
+        assert!(!cfg.pet.orbit_auto_rotate);
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains(r#""perf_bar_style":"dashboard""#));
+        let back: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.general.perf_bar_style, PerfBarStyle::Dashboard);
+        assert_eq!(back.general.perf_custom_metrics, cfg.general.perf_custom_metrics);
+        assert_eq!(back.pet.orbit_tunnel_order, cfg.pet.orbit_tunnel_order);
+        assert_eq!(back.pet.orbit_ring_modules, cfg.pet.orbit_ring_modules);
+        assert_eq!(back.pet.orbit_ring_order, cfg.pet.orbit_ring_order);
+        assert!(!back.pet.orbit_auto_rotate);
+    }
+
+    #[test]
+    fn legacy_health_reminder_orbit_splits_cleanly() {
+        let mut cfg = AppConfig::default();
+        cfg.pet.orbit_tunnel_modules = vec!["clock".to_string(), "health-reminder".to_string()];
+        cfg.pet.orbit_tunnel_order = vec!["clock".to_string(), "health-reminder".to_string()];
+        cfg.pet.orbit_ring_modules = vec!["sysinfo".to_string(), "health-reminder".to_string()];
+        cfg.pet.orbit_ring_order = vec!["sysinfo".to_string(), "health-reminder".to_string()];
+        cfg.sanitize();
+
+        assert_eq!(
+            cfg.pet.orbit_tunnel_modules,
+            vec!["clock".to_string(), "health-water".to_string()]
+        );
+        assert_eq!(
+            &cfg.pet.orbit_tunnel_order[..3],
+            &["clock".to_string(), "health-water".to_string(), "health-sedentary".to_string()]
+        );
+        assert_eq!(
+            cfg.pet.orbit_ring_modules,
+            vec![
+                "sysinfo".to_string(),
+                "health-water".to_string(),
+                "health-sedentary".to_string(),
+            ]
+        );
+        assert_eq!(
+            &cfg.pet.orbit_ring_order[..3],
+            &["sysinfo".to_string(), "health-water".to_string(), "health-sedentary".to_string()]
+        );
+    }
+
+    #[test]
+    fn v0675_synced_general_config_defaults_and_sanitize() {
+        let legacy: GeneralConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.mouse_passthrough_enabled);
+        assert_eq!(legacy.mouse_passthrough_key, "Alt");
+        assert!(legacy.fullscreen_game_guard);
+
+        assert_eq!(normalize_passthrough_key(" alt "), "Alt");
+        assert_eq!(normalize_passthrough_key("f9"), "F9");
+        assert_eq!(normalize_passthrough_key("Ctrl"), "Ctrl");
+        assert_eq!(normalize_passthrough_key("Space"), "Alt");
+
+        let mut cfg = AppConfig::default();
+        cfg.general.mouse_passthrough_enabled = true;
+        cfg.general.mouse_passthrough_key = "f12".to_string();
+        cfg.general.fullscreen_game_guard = false;
+        cfg.sanitize();
+        assert_eq!(cfg.general.mouse_passthrough_key, "F12");
+
+        cfg.general.mouse_passthrough_key = "InvalidKey".to_string();
+        cfg.sanitize();
+        assert_eq!(cfg.general.mouse_passthrough_key, "Alt");
+    }
+
+    #[test]
+    fn island_layout_and_panel_style_roundtrip_and_ai_quota_orbit() {
+        let layouts = [
+            (IslandLayoutMode::Single, "single"),
+            (IslandLayoutMode::Grid, "grid"),
+            (IslandLayoutMode::Bento, "bento"),
+            (IslandLayoutMode::Sidebar, "sidebar"),
+            (IslandLayoutMode::Stack, "stack"),
+            (IslandLayoutMode::Tabs, "tabs"),
+        ];
+        for (layout, wire) in layouts {
+            let mut cfg = AppConfig::default();
+            cfg.general.island_layout = layout;
+            cfg.sanitize();
+            let json = serde_json::to_string(&cfg).unwrap();
+            assert!(json.contains(&format!(r#""island_layout":"{}""#, wire)));
+            let back: AppConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.general.island_layout, layout);
+        }
+
+        let styles = [
+            (IslandPanelStyle::Instrument, "instrument"),
+            (IslandPanelStyle::Glass, "glass"),
+            (IslandPanelStyle::Minimal, "minimal"),
+            (IslandPanelStyle::Hud, "hud"),
+            (IslandPanelStyle::Card, "card"),
+        ];
+        for (style, wire) in styles {
+            let mut cfg = AppConfig::default();
+            cfg.general.island_panel_style = style;
+            cfg.sanitize();
+            let json = serde_json::to_string(&cfg).unwrap();
+            assert!(json.contains(&format!(r#""island_panel_style":"{}""#, wire)));
+            let back: AppConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.general.island_panel_style, style);
+        }
+
+        let mut cfg = AppConfig::default();
+        cfg.pet.orbit_tunnel_modules = vec!["ai-quota".to_string(), "clock".to_string()];
+        cfg.pet.orbit_ring_modules = vec!["ai-quota".to_string(), "sysinfo".to_string()];
+        cfg.sanitize();
+        assert_eq!(cfg.pet.orbit_tunnel_modules, vec!["ai-quota", "clock"]);
+        assert_eq!(cfg.pet.orbit_ring_modules, vec!["ai-quota", "sysinfo"]);
+        assert!(cfg.general.page_order.contains(&"ai-quota".to_string()));
     }
 }

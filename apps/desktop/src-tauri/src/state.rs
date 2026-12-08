@@ -1,10 +1,11 @@
 use hanbao_core::{
     AppConfig, AppEvent, AppEventEnvelope, AppRuntimeState, AppSnapshot, BatteryResidentLocation,
-    DockEdge, OnboardingProgress, PetForm,
+    DockEdge, OnboardingProgress, PetForm, PetIslandMode, UpdateStatusDto,
 };
 use hanbao_modules::{
-    ClipboardShelfModule, HealthReminderModule, MediaSmtcModule, ModuleContext, ModuleEventSink,
-    ModuleRegistry, PomodoroFocusModule, WeatherModule, WirelessBatteryModule,
+    AiQuotaModule, ClipboardShelfModule, HealthReminderModule, InputStatusModule, LivePayModule,
+    ModuleContext, ModuleEventSink, ModuleRegistry, PomodoroFocusModule, WeatherModule,
+    WirelessBatteryModule, WordCardsModule,
 };
 use hanbao_platform::{
     clear_pet_region, compute_capsule_in_open_offset_with_capsule,
@@ -13,14 +14,16 @@ use hanbao_platform::{
     cursor_screen_physical, evaluate_capsule_drag_point, evaluate_edge_snap_zone,
     evaluate_edge_snap_zone_physical, get_foreground_window_info, get_monitor_work_area,
     get_monitor_work_area_at_point, get_monitor_work_area_at_window_center,
-    get_window_physical_rect, hide_window_raw, is_browser_process, is_primary_mouse_down,
-    move_pet_window_noactivate, move_pet_window_physical_noactivate,
-    position_taskbar_widget_left_of_chevron, rects_overlap, set_island_input_focus,
-    set_pet_logical_size_noactivate, set_pet_topmost_noactivate, set_window_exclude_from_capture,
-    set_window_physical_bounds_noactivate, show_island_window_noactivate,
-    show_pet_window_noactivate, ForegroundHookHandle, GlobalHotkeyHandle, MonitorWorkArea,
-    CAPSULE_HORIZ_H, CAPSULE_HORIZ_VIS_W, CAPSULE_PAD_ALONG, CAPSULE_VERT_VIS_H, ISLAND_OPEN_H,
-    ISLAND_OPEN_W,
+    get_window_physical_rect, hide_window_raw, is_any_mouse_button_down, is_browser_process,
+    is_primary_mouse_down, is_vk_down, monitor_rect_at_point, move_pet_window_noactivate,
+    move_pet_window_physical_noactivate, passthrough_key_vk, position_taskbar_widget_left_of_chevron,
+    rects_overlap, set_island_click_through, set_island_input_focus, set_pet_click_through,
+    set_pet_logical_size_noactivate, set_pet_orbit_hit_test_config, set_pet_topmost_noactivate,
+    set_window_exclude_from_capture, set_window_physical_bounds_noactivate,
+    show_island_window_noactivate, show_pet_window_noactivate, sync_island_webview_size,
+    ForegroundHookHandle, GlobalHotkeyHandle, MonitorWorkArea, OrbitHitTestConfig, CAPSULE_HORIZ_H,
+    CAPSULE_HORIZ_MAX_VIS_W, CAPSULE_HORIZ_VIS_W, CAPSULE_PAD_ALONG, CAPSULE_VERT_MAX_VIS_H,
+    CAPSULE_VERT_VIS_H, ISLAND_OPEN_H, ISLAND_OPEN_W,
 };
 use hanbao_storage::Storage;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -109,17 +112,27 @@ impl ModuleEventSink for ChannelBus {
     }
 }
 
+pub struct TrayCheckItems {
+    pub autostart: tauri::menu::CheckMenuItem<tauri::Wry>,
+    pub minimal_capsule: tauri::menu::CheckMenuItem<tauri::Wry>,
+    pub hover_open_module: tauri::menu::CheckMenuItem<tauri::Wry>,
+    pub auto_avoid: tauri::menu::CheckMenuItem<tauri::Wry>,
+}
+
 pub struct AppState {
     pub storage: Storage,
     pub bus: Arc<ChannelBus>,
     pub registry: Mutex<ModuleRegistry>,
     pub module_ctx: Arc<ModuleContext>,
-    pub media_mod: Arc<MediaSmtcModule>,
     pub weather_mod: Arc<WeatherModule>,
     pub clipboard_mod: Arc<ClipboardShelfModule>,
     pub pomodoro_mod: Arc<PomodoroFocusModule>,
     pub health_mod: Arc<HealthReminderModule>,
     pub battery_mod: Arc<WirelessBatteryModule>,
+    pub ai_quota_mod: Arc<AiQuotaModule>,
+    pub live_pay_mod: Arc<LivePayModule>,
+    pub input_status_mod: Arc<InputStatusModule>,
+    pub word_cards_mod: Arc<WordCardsModule>,
     pub config: Mutex<AppConfig>,
     pub runtime: Mutex<AppRuntimeState>,
     pub mood: Mutex<String>,
@@ -127,6 +140,7 @@ pub struct AppState {
     pub docked: Mutex<bool>,
     pub dock_edge: Mutex<DockEdge>,
     pub dock_ratio: Mutex<f64>,
+    pub last_island_page: Mutex<Option<String>>,
     pub island_open: Mutex<bool>,
     pub pet_visible: Mutex<bool>,
     pub pet_hwnd: Mutex<isize>,
@@ -144,23 +158,31 @@ pub struct AppState {
     pub onboarding_progress: Mutex<OnboardingProgress>,
     pub fg_hook: Mutex<Option<ForegroundHookHandle>>,
     pub hotkey_handle: Mutex<Option<GlobalHotkeyHandle>>,
+    pub caps_lock_on: AtomicBool,
     pub transition_seq: AtomicU64,
     pub drag_seq: AtomicU64,
     pub drag_active: AtomicBool,
     pub in_snap_zone: Mutex<Option<(DockEdge, f64)>>,
     pub dock_monitor_anchor: Mutex<Option<(i32, i32)>>,
     pub auto_avoiding: AtomicBool,
+    pub fullscreen_hidden: AtomicBool,
+    pub passthrough_active: AtomicBool,
     pub oled_shift_px: Mutex<(i32, i32)>,
+    pub tray_items: Mutex<Option<TrayCheckItems>>,
+    pub update_status: Mutex<UpdateStatusDto>,
     pub quitting: AtomicBool,
 }
 
 pub struct Phase1Handles {
-    pub media_mod: Arc<MediaSmtcModule>,
     pub weather_mod: Arc<WeatherModule>,
     pub clipboard_mod: Arc<ClipboardShelfModule>,
     pub pomodoro_mod: Arc<PomodoroFocusModule>,
     pub health_mod: Arc<HealthReminderModule>,
     pub battery_mod: Arc<WirelessBatteryModule>,
+    pub ai_quota_mod: Arc<AiQuotaModule>,
+    pub live_pay_mod: Arc<LivePayModule>,
+    pub input_status_mod: Arc<InputStatusModule>,
+    pub word_cards_mod: Arc<WordCardsModule>,
 }
 
 impl AppState {
@@ -176,18 +198,22 @@ impl AppState {
         let docked = runtime.docked;
         let dock_edge = runtime.dock_edge;
         let dock_ratio = runtime.dock_ratio;
+        let last_island_page = runtime.last_island_page.clone();
         let module_ctx = registry.context();
         let state = Arc::new(Self {
             storage,
             bus: bus.clone(),
             registry: Mutex::new(registry),
             module_ctx,
-            media_mod: handles.media_mod,
             weather_mod: handles.weather_mod,
             clipboard_mod: handles.clipboard_mod,
             pomodoro_mod: handles.pomodoro_mod,
             health_mod: handles.health_mod,
             battery_mod: handles.battery_mod,
+            ai_quota_mod: handles.ai_quota_mod,
+            live_pay_mod: handles.live_pay_mod,
+            input_status_mod: handles.input_status_mod,
+            word_cards_mod: handles.word_cards_mod,
             config: Mutex::new(config),
             runtime: Mutex::new(runtime),
             mood: Mutex::new("idle".to_string()),
@@ -195,6 +221,7 @@ impl AppState {
             docked: Mutex::new(docked),
             dock_edge: Mutex::new(dock_edge),
             dock_ratio: Mutex::new(dock_ratio),
+            last_island_page: Mutex::new(last_island_page),
             island_open: Mutex::new(false),
             pet_visible: Mutex::new(pet_visible),
             pet_hwnd: Mutex::new(0),
@@ -212,13 +239,18 @@ impl AppState {
             onboarding_progress: Mutex::new(OnboardingProgress::default()),
             fg_hook: Mutex::new(None),
             hotkey_handle: Mutex::new(None),
+            caps_lock_on: AtomicBool::new(hanbao_platform::is_caps_lock_on()),
             transition_seq: AtomicU64::new(0),
             drag_seq: AtomicU64::new(0),
             drag_active: AtomicBool::new(false),
             in_snap_zone: Mutex::new(None),
             dock_monitor_anchor: Mutex::new(None),
             auto_avoiding: AtomicBool::new(false),
+            fullscreen_hidden: AtomicBool::new(false),
+            passthrough_active: AtomicBool::new(false),
             oled_shift_px: Mutex::new((0, 0)),
+            tray_items: Mutex::new(None),
+            update_status: Mutex::new(UpdateStatusDto::default()),
             quitting: AtomicBool::new(false),
         });
         bus.attach_state(state.clone());
@@ -232,6 +264,29 @@ impl AppState {
             .unwrap_or(false)
     }
 
+    pub fn sync_tray_checks(&self) {
+        let (autostart, minimal_capsule, hover_open_module, auto_avoid) = self
+            .config
+            .lock()
+            .map(|c| {
+                (
+                    c.general.autostart,
+                    c.general.minimal_capsule,
+                    c.general.hover_open_module,
+                    c.general.auto_avoid,
+                )
+            })
+            .unwrap_or((false, false, false, false));
+        if let Ok(guard) = self.tray_items.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.autostart.set_checked(autostart);
+                let _ = items.minimal_capsule.set_checked(minimal_capsule);
+                let _ = items.hover_open_module.set_checked(hover_open_module);
+                let _ = items.auto_avoid.set_checked(auto_avoid);
+            }
+        }
+    }
+
     pub fn pet_logical_size(&self) -> i32 {
         self.config
             .lock()
@@ -240,25 +295,76 @@ impl AppState {
             .clamp(140, 320)
     }
 
+    pub fn pet_island_mode(&self) -> PetIslandMode {
+        self.config
+            .lock()
+            .map(|c| c.pet.pet_island_mode)
+            .unwrap_or(PetIslandMode::Orbit)
+    }
+
+    pub fn is_orbit_mode(&self) -> bool {
+        self.pet_island_mode() == PetIslandMode::Orbit
+    }
+
+    pub fn orbit_ring_radius(burger_size: i32) -> f64 {
+        ((burger_size as f64) * 0.44 + 22.0).clamp(96.0, 158.0)
+    }
+
+    pub fn orbit_tunnel_y_offset(radius: f64) -> f64 {
+        radius * 0.87
+    }
+
+    pub fn pet_window_logical_size(&self) -> i32 {
+        let burger = self.pet_logical_size();
+        if self.is_orbit_mode() {
+            ((Self::orbit_ring_radius(burger) + 28.0) * 2.0).round() as i32
+        } else {
+            burger
+        }
+    }
+
+    fn apply_orbit_hit_test_config(&self, hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        if self.is_orbit_mode() {
+            let burger = self.pet_logical_size();
+            let r = Self::orbit_ring_radius(burger);
+            set_pet_orbit_hit_test_config(
+                hwnd,
+                Some(OrbitHitTestConfig {
+                    burger_radius: (burger as f64) * 0.39,
+                    ring_inner_r: r - 22.0,
+                    ring_outer_r: r + 24.0,
+                    tunnel_half_w: (r * 0.92).clamp(108.0, 136.0),
+                    tunnel_center_y_offset: -Self::orbit_tunnel_y_offset(r),
+                    tunnel_half_h: 20.0,
+                }),
+            );
+        } else {
+            set_pet_orbit_hit_test_config(hwnd, None);
+        }
+    }
+
     pub fn capsule_vis_dims(&self) -> (f64, f64) {
         let hw = self
             .capsule_horiz_vis_w
             .lock()
             .map(|v| *v)
             .unwrap_or(CAPSULE_HORIZ_VIS_W)
-            .clamp(140.0, 556.0);
+            .clamp(140.0, CAPSULE_HORIZ_MAX_VIS_W);
         let vh = self
             .capsule_vert_vis_h
             .lock()
             .map(|v| *v)
             .unwrap_or(CAPSULE_VERT_VIS_H)
-            .clamp(128.0, 368.0);
+            .clamp(128.0, CAPSULE_VERT_MAX_VIS_H);
         (hw, vh)
     }
 
     pub fn set_capsule_vis_dims(&self, horiz_vis_w: f64, vert_vis_h: f64) {
-        let hw = horiz_vis_w.clamp(140.0, 556.0);
-        let vh = vert_vis_h.clamp(128.0, 368.0);
+        let hw = horiz_vis_w.clamp(140.0, CAPSULE_HORIZ_MAX_VIS_W);
+        let vh = vert_vis_h.clamp(128.0, CAPSULE_VERT_MAX_VIS_H);
         if let Ok(mut slot) = self.capsule_horiz_vis_w.lock() {
             *slot = hw;
         }
@@ -269,7 +375,12 @@ impl AppState {
         let dragging = self.drag_active.load(Ordering::SeqCst);
         let pet_anchored = self.island_anchored_to_pet.load(Ordering::SeqCst);
         let docked = self.docked.lock().map(|b| *b).unwrap_or(false);
-        if !open && !dragging && !pet_anchored && (docked || self.is_coexistence_mode()) {
+        if !open
+            && !dragging
+            && !pet_anchored
+            && !self.fullscreen_hidden.load(Ordering::SeqCst)
+            && (docked || self.is_coexistence_mode())
+        {
             let _ = self.position_island_for_state(false);
         }
     }
@@ -280,6 +391,13 @@ impl AppState {
                 *m = mood.clone();
             }
         }
+    }
+
+    pub fn set_update_status(&self, next: UpdateStatusDto) {
+        if let Ok(mut slot) = self.update_status.lock() {
+            *slot = next.clone();
+        }
+        self.bus.broadcast(AppEvent::UpdateStatusChanged(next));
     }
 
     pub fn snapshot(&self) -> AppSnapshot {
@@ -325,6 +443,17 @@ impl AppState {
             onboarding_progress,
             auto_avoiding: self.auto_avoiding.load(Ordering::SeqCst),
             pet_sleep_dnd: self.pet_sleep_dnd.load(Ordering::SeqCst),
+            last_island_page: self
+                .last_island_page
+                .lock()
+                .ok()
+                .and_then(|p| p.clone()),
+            caps_lock_on: self.caps_lock_on.load(Ordering::SeqCst),
+            update: self
+                .update_status
+                .lock()
+                .map(|u| u.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -346,21 +475,68 @@ impl AppState {
                 .unwrap_or(DockEdge::Top);
             rt.dock_ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
             rt.pet_visible = self.pet_visible.lock().map(|b| *b).unwrap_or(true);
+            rt.last_island_page = self
+                .last_island_page
+                .lock()
+                .ok()
+                .and_then(|p| p.clone());
             if let Err(err) = self.storage.save_state(&rt) {
                 warn!("failed to save state.json: {}", err);
             }
         }
     }
 
-    /// Clear any HRGN on the pet HWND and sync its physical size to `config.pet.size_px`.
+    /// Clear any HRGN on the pet HWND and sync its physical size to `pet_window_logical_size()`.
     pub fn sync_pet_window_geometry(&self) {
         let hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
         if hwnd == 0 {
             return;
         }
         let _ = clear_pet_region(hwnd);
-        let size = self.pet_logical_size();
+        self.apply_orbit_hit_test_config(hwnd);
+        let size = self.pet_window_logical_size();
         let _ = set_pet_logical_size_noactivate(hwnd, size);
+    }
+
+    /// Resize the pet window (e.g. toggling orbit mode or changing burger size) while keeping its center fixed.
+    pub fn sync_pet_window_geometry_preserve_center(&self) {
+        let hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if hwnd == 0 {
+            return;
+        }
+        let _ = clear_pet_region(hwnd);
+        self.apply_orbit_hit_test_config(hwnd);
+        let win_size = self.pet_window_logical_size();
+        let burger_size = self.pet_logical_size();
+        if let Ok((old_x, old_y, old_w, old_h)) = get_window_physical_rect(hwnd) {
+            let cx = old_x + old_w / 2;
+            let cy = old_y + old_h / 2;
+            let work = get_monitor_work_area_at_point(cx, cy)
+                .unwrap_or_else(|_| self.current_work_area());
+            let scale = work.scale();
+            let new_phys = ((win_size as f64) * scale).round() as i32;
+            let cand_px = cx - new_phys / 2;
+            let cand_py = cy - new_phys / 2;
+            if let Ok((nx_phys, ny_phys, actual_work)) =
+                move_pet_window_physical_noactivate(hwnd, cand_px, cand_py, win_size, burger_size)
+            {
+                let s = actual_work.scale();
+                let lx = (nx_phys as f64) / s;
+                let ly = (ny_phys as f64) / s;
+                if let Ok(mut cfg) = self.config.lock() {
+                    cfg.pet.x = lx;
+                    cfg.pet.y = ly;
+                }
+                if let Ok(mut rt) = self.runtime.lock() {
+                    rt.last_x = lx;
+                    rt.last_y = ly;
+                }
+                self.persist_config();
+                self.persist_runtime();
+            }
+        } else {
+            let _ = set_pet_logical_size_noactivate(hwnd, win_size);
+        }
     }
 
     fn current_work_area(&self) -> hanbao_platform::MonitorWorkArea {
@@ -491,7 +667,13 @@ impl AppState {
     }
 
     pub fn evaluate_auto_avoid(&self) {
-        let (auto_avoid, avoid_browsers, avoid_fullscreen, avoid_apps) = self
+        let (
+            auto_avoid,
+            avoid_browsers,
+            avoid_fullscreen,
+            avoid_apps,
+            fullscreen_game_guard,
+        ) = self
             .config
             .lock()
             .map(|c| {
@@ -500,39 +682,140 @@ impl AppState {
                     c.general.avoid_browsers,
                     c.general.avoid_fullscreen,
                     c.general.avoid_apps.clone(),
+                    c.general.fullscreen_game_guard,
                 )
             })
-            .unwrap_or((false, true, true, Vec::new()));
+            .unwrap_or((false, true, true, Vec::new(), true));
 
         let docked = self.docked.lock().map(|b| *b).unwrap_or(false);
         let coexist = self.is_coexistence_mode();
+        let pet_anchored = self.island_anchored_to_pet.load(Ordering::SeqCst);
+        let island_active = (docked || coexist) && !pet_anchored;
 
-        let should_avoid = if !auto_avoid || (!docked && !coexist) {
-            false
-        } else if let Some(info) = get_foreground_window_info() {
-            let work = self.docked_work_area();
-            let edge = self.dock_edge.lock().map(|e| *e).unwrap_or(DockEdge::Top);
-            let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
-            let (hw, vh) = self.capsule_vis_dims();
-            let (px, py, pw, ph) = compute_docked_island_physical_rect_with_capsule(
-                work, edge, ratio, false, hw, vh,
-            );
-            let island_rect = (px, py, px + pw, py + ph);
-            let overlaps = rects_overlap(info.rect, island_rect, 4);
-            (avoid_fullscreen && info.is_fullscreen)
-                || (overlaps && avoid_browsers && is_browser_process(&info.process_name))
-                || (overlaps
-                    && avoid_apps
-                        .iter()
-                        .any(|a| a.process_name.eq_ignore_ascii_case(&info.process_name)))
-        } else {
-            false
-        };
+        let mut should_avoid = false;
+        let mut should_hide_for_game = false;
+
+        if island_active && (auto_avoid || fullscreen_game_guard) {
+            if let Some(info) = get_foreground_window_info() {
+                let work = self.docked_work_area();
+                let edge = self.dock_edge.lock().map(|e| *e).unwrap_or(DockEdge::Top);
+                let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
+                let (hw, vh) = self.capsule_vis_dims();
+                let (px, py, pw, ph) = compute_docked_island_physical_rect_with_capsule(
+                    work, edge, ratio, false, hw, vh,
+                );
+                let island_rect = (px, py, px + pw, py + ph);
+                let island_monitor = monitor_rect_at_point(
+                    work.left + work.width() / 2,
+                    work.top + work.height() / 2,
+                );
+                let same_monitor = island_monitor.is_none_or(|m| m == info.monitor_rect);
+
+                should_hide_for_game =
+                    fullscreen_game_guard && info.is_fullscreen_game && same_monitor;
+
+                if auto_avoid && !should_hide_for_game {
+                    let overlaps = rects_overlap(info.rect, island_rect, 4);
+                    should_avoid = (avoid_fullscreen && info.is_fullscreen && same_monitor)
+                        || (overlaps && avoid_browsers && is_browser_process(&info.process_name))
+                        || (overlaps
+                            && avoid_apps
+                                .iter()
+                                .any(|a| a.process_name.eq_ignore_ascii_case(&info.process_name)));
+                }
+            }
+        }
+
+        let prev_hidden = self
+            .fullscreen_hidden
+            .swap(should_hide_for_game, Ordering::SeqCst);
+        if prev_hidden != should_hide_for_game {
+            let island_hwnd = self.island_hwnd.lock().map(|h| *h).unwrap_or(0);
+            if should_hide_for_game {
+                let was_open = self
+                    .island_open
+                    .lock()
+                    .map(|mut o| {
+                        let prev = *o;
+                        *o = false;
+                        prev
+                    })
+                    .unwrap_or(false);
+                if island_hwnd != 0 {
+                    let _ = set_island_input_focus(island_hwnd, false);
+                    let _ = hide_window_raw(island_hwnd);
+                }
+                if was_open {
+                    let work = self.docked_work_area();
+                    let edge = self.dock_edge.lock().map(|e| *e).unwrap_or(DockEdge::Top);
+                    let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
+                    let (hw, vh) = self.capsule_vis_dims();
+                    let (cap_x, cap_y) =
+                        compute_capsule_in_open_offset_with_capsule(work, edge, ratio, hw, vh);
+                    self.bus.broadcast(AppEvent::DockStateChanged {
+                        docked: true,
+                        edge,
+                        ratio,
+                        open: false,
+                        capsule_x: Some(cap_x),
+                        capsule_y: Some(cap_y),
+                        pet_anchored: false,
+                        focus_module_id: None,
+                    });
+                    self.bus
+                        .broadcast(AppEvent::IslandVisibilityChanged { open: false });
+                }
+            } else if island_active && !self.drag_active.load(Ordering::SeqCst) {
+                self.position_island_for_state(false);
+                if island_hwnd != 0 {
+                    let _ = show_island_window_noactivate(island_hwnd);
+                }
+            }
+            self.sync_mouse_passthrough();
+        }
 
         if self.auto_avoiding.swap(should_avoid, Ordering::SeqCst) != should_avoid {
             self.bus.broadcast(AppEvent::AutoAvoidStateChanged {
                 avoiding: should_avoid,
             });
+        }
+    }
+
+    pub fn sync_mouse_passthrough(&self) {
+        let island_hwnd = self.island_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if island_hwnd == 0 {
+            self.passthrough_active.store(false, Ordering::SeqCst);
+            return;
+        }
+        let (enabled, key_name) = self
+            .config
+            .lock()
+            .map(|c| {
+                (
+                    c.general.mouse_passthrough_enabled,
+                    c.general.mouse_passthrough_key.clone(),
+                )
+            })
+            .unwrap_or((false, "Alt".to_string()));
+        let docked = self.docked.lock().map(|b| *b).unwrap_or(false);
+        let coexist = self.is_coexistence_mode();
+        let pet_anchored = self.island_anchored_to_pet.load(Ordering::SeqCst);
+        let hidden = self.fullscreen_hidden.load(Ordering::SeqCst);
+        let dragging = self.drag_active.load(Ordering::SeqCst);
+
+        let prev_active = self.passthrough_active.load(Ordering::SeqCst);
+        let next_active = if !enabled || !(docked || coexist || pet_anchored) || hidden || dragging
+        {
+            false
+        } else if is_any_mouse_button_down() {
+            prev_active
+        } else {
+            is_vk_down(passthrough_key_vk(&key_name))
+        };
+
+        if next_active != prev_active {
+            self.passthrough_active.store(next_active, Ordering::SeqCst);
+            let _ = set_island_click_through(island_hwnd, next_active);
         }
     }
 
@@ -557,6 +840,7 @@ impl AppState {
             py = (py + sy).clamp(work.top, (work.bottom - ph).max(work.top));
         }
         let _ = set_window_physical_bounds_noactivate(island_hwnd, px, py, pw, ph);
+        let _ = sync_island_webview_size(island_hwnd);
         work
     }
 
@@ -598,6 +882,7 @@ impl AppState {
                     }
                     let _ = configure_island_window(hwnd);
                     self.apply_capture_exclusion();
+                    let _ = self.position_island_for_state(false);
                 }
                 let state_ev = self.clone();
                 let app_ev = app.clone();
@@ -805,7 +1090,7 @@ impl AppState {
         let margin = (10.0 * scale).round() as i32;
         let (mw, mh, mx, my, sector_dir) = if mode == "context" {
             let lw = 228.0;
-            let lh = 356.0;
+            let lh = if self.is_orbit_mode() { 372.0 } else { 342.0 };
             let mw = (lw * scale).round() as i32;
             let mh = (lh * scale).round() as i32;
             let gap = (8.0 * scale).round() as i32;
@@ -910,7 +1195,6 @@ impl AppState {
         let cap_h = (CAPSULE_HORIZ_H * scale).round() as i32;
         let open_w = (ISLAND_OPEN_W * scale).round() as i32;
         let open_h = (ISLAND_OPEN_H * scale).round() as i32;
-        let gap = (6.0 * scale).round() as i32;
         let margin = (10.0 * scale).round() as i32;
 
         let pcx = pl + pw / 2;
@@ -919,25 +1203,56 @@ impl AppState {
         let open_x = (pcx - open_w / 2)
             .clamp(work.left + margin, (work.right - open_w - margin).max(work.left + margin));
 
-        let above = pt - open_h - gap >= work.top + margin;
-        let (anchor_edge, cap_y, open_y, cap_lx, cap_ly) = if above {
-            let anchor_bottom = pt - gap;
-            let cy = (anchor_bottom - cap_h)
-                .clamp(work.top + margin, (work.bottom - cap_h - margin).max(work.top + margin));
-            let oy = (anchor_bottom - open_h)
-                .clamp(work.top + margin, (work.bottom - open_h - margin).max(work.top + margin));
-            let lx = ((cap_x - open_x) as f64) / scale + 18.0;
-            let ly = ((cy - oy) as f64) / scale + 14.0;
-            (DockEdge::Bottom, cy, oy, lx, ly)
+        let (anchor_edge, cap_y, open_y, cap_lx, cap_ly) = if self.is_orbit_mode() {
+            let burger_size = self.pet_logical_size();
+            let win_size = self.pet_window_logical_size();
+            let orbit_r = Self::orbit_ring_radius(burger_size);
+            let tunnel_y_off = Self::orbit_tunnel_y_offset(orbit_r);
+            let lifted_center_y = pt + ((win_size as f64 * 0.5 - tunnel_y_off - 6.0) * scale).round() as i32;
+            let pill_h = (32.0 * scale).round() as i32;
+            let pill_top = lifted_center_y - pill_h / 2;
+            let pill_bottom = pill_top + pill_h;
+            if pill_bottom - open_h >= work.top + margin {
+                let cy = (pill_top - (14.0 * scale).round() as i32)
+                    .clamp(work.top + margin, (work.bottom - cap_h - margin).max(work.top + margin));
+                let oy = (pill_bottom + (6.0 * scale).round() as i32 - open_h)
+                    .clamp(work.top + margin, (work.bottom - open_h - margin).max(work.top + margin));
+                let lx = ((cap_x - open_x) as f64) / scale + 18.0;
+                let ly = ((pill_top - oy) as f64) / scale;
+                (DockEdge::Bottom, cy, oy, lx, ly)
+            } else {
+                let cy = (pill_top - (6.0 * scale).round() as i32)
+                    .clamp(work.top + margin, (work.bottom - cap_h - margin).max(work.top + margin));
+                let oy = cy
+                    .clamp(work.top + margin, (work.bottom - open_h - margin).max(work.top + margin));
+                let lx = ((cap_x - open_x) as f64) / scale + 18.0;
+                let ly = ((pill_top - oy) as f64) / scale;
+                (DockEdge::Top, cy, oy, lx, ly)
+            }
         } else {
-            let anchor_top = pt + ph + gap;
-            let cy = anchor_top
-                .clamp(work.top + margin, (work.bottom - cap_h - margin).max(work.top + margin));
-            let oy = anchor_top
-                .clamp(work.top + margin, (work.bottom - open_h - margin).max(work.top + margin));
-            let lx = ((cap_x - open_x) as f64) / scale + 18.0;
-            let ly = ((cy - oy) as f64) / scale + 6.0;
-            (DockEdge::Top, cy, oy, lx, ly)
+            let vis_top = pt + ((ph as f64) * 0.24).round() as i32;
+            let vis_bottom = pt + ((ph as f64) * 0.87).round() as i32;
+            let vis_gap = (2.0 * scale).round() as i32;
+            let above = vis_top - open_h - vis_gap >= work.top + margin;
+            if above {
+                let anchor_bottom = vis_top - vis_gap;
+                let cy = (anchor_bottom - cap_h)
+                    .clamp(work.top + margin, (work.bottom - cap_h - margin).max(work.top + margin));
+                let oy = (anchor_bottom - open_h)
+                    .clamp(work.top + margin, (work.bottom - open_h - margin).max(work.top + margin));
+                let lx = ((cap_x - open_x) as f64) / scale + 18.0;
+                let ly = ((cy - oy) as f64) / scale + 14.0;
+                (DockEdge::Bottom, cy, oy, lx, ly)
+            } else {
+                let anchor_top = vis_bottom + vis_gap;
+                let cy = anchor_top
+                    .clamp(work.top + margin, (work.bottom - cap_h - margin).max(work.top + margin));
+                let oy = anchor_top
+                    .clamp(work.top + margin, (work.bottom - open_h - margin).max(work.top + margin));
+                let lx = ((cap_x - open_x) as f64) / scale + 18.0;
+                let ly = ((cy - oy) as f64) / scale + 6.0;
+                (DockEdge::Top, cy, oy, lx, ly)
+            }
         };
 
         Some((
@@ -953,12 +1268,7 @@ impl AppState {
         if self.drag_active.load(Ordering::SeqCst) || self.pet_menu_open.load(Ordering::SeqCst) {
             return;
         }
-        let hover_enabled = self
-            .config
-            .lock()
-            .map(|c| c.pet.hover_island_enabled)
-            .unwrap_or(true);
-        if !hover_enabled {
+        if self.pet_island_mode() != PetIslandMode::Hover {
             return;
         }
         if self.is_coexistence_mode() {
@@ -1001,6 +1311,7 @@ impl AppState {
             capsule_x: Some(cap_lx),
             capsule_y: Some(cap_ly),
             pet_anchored: true,
+            focus_module_id: None,
         });
         self.bus
             .broadcast(AppEvent::IslandVisibilityChanged { open: false });
@@ -1058,9 +1369,82 @@ impl AppState {
             capsule_x: None,
             capsule_y: None,
             pet_anchored: false,
+            focus_module_id: None,
         });
         self.bus
             .broadcast(AppEvent::IslandVisibilityChanged { open: false });
+    }
+
+    pub fn open_orbit_island(self: &Arc<Self>, app: &AppHandle, module_id: Option<String>) {
+        self.touch_user_activity();
+        if self.drag_active.load(Ordering::SeqCst) || self.pet_menu_open.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.is_coexistence_mode() {
+            let was_docked = self.docked.lock().map(|b| *b).unwrap_or(false);
+            if !was_docked {
+                let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
+                let edge = self.dock_edge.lock().map(|e| *e).unwrap_or(DockEdge::Top);
+                self.dock_pet_to_edge(app, edge, ratio, true);
+            } else if !self.island_open.lock().map(|b| *b).unwrap_or(false) {
+                self.expand_island(app);
+            }
+            if let Some(mid) = module_id {
+                let edge = self.dock_edge.lock().map(|e| *e).unwrap_or(DockEdge::Top);
+                let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
+                let work = self.docked_work_area();
+                let (hw, vh) = self.capsule_vis_dims();
+                let (cap_x, cap_y) =
+                    compute_capsule_in_open_offset_with_capsule(work, edge, ratio, hw, vh);
+                self.bus.broadcast(AppEvent::DockStateChanged {
+                    docked: true,
+                    edge,
+                    ratio,
+                    open: true,
+                    capsule_x: Some(cap_x),
+                    capsule_y: Some(cap_y),
+                    pet_anchored: false,
+                    focus_module_id: Some(mid),
+                });
+            }
+            return;
+        }
+        let island_hwnd = self.island_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if island_hwnd == 0 {
+            return;
+        }
+        self.transition_seq.fetch_add(1, Ordering::SeqCst);
+        self.close_pet_menu(app);
+        self.island_anchored_to_pet.store(true, Ordering::SeqCst);
+        if let Ok(mut o) = self.island_open.lock() {
+            *o = true;
+        }
+        let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
+        let (anchor_edge, cap_lx, cap_ly) =
+            if let Some((_, edge, _, (ox, oy, ow, oh), (lx, ly))) =
+                self.compute_pet_anchored_geometry()
+            {
+                let _ = set_window_physical_bounds_noactivate(island_hwnd, ox, oy, ow, oh);
+                let _ = show_island_window_noactivate(island_hwnd);
+                if let Some(win) = app.get_webview_window("island") {
+                    let _ = win.show();
+                }
+                (edge, lx, ly)
+            } else {
+                (DockEdge::Top, 18.0, 6.0)
+            };
+        self.bus.broadcast(AppEvent::DockStateChanged {
+            docked: false,
+            edge: anchor_edge,
+            ratio,
+            open: true,
+            capsule_x: Some(cap_lx),
+            capsule_y: Some(cap_ly),
+            pet_anchored: true,
+            focus_module_id: module_id,
+        });
+        self.bus
+            .broadcast(AppEvent::IslandVisibilityChanged { open: true });
     }
 
     pub fn touch_user_activity(&self) {
@@ -1280,6 +1664,7 @@ impl AppState {
             let island_hwnd = self.island_hwnd.lock().map(|h| *h).unwrap_or(0);
             if island_hwnd != 0 {
                 let _ = show_island_window_noactivate(island_hwnd);
+                self.position_island_for_state(open_panel);
             } else if let Some(island) = app.get_webview_window("island") {
                 let _ = island.show();
             }
@@ -1291,6 +1676,7 @@ impl AppState {
                     state_c.position_island_for_state(open_panel);
                     if let Some(hwnd) = hwnd_from_window(&island) {
                         let _ = show_island_window_noactivate(hwnd);
+                        state_c.position_island_for_state(open_panel);
                     } else {
                         let _ = island.show();
                     }
@@ -1309,6 +1695,7 @@ impl AppState {
             capsule_x: Some(cap_x),
             capsule_y: Some(cap_y),
             pet_anchored: false,
+            focus_module_id: None,
         });
         self.bus
             .broadcast(AppEvent::IslandVisibilityChanged { open: open_panel });
@@ -1322,7 +1709,9 @@ impl AppState {
     /// Expand the docked Dynamic Island capsule into the full panel without stealing focus.
     /// Hover triggers only expand an already-docked capsule (never hijack a floating pet).
     pub fn expand_island(self: &Arc<Self>, app: &AppHandle) {
-        if self.drag_active.load(Ordering::SeqCst) {
+        if self.drag_active.load(Ordering::SeqCst)
+            || self.fullscreen_hidden.load(Ordering::SeqCst)
+        {
             return;
         }
         if self.island_anchored_to_pet.load(Ordering::SeqCst) {
@@ -1358,6 +1747,7 @@ impl AppState {
                 capsule_x: Some(cap_lx),
                 capsule_y: Some(cap_ly),
                 pet_anchored: true,
+                focus_module_id: None,
             });
             self.bus
                 .broadcast(AppEvent::IslandVisibilityChanged { open: true });
@@ -1413,6 +1803,7 @@ impl AppState {
             capsule_x: Some(cap_x),
             capsule_y: Some(cap_y),
             pet_anchored: false,
+            focus_module_id: None,
         });
         self.bus
             .broadcast(AppEvent::IslandVisibilityChanged { open: true });
@@ -1421,7 +1812,11 @@ impl AppState {
     /// Collapse the expanded Dynamic Island panel back into its docked screen-edge capsule.
     pub fn collapse_island_to_capsule(self: &Arc<Self>, app: &AppHandle) {
         if self.island_anchored_to_pet.load(Ordering::SeqCst) {
-            self.hover_hide_pet_island(app, true);
+            if self.is_orbit_mode() {
+                self.collapse_pet_anchored_to_capsule(app);
+            } else {
+                self.hover_hide_pet_island(app, true);
+            }
             return;
         }
         if !self.island_open.lock().map(|b| *b).unwrap_or(false) {
@@ -1454,6 +1849,7 @@ impl AppState {
             capsule_x: Some(cap_x),
             capsule_y: Some(cap_y),
             pet_anchored: false,
+            focus_module_id: None,
         });
         self.bus
             .broadcast(AppEvent::IslandVisibilityChanged { open: false });
@@ -1462,7 +1858,7 @@ impl AppState {
         let state = self.clone();
         let app_c = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(480)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
             if state.transition_seq.load(Ordering::SeqCst) == seq
                 && state.docked.lock().map(|b| *b).unwrap_or(false)
                 && !state.island_open.lock().map(|b| *b).unwrap_or(false)
@@ -1503,6 +1899,7 @@ impl AppState {
             capsule_x: Some(cap_lx),
             capsule_y: Some(cap_ly),
             pet_anchored: true,
+            focus_module_id: None,
         });
         self.bus
             .broadcast(AppEvent::IslandVisibilityChanged { open: false });
@@ -1520,9 +1917,37 @@ impl AppState {
         });
     }
 
-    pub fn finish_collapse_to_capsule(&self, _app: &AppHandle) {
+    pub fn finish_collapse_to_capsule(&self, app: &AppHandle) {
         if self.island_anchored_to_pet.load(Ordering::SeqCst) {
             if !self.island_open.lock().map(|b| *b).unwrap_or(false) {
+                if self.is_orbit_mode() {
+                    if !self.drag_active.load(Ordering::SeqCst) {
+                        self.island_anchored_to_pet.store(false, Ordering::SeqCst);
+                        let island_hwnd = self.island_hwnd.lock().map(|h| *h).unwrap_or(0);
+                        if island_hwnd != 0 {
+                            let _ = set_island_input_focus(island_hwnd, false);
+                            let _ = hide_window_raw(island_hwnd);
+                        }
+                        if let Some(win) = app.get_webview_window("island") {
+                            let _ = win.hide();
+                        }
+                        let edge = self.dock_edge.lock().map(|e| *e).unwrap_or(DockEdge::Top);
+                        let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
+                        self.bus.broadcast(AppEvent::DockStateChanged {
+                            docked: false,
+                            edge,
+                            ratio,
+                            open: false,
+                            capsule_x: None,
+                            capsule_y: None,
+                            pet_anchored: false,
+                            focus_module_id: None,
+                        });
+                        self.bus
+                            .broadcast(AppEvent::IslandVisibilityChanged { open: false });
+                    }
+                    return;
+                }
                 let island_hwnd = self.island_hwnd.lock().map(|h| *h).unwrap_or(0);
                 if island_hwnd != 0 {
                     if let Some((_, _, (cx, cy, cw, ch), _, _)) =
@@ -1598,7 +2023,8 @@ impl AppState {
         }
 
         let pet_hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
-        let pet_size = self.pet_logical_size();
+        let win_size = self.pet_window_logical_size();
+        let burger_size = self.pet_logical_size();
         let (target_px, target_py) = match target_phys {
             Some((_, px, py)) => (px, py),
             None => {
@@ -1607,7 +2033,7 @@ impl AppState {
                     work, edge, ratio, false, hw, vh,
                 );
                 let scale = work.scale();
-                let phys_sz = ((pet_size as f64) * scale).round() as i32;
+                let phys_sz = ((win_size as f64) * scale).round() as i32;
                 let inset = (72.0 * scale).round() as i32;
                 match edge {
                     DockEdge::Top => (cx + cw / 2 - phys_sz / 2, work.top + inset),
@@ -1619,9 +2045,14 @@ impl AppState {
         };
 
         if pet_hwnd != 0 {
-            if let Ok((nx_phys, ny_phys, actual_work)) =
-                move_pet_window_physical_noactivate(pet_hwnd, target_px, target_py, pet_size)
-            {
+            self.apply_orbit_hit_test_config(pet_hwnd);
+            if let Ok((nx_phys, ny_phys, actual_work)) = move_pet_window_physical_noactivate(
+                pet_hwnd,
+                target_px,
+                target_py,
+                win_size,
+                burger_size,
+            ) {
                 let scale = actual_work.scale();
                 let lx = (nx_phys as f64) / scale;
                 let ly = (ny_phys as f64) / scale;
@@ -1648,6 +2079,7 @@ impl AppState {
             capsule_x: None,
             capsule_y: None,
             pet_anchored: false,
+            focus_module_id: None,
         });
         self.bus
             .broadcast(AppEvent::IslandVisibilityChanged { open: false });
@@ -1670,6 +2102,7 @@ impl AppState {
         if pet_hwnd == 0 {
             return;
         }
+        let _ = set_pet_click_through(pet_hwnd, false);
         let Some((start_cx, start_cy)) = cursor_screen_physical() else {
             return;
         };
@@ -1719,6 +2152,7 @@ impl AppState {
                 capsule_x: Some(cap_x),
                 capsule_y: Some(cap_y),
                 pet_anchored: false,
+                focus_module_id: None,
             });
             self.bus
                 .broadcast(AppEvent::IslandVisibilityChanged { open: false });
@@ -1750,7 +2184,7 @@ impl AppState {
                     if !coexist && dist > 72.0 {
                         // Pulled outward away from the screen edge -> close island & transform into Pet!
                         let phys_size =
-                            ((state.pet_logical_size() as f64) * work.scale()).round() as i32;
+                            ((state.pet_window_logical_size() as f64) * work.scale()).round() as i32;
                         let target_px = px - phys_size / 2;
                         let target_py = py - phys_size / 2;
                         state.undock_to_pet_physical(&app_c, Some((work, target_px, target_py)));
@@ -1832,6 +2266,7 @@ impl AppState {
                             capsule_x: Some(cap_x),
                             capsule_y: Some(cap_y),
                             pet_anchored: false,
+                            focus_module_id: None,
                         });
                     }
                 }
@@ -1869,7 +2304,8 @@ impl AppState {
                 ((lx * s).round() as i32, (ly * s).round() as i32, 220, 220)
             });
 
-        let pet_size = self.pet_logical_size();
+        let win_size = self.pet_window_logical_size();
+        let burger_size = self.pet_logical_size();
         let coexist = self.is_coexistence_mode();
         let mut reported_drag = false;
         let mut snap_armed = !require_clear_edge;
@@ -1896,9 +2332,13 @@ impl AppState {
                 let cand_px = start_win_px + (cx - start_cx);
                 let cand_py = start_win_py + (cy - start_cy);
 
-                if let Ok((nx_phys, ny_phys, work)) =
-                    move_pet_window_physical_noactivate(pet_hwnd, cand_px, cand_py, pet_size)
-                {
+                if let Ok((nx_phys, ny_phys, work)) = move_pet_window_physical_noactivate(
+                    pet_hwnd,
+                    cand_px,
+                    cand_py,
+                    win_size,
+                    burger_size,
+                ) {
                     let scale = work.scale();
                     let dx_total = ((cx - start_cx) as f64) / scale;
                     let dy_total = ((cy - start_cy) as f64) / scale;
@@ -1939,7 +2379,8 @@ impl AppState {
                             work,
                             nx_phys,
                             ny_phys,
-                            pet_size,
+                            win_size,
+                            burger_size,
                             None,
                         );
                         if check_snap.is_none() {
@@ -1951,7 +2392,8 @@ impl AppState {
                         work,
                         nx_phys,
                         ny_phys,
-                        pet_size,
+                        win_size,
+                        burger_size,
                         !coexist && snap_armed,
                     );
                 }
@@ -1970,7 +2412,8 @@ impl AppState {
         work: MonitorWorkArea,
         nx_phys: i32,
         ny_phys: i32,
-        pet_size: i32,
+        win_size: i32,
+        burger_size: i32,
         allow_edge_dock: bool,
     ) {
         let scale = work.scale();
@@ -1991,7 +2434,8 @@ impl AppState {
                 work,
                 nx_phys,
                 ny_phys,
-                pet_size,
+                win_size,
+                burger_size,
                 prev_snap.map(|(e, _)| e),
             )
             .0
@@ -2026,10 +2470,11 @@ impl AppState {
         pet_hwnd: isize,
         cand_x: f64,
         cand_y: f64,
-        pet_size: i32,
+        win_size: i32,
+        burger_size: i32,
         allow_edge_dock: bool,
     ) {
-        if let Ok((nx, ny)) = move_pet_window_noactivate(pet_hwnd, cand_x, cand_y) {
+        if let Ok((nx, ny)) = move_pet_window_noactivate(pet_hwnd, cand_x, cand_y, burger_size) {
             if let Ok(mut cfg) = self.config.lock() {
                 cfg.pet.x = nx;
                 cfg.pet.y = ny;
@@ -2045,7 +2490,8 @@ impl AppState {
                     pet_hwnd,
                     nx,
                     ny,
-                    pet_size,
+                    win_size,
+                    burger_size,
                     prev_snap.map(|(e, _)| e),
                 )
                 .0
@@ -2086,9 +2532,17 @@ impl AppState {
             .lock()
             .map(|c| (c.pet.x, c.pet.y))
             .unwrap_or((120.0, 120.0));
-        let pet_size = self.pet_logical_size();
+        let win_size = self.pet_window_logical_size();
+        let burger_size = self.pet_logical_size();
         let coexist = self.is_coexistence_mode();
-        self.apply_pet_drag_to(pet_hwnd, cur_x + dx, cur_y + dy, pet_size, !coexist);
+        self.apply_pet_drag_to(
+            pet_hwnd,
+            cur_x + dx,
+            cur_y + dy,
+            win_size,
+            burger_size,
+            !coexist,
+        );
     }
 
     pub fn finish_pet_drag(self: &Arc<Self>, app: &AppHandle) {
@@ -2110,7 +2564,8 @@ impl AppState {
         if let Some((edge, ratio)) = snap {
             // Save a clean non-edge return coordinate on the SAME monitor so "变回汉堡" lands safely inside it.
             let pet_hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
-            let pet_size = self.pet_logical_size();
+            let win_size = self.pet_window_logical_size();
+            let burger_size = self.pet_logical_size();
             let work = if pet_hwnd != 0 {
                 get_monitor_work_area_at_window_center(pet_hwnd)
                     .unwrap_or_else(|_| self.current_work_area())
@@ -2118,9 +2573,15 @@ impl AppState {
                 self.current_work_area()
             };
             let (cur_px, cur_py, _, _) = get_window_physical_rect(pet_hwnd)
-                .unwrap_or((work.left + 120, work.top + 120, pet_size, pet_size));
-            let (_, (safe_px, safe_py)) =
-                evaluate_edge_snap_zone_physical(work, cur_px, cur_py, pet_size, None);
+                .unwrap_or((work.left + 120, work.top + 120, win_size, win_size));
+            let (_, (safe_px, safe_py)) = evaluate_edge_snap_zone_physical(
+                work,
+                cur_px,
+                cur_py,
+                win_size,
+                burger_size,
+                None,
+            );
             let scale = work.scale();
             let safe_x = (safe_px as f64) / scale;
             let safe_y = (safe_py as f64) / scale;
@@ -2171,6 +2632,9 @@ impl AppState {
             self.collapse_island_to_capsule(app);
             return;
         }
+        if self.fullscreen_hidden.load(Ordering::SeqCst) {
+            return;
+        }
         let docked = self.docked.lock().map(|b| *b).unwrap_or(false);
         if docked || self.is_coexistence_mode() {
             self.expand_island(app);
@@ -2208,17 +2672,19 @@ impl AppState {
         if enabled {
             // Show both floating pet and docked edge capsule independently.
             let pet_hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
-            let pet_size = self.pet_logical_size();
+            let win_size = self.pet_window_logical_size();
+            let burger_size = self.pet_logical_size();
             let (px, py) = self
                 .config
                 .lock()
                 .map(|c| (c.pet.x, c.pet.y))
                 .unwrap_or((120.0, 120.0));
             let (_, (safe_x, safe_y)) =
-                evaluate_edge_snap_zone(pet_hwnd, px, py, pet_size, None);
+                evaluate_edge_snap_zone(pet_hwnd, px, py, win_size, burger_size, None);
             if pet_hwnd != 0 {
-                let _ = set_pet_logical_size_noactivate(pet_hwnd, pet_size);
-                let _ = move_pet_window_noactivate(pet_hwnd, safe_x, safe_y);
+                self.apply_orbit_hit_test_config(pet_hwnd);
+                let _ = set_pet_logical_size_noactivate(pet_hwnd, win_size);
+                let _ = move_pet_window_noactivate(pet_hwnd, safe_x, safe_y, burger_size);
                 if self.pet_visible.lock().map(|b| *b).unwrap_or(true) {
                     let _ = show_pet_window_noactivate(pet_hwnd);
                     let _ = set_pet_topmost_noactivate(pet_hwnd);

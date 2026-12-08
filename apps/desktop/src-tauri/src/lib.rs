@@ -1,11 +1,13 @@
 mod commands;
 mod state;
 mod tray;
+mod updater;
 
 use hanbao_core::AppEvent;
 use hanbao_modules::{
-    placeholder_manifests, ClipboardShelfModule, HealthReminderModule, MediaSmtcModule,
-    ModuleRegistry, PomodoroFocusModule, SysinfoModule, WeatherModule, WirelessBatteryModule,
+    placeholder_manifests, AiQuotaModule, ClipboardShelfModule, HealthReminderModule,
+    InputStatusModule, LivePayModule, ModuleRegistry, PomodoroFocusModule, SysinfoModule,
+    WeatherModule, WirelessBatteryModule, WordCardsModule,
 };
 use hanbao_platform::{
     clear_pet_region, configure_pet_window, cursor_screen_physical, get_window_physical_rect,
@@ -33,32 +35,41 @@ pub fn run() {
 
     let bus = Arc::new(ChannelBus::new());
     let mut registry = ModuleRegistry::with_storage(bus.clone(), Some(storage.clone()));
-    let media_mod = Arc::new(MediaSmtcModule::new());
     let weather_mod = Arc::new(WeatherModule::new());
     let clipboard_mod = Arc::new(ClipboardShelfModule::new());
     let pomodoro_mod = Arc::new(PomodoroFocusModule::new());
     let health_mod = Arc::new(HealthReminderModule::new());
     let battery_mod = Arc::new(WirelessBatteryModule::new());
     battery_mod.set_low_threshold(config.battery_widget.low_battery_threshold);
+    let ai_quota_mod = Arc::new(AiQuotaModule::new(Some(storage.dir().to_path_buf())));
+    let live_pay_mod = Arc::new(LivePayModule::new());
+    let input_status_mod = Arc::new(InputStatusModule::new());
+    let word_cards_mod = Arc::new(WordCardsModule::new(Some(storage.dir().to_path_buf())));
 
     registry.register(Arc::new(SysinfoModule::new()));
     registry.register(battery_mod.clone());
-    registry.register(media_mod.clone());
     registry.register(weather_mod.clone());
     registry.register(clipboard_mod.clone());
     registry.register(pomodoro_mod.clone());
     registry.register(health_mod.clone());
+    registry.register(ai_quota_mod.clone());
+    registry.register(live_pay_mod.clone());
+    registry.register(input_status_mod.clone());
+    registry.register(word_cards_mod.clone());
     for manifest in placeholder_manifests() {
         registry.register_placeholder(manifest);
     }
 
     let handles = Phase1Handles {
-        media_mod,
         weather_mod,
         clipboard_mod,
         pomodoro_mod,
         health_mod,
         battery_mod,
+        ai_quota_mod,
+        live_pay_mod,
+        input_status_mod,
+        word_cards_mod,
     };
     let app_state = AppState::new(storage, bus, registry, handles, config.clone(), runtime_state);
 
@@ -99,8 +110,6 @@ pub fn run() {
             commands::complete_onboarding,
             commands::hide_onboarding,
             commands::open_onboarding,
-            commands::media_control,
-            commands::media_seek,
             commands::weather_set_city,
             commands::weather_refresh,
             commands::clipboard_search,
@@ -124,6 +133,7 @@ pub fn run() {
             commands::close_pet_menu,
             commands::hover_show_pet_island,
             commands::hover_hide_pet_island,
+            commands::open_orbit_island,
             commands::trigger_pet_toy,
             commands::toggle_pet_sleep,
             commands::toggle_pet_visibility,
@@ -133,6 +143,21 @@ pub fn run() {
             commands::resize_taskbar_battery,
             commands::open_battery_island,
             commands::resize_island_capsule,
+            commands::set_last_island_page,
+            commands::ai_quota_refresh,
+            commands::ai_quota_discover,
+            commands::ai_quota_add_account,
+            commands::ai_quota_start_oauth,
+            commands::ai_quota_install_claude_hook,
+            commands::ai_quota_update_account,
+            commands::ai_quota_remove_account,
+            commands::ai_quota_reorder_accounts,
+            commands::ai_quota_select_account,
+            commands::live_pay_action,
+            commands::input_status_action,
+            commands::word_cards_action,
+            commands::check_for_updates,
+            commands::download_and_install_update,
             commands::quit_app,
         ])
         .setup(move |app| {
@@ -261,8 +286,10 @@ pub fn run() {
                 loop {
                     ticker.tick().await;
                     let Some((px, py)) = cursor_screen_physical() else {
+                        state_gaze.sync_mouse_passthrough();
                         continue;
                     };
+                    state_gaze.sync_mouse_passthrough();
                     if (px, py) == last_cursor {
                         continue;
                     }
@@ -288,6 +315,10 @@ pub fn run() {
                     let mut pet_gx = last_sent.2;
                     let mut pet_gy = last_sent.3;
                     if pet_visible && (!docked || coexist) && pet_hwnd != 0 {
+                        if state_gaze.is_orbit_mode() && !state_gaze.drag_active.load(Ordering::SeqCst)
+                        {
+                            hanbao_platform::update_pet_orbit_click_through(pet_hwnd, px, py);
+                        }
                         if let Ok((l, t, r, b)) = get_window_physical_rect(pet_hwnd) {
                             let cx = (l + r) as f64 * 0.5;
                             let cy = (t + b) as f64 * 0.5;
@@ -321,12 +352,16 @@ pub fn run() {
                 let mut tick_count: u64 = 0;
                 loop {
                     ticker.tick().await;
-                    let avoid_on = state_bg
+                    let (avoid_on, game_guard_on) = state_bg
                         .config
                         .lock()
-                        .map(|c| c.general.auto_avoid)
-                        .unwrap_or(false);
-                    if avoid_on || state_bg.auto_avoiding.load(Ordering::SeqCst) {
+                        .map(|c| (c.general.auto_avoid, c.general.fullscreen_game_guard))
+                        .unwrap_or((false, true));
+                    if avoid_on
+                        || game_guard_on
+                        || state_bg.auto_avoiding.load(Ordering::SeqCst)
+                        || state_bg.fullscreen_hidden.load(Ordering::SeqCst)
+                    {
                         state_bg.evaluate_auto_avoid();
                     }
                     if tick_count % 30 == 0 {
@@ -337,6 +372,16 @@ pub fn run() {
                     }
                     state_bg.sync_taskbar_battery_window();
                     tick_count = tick_count.wrapping_add(1);
+                }
+            });
+
+            // Background update checker (initial check after 8s, then every 6 hours)
+            let state_upd = app_state.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                loop {
+                    updater::check_for_updates(state_upd.clone(), true).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
                 }
             });
 

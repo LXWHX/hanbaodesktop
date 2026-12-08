@@ -66,6 +66,9 @@
         gap: 4px;
         height: 28px;
         padding: 0 2px;
+        flex-shrink: 0;
+        width: max-content;
+        white-space: nowrap;
       }
 
       .tb-item {
@@ -78,6 +81,8 @@
         cursor: pointer;
         color: var(--tb-ink);
         transition: background-color 140ms ease;
+        flex-shrink: 0;
+        white-space: nowrap;
       }
 
       .tb-item:hover {

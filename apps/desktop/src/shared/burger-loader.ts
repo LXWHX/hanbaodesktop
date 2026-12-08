@@ -35,6 +35,10 @@ export interface BurgerCharacterInstance {
   };
   setMood(name: string): boolean;
   play(name: string, opts?: { hold?: number; force?: boolean }): boolean;
+  stop?(name: string): boolean;
+  engine?: {
+    notify?: { x: number; v: number; t: number };
+  };
   setPalette(id: string): void;
   setForm(name: "full" | "orb" | "dot" | "replica", opts?: { immediate?: boolean }): BurgerCharacterInstance;
   setPaused(v: boolean): void;
@@ -49,6 +53,16 @@ export interface BurgerCharacterInstance {
   wiggle(): void;
   munch?(): BurgerCharacterInstance;
   emote(kind: string, opts?: { hold?: number }): void;
+  burst?(n?: number, kind?: "confetti" | "puff"): void;
+  fx?: {
+    confetti?(x: number, y: number, opts?: { n?: number; power?: number }): void;
+    sparkles?(
+      cx: number,
+      cy: number,
+      opts?: { n?: number; r0?: number; r1?: number; a0?: number; a1?: number; scale?: number }
+    ): void;
+    swirl?(cx: number, cy: number, opts?: { n?: number }): void;
+  };
   on(event: string, cb: (...args: unknown[]) => void): () => void;
   destroy(): void;
 }

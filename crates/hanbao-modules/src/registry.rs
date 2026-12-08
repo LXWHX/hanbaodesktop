@@ -89,24 +89,6 @@ impl ModuleContext {
         }
     }
 
-    pub fn set_media_mood(&self, playing: bool) {
-        self.set_media_state(playing, true);
-    }
-
-    pub fn set_media_state(&self, playing: bool, is_music: bool) {
-        let transition = self
-            .coordinator
-            .lock()
-            .ok()
-            .and_then(|mut m| m.set_media_state(playing, is_music));
-        if let Some(mood) = transition {
-            self.sink.emit(AppEvent::PetMoodChanged {
-                mood,
-                transient: None,
-            });
-        }
-    }
-
     pub fn set_dnd_sleep(&self, sleep: bool) {
         let transition = self
             .coordinator
@@ -404,7 +386,6 @@ impl ModuleRegistry {
                 self.ctx.set_focus_mood(false);
                 self.ctx.trigger_pet_action("progress", None, None);
             }
-            "media-smtc" => self.ctx.set_media_state(false, false),
             "wireless-battery" => self.ctx.set_low_battery_mood(false),
             _ => {}
         }

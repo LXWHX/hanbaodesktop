@@ -8,6 +8,7 @@ license.workspace = true
 base64.workspace = true
 chrono.workspace = true
 hanbao-core = { path = "../hanbao-core" }
+hanbao-platform = { path = "../hanbao-platform" }
 hanbao-storage = { path = "../hanbao-storage" }
 png.workspace = true
 serde.workspace = true

@@ -251,10 +251,10 @@ html, body {
 
 .ctx-body {
   flex: 1;
-  padding: 6px;
+  padding: 5px 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   overflow-y: auto;
 }
 
@@ -264,7 +264,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -343,4 +343,43 @@ html, body {
   border-color: var(--np-accent);
   background: var(--np-accent);
   color: var(--np-ink-on-accent);
+}
+
+.ctx-palette-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ctx-palette-label {
+  flex-shrink: 0;
+}
+
+.ctx-palette-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ctx-pal-dot {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.ctx-pal-dot:hover {
+  transform: scale(1.14);
+}
+
+.ctx-pal-dot.is-current {
+  box-shadow: 0 0 0 2px var(--np-accent);
+  transform: scale(1.1);
 }

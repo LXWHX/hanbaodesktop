@@ -1,10 +1,31 @@
 export type PetForm = "full" | "orb" | "dot" | "pip";
 
+export type PetIslandMode = "off" | "hover" | "orbit";
+
 export type DockEdge = "top" | "bottom" | "left" | "right";
 
 export type UiTheme = "light" | "console";
 
-export type IslandLayoutMode = "single" | "grid";
+export type IslandLayoutMode = "single" | "grid" | "bento" | "sidebar" | "stack" | "tabs";
+
+export type IslandPanelStyle = "instrument" | "glass" | "minimal" | "hud" | "card";
+
+export type MascotCapsulePosition = "left" | "center" | "right";
+
+export type ClipboardShelfLayout = "vertical" | "horizontal";
+
+export type PerfBarStyle = "custom" | "gauges" | "cores" | "pulse" | "network" | "dashboard";
+
+export type PerfMetricId =
+  | "cpu"
+  | "gpu"
+  | "ram"
+  | "vram"
+  | "gpu_temp"
+  | "upload"
+  | "download"
+  | "read"
+  | "write";
 
 export type BatteryResidentLocation = "island" | "taskbar" | "both";
 
@@ -131,6 +152,12 @@ export interface PetConfig {
   idle_fps: number;
   size_px: number;
   hover_island_enabled?: boolean;
+  pet_island_mode?: PetIslandMode;
+  orbit_tunnel_modules?: string[];
+  orbit_tunnel_order?: string[];
+  orbit_ring_modules?: string[];
+  orbit_ring_order?: string[];
+  orbit_auto_rotate?: boolean;
   ambient_bubble_enabled?: boolean;
   night_sleep_enabled?: boolean;
 }
@@ -150,10 +177,12 @@ export interface GeneralConfig {
   toggle_island_shortcut: string;
   coexistence_mode: boolean;
   island_layout: IslandLayoutMode;
+  island_panel_style?: IslandPanelStyle;
   clock_12h: boolean;
   clock_seconds: boolean;
   show_date_in_capsule: boolean;
   show_mascot_in_capsule: boolean;
+  mascot_capsule_position?: MascotCapsulePosition;
   minimal_capsule: boolean;
   show_page_shortcuts: boolean;
   hide_page_arrows: boolean;
@@ -166,6 +195,17 @@ export interface GeneralConfig {
   avoid_apps: AvoidAppEntry[];
   oled_pixel_shift: boolean;
   hidden_sidebar_modules: string[];
+  perf_bar_style?: PerfBarStyle;
+  perf_custom_metrics?: PerfMetricId[];
+  perf_metric_order?: PerfMetricId[];
+  mouse_passthrough_enabled?: boolean;
+  mouse_passthrough_key?: string;
+  fullscreen_game_guard?: boolean;
+  hover_open_module?: boolean;
+  clipboard_shelf_layout?: ClipboardShelfLayout;
+  caps_lock_hud?: boolean;
+  input_language_hud?: boolean;
+  update_feed_url?: string;
 }
 
 export interface AppConfig {
@@ -280,28 +320,6 @@ export interface WirelessBatteryDevice {
 
 export interface WirelessBatteryPayload {
   devices: WirelessBatteryDevice[];
-  updated_at_ms: number;
-}
-
-export interface LyricLineDto {
-  time_secs: number;
-  text: string;
-}
-
-export interface MediaSmtcPayload {
-  has_session: boolean;
-  title: string;
-  artist: string;
-  album: string;
-  source_app: string;
-  playing: boolean;
-  is_music: boolean;
-  position_secs: number;
-  duration_secs: number;
-  cover_data_url: string | null;
-  lyrics: LyricLineDto[];
-  active_lyric_index: number | null;
-  synced_lyrics: boolean;
   updated_at_ms: number;
 }
 
@@ -422,10 +440,224 @@ export interface HealthReminderPayload {
   updated_at_ms: number;
 }
 
+export interface AiQuotaAmountDto {
+  remaining: number;
+  limit: number;
+}
+
+export interface AiQuotaWindowDto {
+  label: string;
+  seconds: number | null;
+  remaining: number;
+  reset: number | null;
+  amount?: AiQuotaAmountDto | null;
+}
+
+export interface AiQuotaWalletBalanceDto {
+  currency: string;
+  total: number;
+  granted: number;
+  topped_up: number;
+}
+
+export interface AiQuotaWalletDto {
+  available: boolean;
+  balances: AiQuotaWalletBalanceDto[];
+}
+
+export interface AiQuotaCreditsDto {
+  remaining: number;
+  packages: [string, number][];
+}
+
+export interface AiQuotaRelayAmountDto {
+  label?: string | null;
+  remaining?: number | null;
+  total?: number | null;
+  used?: number | null;
+  unit: string;
+  unlimited: boolean;
+}
+
+export interface AiQuotaRelayDto {
+  source: string;
+  amounts: AiQuotaRelayAmountDto[];
+  expires_at?: number | null;
+}
+
+export interface AiQuotaKiroPoolDto {
+  name: string;
+  remaining: number;
+  limit: number;
+  reset?: number | null;
+}
+
+export interface AiQuotaAntigravityDto {
+  credits?: number | null;
+  mode?: string | null;
+  unavailable: boolean;
+}
+
+export interface AiQuotaSnapshotDto {
+  plan: string;
+  windows: AiQuotaWindowDto[];
+  extra: AiQuotaWindowDto[];
+  at: number;
+  stale: boolean;
+  wallet?: AiQuotaWalletDto | null;
+  credits?: AiQuotaCreditsDto | null;
+  relay?: AiQuotaRelayDto | null;
+  kiro_pools?: AiQuotaKiroPoolDto[];
+  antigravity?: AiQuotaAntigravityDto | null;
+}
+
+export interface AiQuotaAccountDto {
+  id: string;
+  provider: string;
+  alias: string;
+  source: string;
+  enabled: boolean;
+  pinned: boolean;
+  accent: string;
+  relay_icon: string;
+  status: string;
+  error?: string | null;
+  refreshing: boolean;
+  snapshot?: AiQuotaSnapshotDto | null;
+}
+
+export interface AiQuotaPayload {
+  selected_id: string;
+  accounts: AiQuotaAccountDto[];
+  updated_at_ms: number;
+}
+
+export interface AiQuotaDiscoveredDto {
+  provider: string;
+  alias: string;
+  source: string;
+  slot: string;
+  already_added: boolean;
+  detail: string;
+}
+
+export interface LivePayBreakDto {
+  from: string;
+  to: string;
+  paid: boolean;
+}
+
+export interface LivePayBreakRangeDto {
+  start_ratio: number;
+  end_ratio: number;
+  paid: boolean;
+}
+
+export interface LivePayPayload {
+  monthly_salary: number;
+  work_start: string;
+  work_end: string;
+  breaks: LivePayBreakDto[];
+  work_days: number[];
+  pinned_show: "amount" | "countdown" | "rotate";
+  status:
+    | "unconfigured"
+    | "day_off"
+    | "before_work"
+    | "working"
+    | "break_unpaid"
+    | "break_paid"
+    | "after_work";
+  earned_today: number;
+  earned_this_hour: number;
+  daily_pay: number;
+  per_second: number;
+  current_work_hour: number;
+  work_hours_total: number;
+  month_work_days: number;
+  shift_progress: number;
+  remaining_secs: number;
+  break_ranges: LivePayBreakRangeDto[];
+  validation_error?: string | null;
+  updated_at_ms: number;
+}
+
+export interface InputStatusPayload {
+  caps_lock: boolean;
+  num_lock: boolean;
+  scroll_lock: boolean;
+  lang_label: string;
+  lang_short: string;
+  is_native: boolean;
+  show_lang_indicator: boolean;
+  show_caps_indicator: boolean;
+  show_num_indicator: boolean;
+  show_scroll_indicator: boolean;
+  caps_lock_hud: boolean;
+  input_language_hud: boolean;
+  updated_at_ms: number;
+}
+
+export interface WordCardItemDto {
+  id: string;
+  lang: "en" | "ja";
+  word: string;
+  reading: string;
+  meaning: string;
+  example: string;
+  custom: boolean;
+  mastered: boolean;
+  wrong_count: number;
+}
+
+export interface WordCardsQuizOptionDto {
+  id: string;
+  meaning: string;
+}
+
+export interface WordCardsPayload {
+  lang: "en" | "ja";
+  mode: "flashcard" | "quiz" | "review";
+  daily_goal: number;
+  learned_today: number;
+  total_words: number;
+  mastered_count: number;
+  wrong_count: number;
+  show_in_capsule: boolean;
+  capsule_rotate_secs: number;
+  current?: WordCardItemDto | null;
+  quiz_options: WordCardsQuizOptionDto[];
+  custom_words: WordCardItemDto[];
+  updated_at_ms: number;
+}
+
 export interface OnboardingProgress {
   dragged: boolean;
   poked: boolean;
   morphed: boolean;
+}
+
+export type UpdateStateKind =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "error";
+
+export interface UpdateStatusDto {
+  status: UpdateStateKind;
+  current_version: string;
+  latest_version?: string | null;
+  release_notes?: string | null;
+  download_url?: string | null;
+  asset_name?: string | null;
+  asset_size?: number | null;
+  downloaded_bytes: number;
+  total_bytes: number;
+  error?: string | null;
+  checked_at_ms?: number | null;
 }
 
 export interface AppSnapshot {
@@ -443,6 +675,9 @@ export interface AppSnapshot {
   onboarding_progress: OnboardingProgress;
   auto_avoiding?: boolean;
   pet_sleep_dnd?: boolean;
+  last_island_page?: string | null;
+  caps_lock_on?: boolean;
+  update?: UpdateStatusDto;
 }
 
 export type AppEvent =
@@ -463,6 +698,7 @@ export type AppEvent =
         capsule_x?: number;
         capsule_y?: number;
         pet_anchored?: boolean;
+        focus_module_id?: string;
       };
     }
   | { seq: number; type: "onboarding_step_requested"; payload: { step: number; section?: string } }
@@ -485,4 +721,15 @@ export type AppEvent =
       };
     }
   | { seq: number; type: "pet_drag_drop_hover"; payload: { hovering: boolean } }
-  | { seq: number; type: "taskbar_theme_changed"; payload: { dark: boolean } };
+  | { seq: number; type: "taskbar_theme_changed"; payload: { dark: boolean } }
+  | {
+      seq: number;
+      type: "input_hud_notice";
+      payload: {
+        kind: "caps_lock" | "input_language";
+        label: string;
+        active: boolean;
+        caps_lock_on: boolean;
+      };
+    }
+  | { seq: number; type: "update_status_changed"; payload: UpdateStatusDto };

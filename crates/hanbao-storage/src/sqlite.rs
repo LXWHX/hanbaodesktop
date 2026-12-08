@@ -12,6 +12,7 @@ use windows::Win32::System::LibraryLoader::{
 const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
+const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
 const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
 const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
 const SQLITE_OPEN_FULLMUTEX: c_int = 0x0001_0000;
@@ -42,6 +43,7 @@ type FnBindText = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int,
 type FnBindNull = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type FnColumnInt64 = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
 type FnColumnText = unsafe extern "C" fn(*mut c_void, c_int) -> *const u8;
+type FnColumnBlob = unsafe extern "C" fn(*mut c_void, c_int) -> *const u8;
 type FnColumnBytes = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type FnColumnType = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type FnErrmsg = unsafe extern "C" fn(*mut c_void) -> *const c_char;
@@ -60,6 +62,7 @@ struct SqliteApi {
     bind_null: FnBindNull,
     column_int64: FnColumnInt64,
     column_text: FnColumnText,
+    column_blob: FnColumnBlob,
     column_bytes: FnColumnBytes,
     column_type: FnColumnType,
     errmsg: FnErrmsg,
@@ -95,6 +98,7 @@ fn api() -> Result<&'static SqliteApi, SqliteError> {
             bind_null: load_sym(module, b"sqlite3_bind_null\0")?,
             column_int64: load_sym(module, b"sqlite3_column_int64\0")?,
             column_text: load_sym(module, b"sqlite3_column_text\0")?,
+            column_blob: load_sym(module, b"sqlite3_column_blob\0")?,
             column_bytes: load_sym(module, b"sqlite3_column_bytes\0")?,
             column_type: load_sym(module, b"sqlite3_column_type\0")?,
             errmsg: load_sym(module, b"sqlite3_errmsg\0")?,
@@ -141,22 +145,12 @@ impl<'a> Drop for Stmt<'a> {
 }
 
 impl SqliteConn {
-    fn open(path: &Path) -> Result<Self, SqliteError> {
+    fn open_with_flags(path: &Path, flags: c_int) -> Result<Self, SqliteError> {
         let api = api()?;
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let path_str = path.to_str().ok_or(SqliteError::InvalidString)?;
         let c_path = CString::new(path_str).map_err(|_| SqliteError::InvalidString)?;
         let mut db: *mut c_void = std::ptr::null_mut();
-        let rc = unsafe {
-            (api.open_v2)(
-                c_path.as_ptr(),
-                &mut db,
-                SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-                std::ptr::null(),
-            )
-        };
+        let rc = unsafe { (api.open_v2)(c_path.as_ptr(), &mut db, flags, std::ptr::null()) };
         if rc != SQLITE_OK {
             let message = if !db.is_null() {
                 let msg = unsafe { CStr::from_ptr((api.errmsg)(db)) }
@@ -172,6 +166,20 @@ impl SqliteConn {
             return Err(SqliteError::Sqlite { code: rc, message });
         }
         Ok(Self { db, api })
+    }
+
+    fn open(path: &Path) -> Result<Self, SqliteError> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        Self::open_with_flags(
+            path,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+        )
+    }
+
+    fn open_readonly(path: &Path) -> Result<Self, SqliteError> {
+        Self::open_with_flags(path, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
     }
 
     fn err(&self, code: c_int) -> SqliteError {
@@ -291,6 +299,57 @@ impl<'a> Stmt<'a> {
     fn col_str(&self, col: c_int) -> String {
         self.col_opt_str(col).unwrap_or_default()
     }
+
+    fn col_blob(&self, col: c_int) -> Vec<u8> {
+        unsafe {
+            if (self.conn.api.column_type)(self.raw, col) == SQLITE_NULL {
+                return Vec::new();
+            }
+            let ptr = (self.conn.api.column_blob)(self.raw, col);
+            let len = (self.conn.api.column_bytes)(self.raw, col).max(0) as usize;
+            if ptr.is_null() || len == 0 {
+                return Vec::new();
+            }
+            std::slice::from_raw_parts(ptr, len).to_vec()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ChromiumCookieRow {
+    pub host_key: String,
+    pub name: String,
+    pub encrypted_value: Vec<u8>,
+    pub value: String,
+}
+
+/// Read cookies and Chromium meta `version` from a read-only copy of a Chromium/Electron `Cookies` SQLite DB.
+pub fn read_chromium_cookies(db_path: &Path) -> Result<(i64, Vec<ChromiumCookieRow>), SqliteError> {
+    let conn = SqliteConn::open_readonly(db_path)?;
+    let meta_version = match conn.prepare("SELECT value FROM meta WHERE key = 'version' LIMIT 1") {
+        Ok(stmt) => {
+            if stmt.step()? {
+                stmt.col_str(0).trim().parse::<i64>().unwrap_or(0)
+            } else {
+                0
+            }
+        }
+        Err(_) => 0,
+    };
+
+    let stmt = conn.prepare(
+        "SELECT host_key, name, encrypted_value, value FROM cookies WHERE host_key LIKE '%doubao.com%'",
+    )?;
+    let mut rows = Vec::new();
+    while stmt.step()? {
+        rows.push(ChromiumCookieRow {
+            host_key: stmt.col_str(0),
+            name: stmt.col_str(1),
+            encrypted_value: stmt.col_blob(2),
+            value: stmt.col_str(3),
+        });
+    }
+    Ok((meta_version, rows))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

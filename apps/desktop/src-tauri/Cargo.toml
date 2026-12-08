@@ -2,7 +2,7 @@
 name = "hanbao-desktop"
 version = "1.0.2"
 edition = "2021"
-license = "MIT"
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 
 [lib]
 name = "hanbao_desktop_lib"

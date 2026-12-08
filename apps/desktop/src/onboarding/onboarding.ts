@@ -4164,7 +4164,7 @@ function renderSettingsMain() {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
   const upd = snapshot.update;
-  const curVer = upd?.current_version || "1.0.0";
+  const curVer = upd?.current_version || "1.0.1";
   const updStatus = upd?.status ?? "idle";
 
   let updDesc = "自动检测新版发布包，点击即可下载安装并清理旧版本";

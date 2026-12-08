@@ -75,10 +75,19 @@ impl ChannelBus {
     }
 
     pub fn broadcast(&self, event: AppEvent) {
-        if let Ok(guard) = self.inner_state.lock() {
+        let suppress = if let Ok(guard) = self.inner_state.lock() {
             if let Some(state) = guard.as_ref() {
                 state.sync_from_event(&event);
+                matches!(event, AppEvent::InputHudNotice { .. })
+                    && state.should_suppress_input_hud()
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if suppress {
+            return;
         }
         let seq = self.seq.fetch_add(1, Ordering::SeqCst);
         let env = AppEventEnvelope { seq, event };
@@ -261,6 +270,18 @@ impl AppState {
         self.config
             .lock()
             .map(|c| c.general.coexistence_mode)
+            .unwrap_or(false)
+    }
+
+    pub fn should_suppress_input_hud(&self) -> bool {
+        if self.fullscreen_hidden.load(Ordering::SeqCst)
+            || self.auto_avoiding.load(Ordering::SeqCst)
+        {
+            return true;
+        }
+        self.config
+            .lock()
+            .map(|c| c.general.minimal_capsule)
             .unwrap_or(false)
     }
 

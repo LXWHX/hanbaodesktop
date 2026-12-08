@@ -1,11 +1,58 @@
 use crate::state::{AppState, TrayCheckItems};
 use hanbao_core::AppEvent;
+use std::io::Cursor;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt;
 use tracing::warn;
+
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
+
+fn decode_tray_icon_rgba() -> Result<(Vec<u8>, u32, u32), String> {
+    let mut decoder = png::Decoder::new(Cursor::new(TRAY_ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| format!("decode tray png header failed: {e}"))?;
+    let buf_len = reader
+        .output_buffer_size()
+        .ok_or_else(|| "tray png output buffer size unknown".to_string())?;
+    let mut buf = vec![0u8; buf_len];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("decode tray png frame failed: {e}"))?;
+    buf.truncate(info.buffer_size());
+
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(buf.len() / 3 * 4);
+            for chunk in buf.chunks_exact(3) {
+                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+            out
+        }
+        other => {
+            return Err(format!("unexpected tray png color type: {other:?}"));
+        }
+    };
+
+    Ok((rgba, info.width, info.height))
+}
+
+fn load_tray_icon(app: &AppHandle) -> tauri::image::Image<'_> {
+    match decode_tray_icon_rgba() {
+        Ok((rgba, width, height)) => tauri::image::Image::new_owned(rgba, width, height),
+        Err(err) => {
+            warn!("{err}; falling back to default window icon");
+            app.default_window_icon()
+                .cloned()
+                .expect("default window icon must exist")
+        }
+    }
+}
 
 pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let (init_autostart, init_minimal, init_hover_open, init_auto_avoid) = state
@@ -83,10 +130,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
         ],
     )?;
 
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .expect("default window icon must exist");
+    let icon = load_tray_icon(app);
 
     let state_menu = state.clone();
     let state_click = state.clone();
@@ -198,4 +242,22 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_icon_png_decodes_to_64x64_rgba() {
+        let (rgba, width, height) = decode_tray_icon_rgba().expect("decode tray.png");
+        assert_eq!(width, 64);
+        assert_eq!(height, 64);
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        // Center pixel should be opaque (the burger inside the rounded square).
+        let center_idx = (32 * 64 + 32) * 4;
+        assert_eq!(rgba[center_idx + 3], 255);
+        // Very corner pixel should be transparent outside the rounded corner.
+        assert_eq!(rgba[3], 0);
+    }
 }

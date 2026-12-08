@@ -727,6 +727,10 @@ function showInputHudNotice(payload: {
   const inp = state.module_data["input-status"] as InputStatusPayload | undefined;
   if (payload.kind === "caps_lock" && inp?.caps_lock_hud === false) return;
   if (payload.kind === "input_language" && inp?.input_language_hud === false) return;
+  if (gen.minimal_capsule || autoAvoiding) {
+    clearInputHudNotice();
+    return;
+  }
 
   const islandVisible = state.docked || gen.coexistence_mode;
   if (!islandVisible || petAnchored) return;
@@ -734,7 +738,6 @@ function showInputHudNotice(payload: {
 
   const edge = currentEdge();
   const isSide = edge === "left" || edge === "right";
-  const wasMinimal = isMinimalVisual();
   activeInputHud = {
     kind: payload.kind,
     label: payload.label,
@@ -770,10 +773,6 @@ function showInputHudNotice(payload: {
   }
 
   const rest = collapsedRestRect(edge);
-  if (wasMinimal) {
-    wSpring.vel = Math.max(wSpring.vel, 180);
-    hSpring.vel = Math.max(hSpring.vel, 180);
-  }
   xSpring.tune(SPRING_SWELL.k, 0.84);
   ySpring.tune(SPRING_SWELL.k, 0.84);
   wSpring.tune(SPRING_SWELL.k, 0.84);
@@ -4442,11 +4441,22 @@ class Spring {
 
 type MorphPhase = "collapsed" | "swell" | "opening" | "open" | "collapsing";
 
+const PANEL_SHRINK_DELAY_MS = 2000;
 let morphPhase: MorphPhase = "collapsed";
 let pendingClickKick = false;
 let morphRafId: number | null = null;
 let lastFrameTime = 0;
 let capsuleAnchorInOpen: { x: number; y: number } | null = null;
+let panelShrinkTimer: number | null = null;
+let pendingShrinkTarget: { w: number; h: number } | null = null;
+
+function clearPanelShrinkTimer() {
+  if (panelShrinkTimer !== null) {
+    window.clearTimeout(panelShrinkTimer);
+    panelShrinkTimer = null;
+  }
+  pendingShrinkTarget = null;
+}
 
 function currentEdge(): DockEdge {
   return ((shell.dataset.edge as DockEdge) || "top") as DockEdge;
@@ -4683,28 +4693,79 @@ function currentPanelSize(): { w: number; h: number } {
   }
 }
 
-function openTargetRect(edge: DockEdge): { x: number; y: number; w: number; h: number } {
-  const panel = currentPanelSize();
+function rectForPanelSize(edge: DockEdge, w: number, h: number): { x: number; y: number; w: number; h: number } {
   switch (edge) {
     case "top":
-      return { x: (CANVAS_OPEN.w - panel.w) * 0.5, y: 6, w: panel.w, h: panel.h };
+      return { x: (CANVAS_OPEN.w - w) * 0.5, y: 6, w, h };
     case "bottom":
-      return { x: (CANVAS_OPEN.w - panel.w) * 0.5, y: CANVAS_OPEN.h - 6 - panel.h, w: panel.w, h: panel.h };
+      return { x: (CANVAS_OPEN.w - w) * 0.5, y: CANVAS_OPEN.h - 6 - h, w, h };
     case "left":
-      return { x: 6, y: (CANVAS_OPEN.h - panel.h) * 0.5, w: panel.w, h: panel.h };
+      return { x: 6, y: (CANVAS_OPEN.h - h) * 0.5, w, h };
     case "right":
       return {
-        x: CANVAS_OPEN.w - 6 - panel.w,
-        y: (CANVAS_OPEN.h - panel.h) * 0.5,
-        w: panel.w,
-        h: panel.h,
+        x: CANVAS_OPEN.w - 6 - w,
+        y: (CANVAS_OPEN.h - h) * 0.5,
+        w,
+        h,
       };
   }
 }
 
-function syncOpenPanelSize() {
-  if (morphPhase !== "open" && morphPhase !== "opening") return;
-  const target = openTargetRect(currentEdge());
+function openTargetRect(edge: DockEdge): { x: number; y: number; w: number; h: number } {
+  const panel = currentPanelSize();
+  return rectForPanelSize(edge, panel.w, panel.h);
+}
+
+function syncOpenPanelSize(allowShrink = false) {
+  if (morphPhase !== "open" && morphPhase !== "opening") {
+    clearPanelShrinkTimer();
+    return;
+  }
+  const edge = currentEdge();
+  const target = openTargetRect(edge);
+  const wantsShrinkW = target.w < wSpring.target - 0.5;
+  const wantsShrinkH = target.h < hSpring.target - 0.5;
+
+  if (!allowShrink && (wantsShrinkW || wantsShrinkH)) {
+    const effW = wantsShrinkW ? wSpring.target : target.w;
+    const effH = wantsShrinkH ? hSpring.target : target.h;
+    const eff = rectForPanelSize(edge, effW, effH);
+    const effChanged =
+      Math.abs(xSpring.target - eff.x) > 0.5 ||
+      Math.abs(ySpring.target - eff.y) > 0.5 ||
+      Math.abs(wSpring.target - eff.w) > 0.5 ||
+      Math.abs(hSpring.target - eff.h) > 0.5;
+    if (effChanged) {
+      xSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
+      wSpring.tune(SPRING_OPEN_W.k, SPRING_OPEN_W.zeta);
+      ySpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
+      hSpring.tune(SPRING_OPEN_H.k, SPRING_OPEN_H.zeta);
+      xSpring.target = eff.x;
+      ySpring.target = eff.y;
+      wSpring.target = eff.w;
+      hSpring.target = eff.h;
+      ensureMorphLoop();
+    }
+
+    const targetChanged =
+      !pendingShrinkTarget ||
+      Math.abs(pendingShrinkTarget.w - target.w) > 0.5 ||
+      Math.abs(pendingShrinkTarget.h - target.h) > 0.5;
+    if (panelShrinkTimer === null || targetChanged) {
+      if (panelShrinkTimer !== null) {
+        window.clearTimeout(panelShrinkTimer);
+      }
+      pendingShrinkTarget = { w: target.w, h: target.h };
+      panelShrinkTimer = window.setTimeout(() => {
+        panelShrinkTimer = null;
+        pendingShrinkTarget = null;
+        syncOpenPanelSize(true);
+      }, PANEL_SHRINK_DELAY_MS);
+    }
+    return;
+  }
+
+  clearPanelShrinkTimer();
   const changed =
     Math.abs(xSpring.target - target.x) > 0.5 ||
     Math.abs(ySpring.target - target.y) > 0.5 ||
@@ -4931,6 +4992,7 @@ function cancelStage1Swell() {
 }
 
 function beginStage2Open(anchorX?: number, anchorY?: number) {
+  clearPanelShrinkTimer();
   clearInputHudNotice(true);
   const edge = currentEdge();
   const anchor =
@@ -5095,6 +5157,7 @@ function setOpenImmediate(open: boolean) {
 }
 
 function clearTimers() {
+  clearPanelShrinkTimer();
   if (hoverExpandTimer !== null) {
     window.clearTimeout(hoverExpandTimer);
     hoverExpandTimer = null;
@@ -5327,6 +5390,9 @@ function handleEvent(ev: AppEvent) {
     case "config_updated":
       state.config = ev.payload.config;
       applyBurgerTheme(state.config.pet.palette);
+      if (state.config.general.minimal_capsule) {
+        clearInputHudNotice(true);
+      }
       syncCoexistenceChrome();
       syncInputStatusLights();
       updateCapsuleClockAndChips();
@@ -5348,6 +5414,9 @@ function handleEvent(ev: AppEvent) {
     }
     case "auto_avoid_state_changed":
       autoAvoiding = Boolean(ev.payload.avoiding);
+      if (autoAvoiding) {
+        clearInputHudNotice(true);
+      }
       syncCoexistenceChrome();
       if (morphPhase === "collapsed" || morphPhase === "swell") {
         const rest = collapsedRestRect(currentEdge());

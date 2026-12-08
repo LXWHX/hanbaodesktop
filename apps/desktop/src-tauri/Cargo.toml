@@ -1,6 +1,6 @@
 [package]
 name = "hanbao-desktop"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 license = "MIT"
 
@@ -16,6 +16,7 @@ hanbao-core = { path = "../../../crates/hanbao-core" }
 hanbao-modules = { path = "../../../crates/hanbao-modules" }
 hanbao-platform = { path = "../../../crates/hanbao-platform" }
 hanbao-storage = { path = "../../../crates/hanbao-storage" }
+png.workspace = true
 raw-window-handle = "0.6"
 serde.workspace = true
 serde_json.workspace = true

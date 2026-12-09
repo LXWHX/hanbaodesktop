@@ -823,6 +823,8 @@ fn parse_met_no_response(
         sunrise,
         sunset,
         hourly,
+        us_aqi: None,
+        pm2_5: None,
     })
 }
 
@@ -1005,6 +1007,8 @@ fn parse_wttr_response(city_name: String, body: &str) -> Result<WeatherPayload, 
         sunrise,
         sunset,
         hourly,
+        us_aqi: None,
+        pm2_5: None,
     })
 }
 
@@ -1017,6 +1021,197 @@ fn fetch_wttr(city_name: &str, lat: f64, lon: f64) -> Result<WeatherPayload, Str
     parse_wttr_response(city_name.to_string(), &body)
 }
 
+const EPA_PM25_BREAKPOINTS: &[(f32, f32, f32, f32)] = &[
+    (0.0, 9.0, 0.0, 50.0),
+    (9.1, 35.4, 51.0, 100.0),
+    (35.5, 55.4, 101.0, 150.0),
+    (55.5, 125.4, 151.0, 200.0),
+    (125.5, 225.4, 201.0, 300.0),
+    (225.5, 325.4, 301.0, 400.0),
+    (325.5, 500.4, 401.0, 500.0),
+];
+
+fn pm25_to_us_aqi(pm25: f32) -> u32 {
+    if !pm25.is_finite() || pm25 <= 0.0 {
+        return 0;
+    }
+    let c = (pm25 * 10.0).floor() / 10.0;
+    for &(c_lo, c_hi, i_lo, i_hi) in EPA_PM25_BREAKPOINTS {
+        if c <= c_hi {
+            let val = ((i_hi - i_lo) / (c_hi - c_lo)) * (c - c_lo) + i_lo;
+            return val.round().clamp(0.0, 500.0) as u32;
+        }
+    }
+    500
+}
+
+fn us_aqi_to_pm25(aqi: u32) -> f32 {
+    if aqi == 0 {
+        return 0.0;
+    }
+    let a = aqi.min(500) as f32;
+    for &(c_lo, c_hi, i_lo, i_hi) in EPA_PM25_BREAKPOINTS {
+        if a <= i_hi {
+            let pm = ((c_hi - c_lo) / (i_hi - i_lo)) * (a - i_lo) + c_lo;
+            return (pm * 10.0).round() / 10.0;
+        }
+    }
+    500.4
+}
+
+fn parse_waqi_mapq_response(
+    body: &str,
+    lat: f64,
+    lon: f64,
+) -> Result<(Option<u32>, Option<f32>), String> {
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(body).map_err(|e| format!("waqi json: {}", e))?;
+    let cos_lat = lat.to_radians().cos().abs().max(0.1);
+    let mut best: Option<(f64, u32, Option<f32>)> = None;
+
+    for item in &items {
+        let Some(s_lat) = item.get("lat").and_then(|v| v.as_f64()) else {
+            continue;
+        };
+        let Some(s_lon) = item.get("lon").and_then(|v| v.as_f64()) else {
+            continue;
+        };
+        if !s_lat.is_finite() || !s_lon.is_finite() {
+            continue;
+        }
+        let aqi_opt = match item.get("aqi") {
+            Some(serde_json::Value::Number(n)) => n.as_i64().filter(|&v| (0..=500).contains(&v)),
+            Some(serde_json::Value::String(s)) => {
+                s.trim().parse::<i64>().ok().filter(|&v| (0..=500).contains(&v))
+            }
+            _ => None,
+        };
+        let Some(aqi_i64) = aqi_opt else {
+            continue;
+        };
+        let aqi_val = aqi_i64 as u32;
+        let dlat = s_lat - lat;
+        let dlon = (s_lon - lon) * cos_lat;
+        let dist2 = dlat * dlat + dlon * dlon;
+
+        let pol = item.get("pol").and_then(|v| v.as_str()).unwrap_or("pm25");
+        let pm2_5 = if pol.is_empty() || pol.eq_ignore_ascii_case("pm25") {
+            Some(us_aqi_to_pm25(aqi_val))
+        } else {
+            None
+        };
+
+        if best.is_none_or(|(best_d2, _, _)| dist2 < best_d2) {
+            best = Some((dist2, aqi_val, pm2_5));
+        }
+    }
+
+    match best {
+        Some((_, aqi, pm2_5)) => Ok((Some(aqi), pm2_5)),
+        None => Err("waqi: no valid station in bounds".to_string()),
+    }
+}
+
+fn fetch_waqi_bounds(lat: f64, lon: f64, delta: f64) -> Result<(Option<u32>, Option<f32>), String> {
+    let lat1 = (lat - delta).clamp(-85.0, 85.0);
+    let lat2 = (lat + delta).clamp(-85.0, 85.0);
+    let lon1 = (lon - delta).clamp(-180.0, 180.0);
+    let lon2 = (lon + delta).clamp(-180.0, 180.0);
+    let url = format!(
+        "https://api.waqi.info/mapq/bounds/?bounds={:.4},{:.4},{:.4},{:.4}",
+        lat1, lon1, lat2, lon2
+    );
+    let proxy_opts = HttpRequestOptions {
+        timeout_ms: 10_000,
+        max_bytes: 256 * 1024,
+        follow_redirects: true,
+        bypass_proxy: false,
+    };
+    if let Ok(resp) = winhttp::request("GET", &url, &[], None, &proxy_opts) {
+        if resp.status == 200 {
+            if let Ok(parsed) = parse_waqi_mapq_response(&resp.body, lat, lon) {
+                return Ok(parsed);
+            }
+        }
+    }
+
+    let direct_opts = HttpRequestOptions {
+        timeout_ms: 10_000,
+        max_bytes: 256 * 1024,
+        follow_redirects: true,
+        bypass_proxy: true,
+    };
+    let resp = winhttp::request("GET", &url, &[], None, &direct_opts)?;
+    if resp.status != 200 {
+        return Err(format!("waqi HTTP {}", resp.status));
+    }
+    parse_waqi_mapq_response(&resp.body, lat, lon)
+}
+
+fn fetch_waqi_air_quality(lat: f64, lon: f64) -> Result<(Option<u32>, Option<f32>), String> {
+    match fetch_waqi_bounds(lat, lon, 0.35) {
+        Ok(res) => Ok(res),
+        Err(_) => fetch_waqi_bounds(lat, lon, 1.0),
+    }
+}
+
+fn fetch_air_quality(lat: f64, lon: f64) -> Result<(Option<u32>, Option<f32>), String> {
+    match fetch_waqi_air_quality(lat, lon) {
+        Ok(res) => Ok(res),
+        Err(err) => {
+            warn!("waqi air-quality failed ({}), falling back to open-meteo", err);
+            fetch_open_meteo_air_quality(lat, lon)
+        }
+    }
+}
+
+fn parse_air_quality_response(body: &str) -> Result<(Option<u32>, Option<f32>), String> {
+    let val: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let cur = val.get("current").ok_or("missing current air quality")?;
+    let pm2_5 = cur
+        .get("pm2_5")
+        .and_then(|v| v.as_f64())
+        .map(|v| (v as f32).max(0.0));
+    let us_aqi = cur
+        .get("us_aqi")
+        .and_then(|v| v.as_f64())
+        .map(|v| v.round().clamp(0.0, 500.0) as u32)
+        .or_else(|| pm2_5.map(pm25_to_us_aqi));
+    Ok((us_aqi, pm2_5))
+}
+
+fn fetch_open_meteo_air_quality(lat: f64, lon: f64) -> Result<(Option<u32>, Option<f32>), String> {
+    let url = format!(
+        "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={:.4}&longitude={:.4}&current=us_aqi,pm2_5&timezone=auto",
+        lat, lon
+    );
+    let proxy_opts = HttpRequestOptions {
+        timeout_ms: 10_000,
+        max_bytes: 64 * 1024,
+        follow_redirects: true,
+        bypass_proxy: false,
+    };
+    if let Ok(resp) = winhttp::request("GET", &url, &[], None, &proxy_opts) {
+        if resp.status == 200 {
+            if let Ok(parsed) = parse_air_quality_response(&resp.body) {
+                return Ok(parsed);
+            }
+        }
+    }
+
+    let direct_opts = HttpRequestOptions {
+        timeout_ms: 10_000,
+        max_bytes: 64 * 1024,
+        follow_redirects: true,
+        bypass_proxy: true,
+    };
+    let resp = winhttp::request("GET", &url, &[], None, &direct_opts)?;
+    if resp.status != 200 {
+        return Err(format!("open-meteo air-quality HTTP {}", resp.status));
+    }
+    parse_air_quality_response(&resp.body)
+}
+
 fn fetch_weather_sync(city_override: &str) -> Result<WeatherPayload, String> {
     let (city_name, lat, lon) = if city_override.trim().is_empty() {
         auto_locate()?
@@ -1024,24 +1219,48 @@ fn fetch_weather_sync(city_override: &str) -> Result<WeatherPayload, String> {
         geocode_city(city_override.trim())?
     };
 
-    match fetch_open_meteo(&city_name, lat, lon) {
-        Ok(payload) => Ok(payload),
-        Err(err_om) => {
-            warn!("open-meteo weather failed ({}), falling back to met.no", err_om);
-            match fetch_met_no(&city_name, lat, lon) {
-                Ok(payload) => Ok(payload),
-                Err(err_met) => {
-                    warn!("met.no weather failed ({}), falling back to wttr.in", err_met);
-                    fetch_wttr(&city_name, lat, lon).map_err(|err_wttr| {
-                        format!(
-                            "所有天气源不可用: open-meteo={}; met.no={}; wttr={}",
-                            err_om, err_met, err_wttr
-                        )
-                    })
+    let (weather_res, aq_res) = std::thread::scope(|s| {
+        let city_ref = city_name.as_str();
+        let weather_handle = s.spawn(move || match fetch_open_meteo(city_ref, lat, lon) {
+            Ok(payload) => Ok(payload),
+            Err(err_om) => {
+                warn!("open-meteo weather failed ({}), falling back to met.no", err_om);
+                match fetch_met_no(city_ref, lat, lon) {
+                    Ok(payload) => Ok(payload),
+                    Err(err_met) => {
+                        warn!("met.no weather failed ({}), falling back to wttr.in", err_met);
+                        fetch_wttr(city_ref, lat, lon).map_err(|err_wttr| {
+                            format!(
+                                "所有天气源不可用: open-meteo={}; met.no={}; wttr={}",
+                                err_om, err_met, err_wttr
+                            )
+                        })
+                    }
                 }
             }
+        });
+        let aq_handle = s.spawn(move || fetch_air_quality(lat, lon));
+        let w = weather_handle
+            .join()
+            .unwrap_or_else(|_| Err("weather fetch thread panicked".to_string()));
+        let aq = aq_handle
+            .join()
+            .unwrap_or_else(|_| Err("air-quality fetch thread panicked".to_string()));
+        (w, aq)
+    });
+
+    let mut payload = weather_res?;
+    match aq_res {
+        Ok((us_aqi, pm2_5)) => {
+            payload.us_aqi = us_aqi;
+            payload.pm2_5 = pm2_5;
+        }
+        Err(err) => {
+            warn!("air-quality fetch failed: {}", err);
         }
     }
+
+    Ok(payload)
 }
 
 fn parse_weather_response(city_name: String, body: &str) -> Result<WeatherPayload, String> {
@@ -1197,6 +1416,8 @@ fn parse_weather_response(city_name: String, body: &str) -> Result<WeatherPayloa
         sunrise,
         sunset,
         hourly,
+        us_aqi: None,
+        pm2_5: None,
     })
 }
 
@@ -1285,7 +1506,17 @@ impl Module for WeatherModule {
                 }
 
                 match res {
-                    Ok(Ok(payload)) => {
+                    Ok(Ok(mut payload)) => {
+                        if payload.us_aqi.is_none() {
+                            if let Some(prev) = cache_path.as_ref().and_then(|p| load_cached(p)) {
+                                if prev.city == payload.city && prev.us_aqi.is_some() {
+                                    payload.us_aqi = prev.us_aqi;
+                                    if payload.pm2_5.is_none() {
+                                        payload.pm2_5 = prev.pm2_5;
+                                    }
+                                }
+                            }
+                        }
                         if let Some(path) = cache_path.as_ref() {
                             save_cached(path, &payload);
                         }
@@ -1320,6 +1551,8 @@ impl Module for WeatherModule {
                                 sunrise: None,
                                 sunset: None,
                                 hourly: vec![],
+                                us_aqi: None,
+                                pm2_5: None,
                             });
                         if let Ok(json) = serde_json::to_value(&fallback) {
                             ctx.emit_data("weather", json);
@@ -1506,5 +1739,71 @@ mod tests {
         assert_eq!(parsed.hourly[1].hour, 12);
         assert!(!parsed.hourly[0].is_day);
         assert!(parsed.hourly[1].is_day);
+    }
+
+    #[test]
+    fn parses_air_quality_and_computes_pm25_aqi_fallback() {
+        let both = r#"{
+            "current": {
+                "us_aqi": 72,
+                "pm2_5": 21.4
+            }
+        }"#;
+        let (aqi, pm) = parse_air_quality_response(both).unwrap();
+        assert_eq!(aqi, Some(72));
+        assert!((pm.unwrap() - 21.4).abs() < 1e-3);
+
+        let pm_only = r#"{
+            "current": {
+                "pm2_5": 9.0
+            }
+        }"#;
+        let (aqi2, pm2) = parse_air_quality_response(pm_only).unwrap();
+        assert_eq!(aqi2, Some(50));
+        assert!((pm2.unwrap() - 9.0).abs() < 1e-3);
+
+        assert_eq!(pm25_to_us_aqi(0.0), 0);
+        assert_eq!(pm25_to_us_aqi(9.0), 50);
+        assert_eq!(pm25_to_us_aqi(9.1), 51);
+        assert_eq!(pm25_to_us_aqi(35.4), 100);
+        assert_eq!(pm25_to_us_aqi(55.4), 150);
+        assert_eq!(pm25_to_us_aqi(125.4), 200);
+        assert_eq!(pm25_to_us_aqi(225.4), 300);
+        assert_eq!(pm25_to_us_aqi(325.4), 400);
+        assert_eq!(pm25_to_us_aqi(500.4), 500);
+    }
+
+    #[test]
+    fn parses_waqi_mapq_picks_nearest_valid_station() {
+        let body = r#"[
+            {"lat": 30.659, "lon": 104.065, "aqi": "-", "pol": "pm25", "city": "Broken Closest"},
+            {"lat": 30.687, "lon": 104.176, "aqi": "42", "pol": "pm25", "city": "Shilidian"},
+            {"lat": 30.570, "lon": 104.079, "aqi": "80", "pol": "pm25", "city": "Sanwayao"}
+        ]"#;
+        let (aqi, pm) = parse_waqi_mapq_response(body, 30.680, 104.170).unwrap();
+        assert_eq!(aqi, Some(42));
+        assert!((pm.unwrap() - 7.6).abs() < 0.15);
+
+        let o3_body = r#"[
+            {"lat": 30.680, "lon": 104.170, "aqi": 35, "pol": "o3", "city": "Ozone Station"}
+        ]"#;
+        let (aqi2, pm2) = parse_waqi_mapq_response(o3_body, 30.680, 104.170).unwrap();
+        assert_eq!(aqi2, Some(35));
+        assert!(pm2.is_none());
+
+        assert!(parse_waqi_mapq_response("[]", 30.68, 104.17).is_err());
+    }
+
+    #[test]
+    #[ignore = "live network probe against WAQI/Open-Meteo for Chengdu weather & AQI"]
+    fn live_probe_chengdu_weather_and_aqi() {
+        let payload = fetch_weather_sync("成都").expect("chengdu weather fetch");
+        assert_eq!(payload.city, "成都");
+        assert!(payload.us_aqi.is_some(), "expected us_aqi to be Some");
+        assert!(payload.pm2_5.is_some(), "expected pm2_5 to be Some");
+        println!(
+            "CHENGDU LIVE: temp_c={:.1}, condition={}, us_aqi={:?}, pm2_5={:?}",
+            payload.temp_c, payload.condition, payload.us_aqi, payload.pm2_5
+        );
     }
 }

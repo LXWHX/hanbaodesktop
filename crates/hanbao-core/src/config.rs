@@ -24,7 +24,7 @@ pub fn normalize_passthrough_key(raw: &str) -> String {
         .to_string()
 }
 
-pub const ALLOWED_ORBIT_TUNNEL_MODULES: [&str; 11] = [
+pub const ALLOWED_ORBIT_TUNNEL_MODULES: [&str; 9] = [
     "clock",
     "pomodoro-focus",
     "sysinfo",
@@ -34,11 +34,9 @@ pub const ALLOWED_ORBIT_TUNNEL_MODULES: [&str; 11] = [
     "health-sedentary",
     "clipboard-shelf",
     "ai-quota",
-    "live-pay",
-    "word-cards",
 ];
 
-pub const ALLOWED_ORBIT_RING_MODULES: [&str; 10] = [
+pub const ALLOWED_ORBIT_RING_MODULES: [&str; 8] = [
     "sysinfo",
     "wireless-battery",
     "weather",
@@ -47,8 +45,6 @@ pub const ALLOWED_ORBIT_RING_MODULES: [&str; 10] = [
     "pomodoro-focus",
     "clipboard-shelf",
     "ai-quota",
-    "live-pay",
-    "word-cards",
 ];
 
 pub const ALLOWED_PERF_METRICS: [&str; 9] = [
@@ -931,5 +927,40 @@ mod tests {
         assert_eq!(cfg.pet.orbit_tunnel_modules, vec!["ai-quota", "clock"]);
         assert_eq!(cfg.pet.orbit_ring_modules, vec!["ai-quota", "sysinfo"]);
         assert!(cfg.general.page_order.contains(&"ai-quota".to_string()));
+    }
+
+    #[test]
+    fn sanitize_strips_unsupported_orbit_modules() {
+        let mut cfg = AppConfig::default();
+        cfg.pet.orbit_tunnel_modules = vec![
+            "clock".to_string(),
+            "live-pay".to_string(),
+            "word-cards".to_string(),
+        ];
+        cfg.pet.orbit_tunnel_order = vec![
+            "live-pay".to_string(),
+            "word-cards".to_string(),
+            "clock".to_string(),
+        ];
+        cfg.pet.orbit_ring_modules = vec![
+            "sysinfo".to_string(),
+            "live-pay".to_string(),
+            "word-cards".to_string(),
+        ];
+        cfg.pet.orbit_ring_order = vec![
+            "word-cards".to_string(),
+            "live-pay".to_string(),
+            "weather".to_string(),
+        ];
+        cfg.sanitize();
+
+        assert_eq!(cfg.pet.orbit_tunnel_modules, vec!["clock".to_string()]);
+        assert_eq!(cfg.pet.orbit_ring_modules, vec!["sysinfo".to_string()]);
+        assert!(!cfg.pet.orbit_tunnel_order.contains(&"live-pay".to_string()));
+        assert!(!cfg.pet.orbit_tunnel_order.contains(&"word-cards".to_string()));
+        assert!(!cfg.pet.orbit_ring_order.contains(&"live-pay".to_string()));
+        assert!(!cfg.pet.orbit_ring_order.contains(&"word-cards".to_string()));
+        assert_eq!(cfg.pet.orbit_tunnel_order[0], "clock");
+        assert_eq!(cfg.pet.orbit_ring_order[0], "weather");
     }
 }

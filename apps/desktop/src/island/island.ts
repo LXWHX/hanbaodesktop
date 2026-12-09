@@ -707,12 +707,32 @@ function clearInputHudNotice(immediate = false) {
     return;
   }
 
+  syncDynamicCapsuleSize();
+
   const edge = currentEdge();
   const isSide = edge === "left" || edge === "right";
   if (!petAnchored) {
-    pendingWindowShrink = isSide
-      ? sentWindowVertH > dynamicCapsuleVertH
-      : sentWindowHorizW > dynamicCapsuleHorizW;
+    if (!isSide && dynamicCapsuleHorizW > sentWindowHorizW) {
+      xSpring.pos += (dynamicCapsuleHorizW - sentWindowHorizW) * 0.5;
+      sentWindowHorizW = dynamicCapsuleHorizW;
+      pendingWindowShrink = false;
+      void invoke("resize_island_capsule", {
+        horizVisW: dynamicCapsuleHorizW,
+        vertVisH: dynamicCapsuleVertH,
+      }).catch(() => {});
+    } else if (isSide && dynamicCapsuleVertH > sentWindowVertH) {
+      ySpring.pos += (dynamicCapsuleVertH - sentWindowVertH) * 0.5;
+      sentWindowVertH = dynamicCapsuleVertH;
+      pendingWindowShrink = false;
+      void invoke("resize_island_capsule", {
+        horizVisW: dynamicCapsuleHorizW,
+        vertVisH: dynamicCapsuleVertH,
+      }).catch(() => {});
+    } else {
+      pendingWindowShrink = isSide
+        ? sentWindowVertH > dynamicCapsuleVertH
+        : sentWindowHorizW > dynamicCapsuleHorizW;
+    }
   }
   const rest = collapsedRestRect(edge);
   xSpring.tune(SPRING_CLOSE.k, SPRING_CLOSE.zeta);
@@ -886,6 +906,7 @@ function updateCapsuleClockAndChips() {
     highlight?: boolean;
     rawHtml?: string;
     wide?: boolean;
+    placeholder?: boolean;
   }[] = [];
 
   for (const mod of orderedMods) {
@@ -915,6 +936,13 @@ function updateCapsuleClockAndChips() {
             iconName: weatherIconName(w.weather_code, w.is_day),
             text: fmtTemp(w.temp_c, false),
           });
+        } else {
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "cloud",
+            text: "--°",
+            placeholder: true,
+          });
         }
         break;
       }
@@ -923,7 +951,63 @@ function updateCapsuleClockAndChips() {
         const bw = getBatteryWidgetConfig();
         if (bw.location === "island" || bw.location === "both") {
           const b = state.module_data["wireless-battery"] as WirelessBatteryPayload | undefined;
-          if (b?.devices?.length) {
+          const st: BatteryResidentStyle = bw.style ?? "ring";
+          if (b === undefined) {
+            const pinnedCount = (bw.pinned_device_ids ?? []).length;
+            const expectedCount = pinnedCount > 0 ? Math.min(pinnedCount, isSide ? 1 : 2) : 1;
+            const mutedCol = "var(--np-border-strong)";
+            for (let i = 0; i < expectedCount; i++) {
+              if (st === "ring") {
+                const ring = buildRingSvg(0, 14, 2, mutedCol);
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  placeholder: true,
+                  rawHtml: isSide
+                    ? `<span class="cap-mini-ring" title="设备电量探测中">${ring}</span>`
+                    : `<span class="cap-mini-ring" title="设备电量探测中">${ring}<span>--%</span></span>`,
+                });
+              } else if (st === "bar") {
+                const barSvg = `<svg width="18" height="10" viewBox="0 0 18 10" style="flex-shrink:0"><rect x="0.7" y="1" width="14.5" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="15.8" y="3" width="1.5" height="4" rx="0.6" fill="currentColor"/></svg>`;
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  placeholder: true,
+                  rawHtml: isSide
+                    ? barSvg
+                    : `<span style="display:inline-flex;align-items:center;gap:4px">${barSvg}<span>--%</span></span>`,
+                });
+              } else if (st === "minimal") {
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "--%",
+                  placeholder: true,
+                  rawHtml: `<span style="display:inline-flex;align-items:center;gap:4px"><span style="width:6px;height:6px;border-radius:50%;background:${mutedCol};flex-shrink:0"></span><span>--%</span></span>`,
+                });
+              } else if (st === "vertical") {
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  placeholder: true,
+                  rawHtml: `<span class="cap-bat-vert" title="设备电量探测中"><span class="cap-bat-vert-ic" style="color:var(--np-ink-muted)">${icon("battery", 11)}</span><span class="cap-bat-vert-pct">--%</span></span>`,
+                });
+              } else {
+                chips.push({
+                  moduleId: mod.manifest.id,
+                  iconName: null,
+                  text: "",
+                  placeholder: true,
+                  rawHtml: isSide
+                    ? `<span style="display:inline-flex;align-items:center;gap:2px"><span style="color:var(--np-ink-muted);display:inline-flex">${icon("battery", 10)}</span><span>--%</span></span>`
+                    : `<span style="display:inline-flex;align-items:center;gap:3px"><span style="color:var(--np-ink-muted);display:inline-flex">${icon("battery", 11)}</span><span>--%</span></span>`,
+                });
+              }
+            }
+          } else if (b.devices?.length) {
             const pinnedIds = bw.pinned_device_ids ?? [];
             let pickedDevices: WirelessBatteryDevice[] = [];
             if (pinnedIds.length > 0) {
@@ -937,7 +1021,6 @@ function updateCapsuleClockAndChips() {
               const periph = b.devices.find((x) => !x.id.startsWith("system:"));
               pickedDevices = [periph ?? b.devices[0]];
             }
-            const st: BatteryResidentStyle = bw.style ?? "ring";
             for (const d of pickedDevices.slice(0, isSide ? 1 : 2)) {
               const col = deviceBatteryColor(d);
               if (st === "ring") {
@@ -994,11 +1077,11 @@ function updateCapsuleClockAndChips() {
 
       case "sysinfo": {
         const s = state.module_data["sysinfo"] as SysinfoPayload | undefined;
-        if (s) {
-          const perfStyle = gen?.perf_bar_style ?? "gauges";
-          const customMetrics = gen?.perf_custom_metrics ?? DEFAULT_PERF_CUSTOM_METRICS;
-          const metricOrder = gen?.perf_metric_order;
-          if (perfStyle !== "custom" || customMetrics.length > 0) {
+        const perfStyle = gen?.perf_bar_style ?? "gauges";
+        const customMetrics = gen?.perf_custom_metrics ?? DEFAULT_PERF_CUSTOM_METRICS;
+        const metricOrder = gen?.perf_metric_order;
+        if (perfStyle !== "custom" || customMetrics.length > 0) {
+          if (s) {
             const html = renderPerfBarHtml(perfStyle, s, {
               customMetrics,
               metricOrder,
@@ -1007,6 +1090,13 @@ function updateCapsuleClockAndChips() {
             if (html) {
               chips.push({ moduleId: mod.manifest.id, iconName: null, text: "", rawHtml: html, wide: true });
             }
+          } else {
+            chips.push({
+              moduleId: mod.manifest.id,
+              iconName: "cpu",
+              text: isSide ? "--%" : "CPU --%",
+              placeholder: true,
+            });
           }
         }
         break;
@@ -1084,8 +1174,9 @@ function updateCapsuleClockAndChips() {
     highlight?: boolean;
     rawHtml?: string;
     wide?: boolean;
+    placeholder?: boolean;
   }) => {
-    const cls = `capsule-chip${c.highlight ? " highlight" : ""}${c.wide ? " is-wide" : ""}`;
+    const cls = `capsule-chip${c.highlight ? " highlight" : ""}${c.wide ? " is-wide" : ""}${c.placeholder ? " is-placeholder" : ""}`;
     const inner = c.rawHtml ?? renderChipHtml(c.iconName, c.text);
     return `<span class="${cls}" data-cap-module-id="${escapeHtml(c.moduleId)}">${inner}</span>`;
   };
@@ -1154,10 +1245,18 @@ function rebalanceCenteredMascot(isSide: boolean, mascotCentered: boolean, hasCh
   const sepPad = isSide ? 4 : 6;
   const dividerSpan = isSide ? 6 : 7;
   const clockSpan = isSide ? capClock.offsetHeight : capClock.offsetWidth;
+  const inputLightsSpan =
+    !capInputLights.hidden && capInputLights.childElementCount > 0
+      ? (isSide ? capInputLights.offsetHeight : capInputLights.offsetWidth)
+      : 0;
   const healthSpan =
     capHealthBadges.childElementCount > 0
       ? (isSide ? capHealthBadges.offsetHeight : capHealthBadges.offsetWidth)
       : 0;
+  const extraRightCount =
+    (inputLightsSpan > 0 ? 1 : 0) + (healthSpan > 0 ? 1 : 0);
+  const extraRightSpan =
+    inputLightsSpan + healthSpan + (inputLightsSpan > 0 && healthSpan > 0 ? gap : 0);
 
   const chipSpans = chipEls.map((el) => {
     const raw = isSide ? el.offsetHeight : el.offsetWidth;
@@ -1180,7 +1279,7 @@ function rebalanceCenteredMascot(isSide: boolean, mascotCentered: boolean, hasCh
       k > 0 ? clockSpan + dividerSpan + gap + groupSpan(0, k) : clockSpan;
     const postWidth = groupSpan(k, n);
     const rightSpan =
-      postWidth + (healthSpan > 0 ? (k < n ? gap : 0) + healthSpan : 0);
+      postWidth + (extraRightCount > 0 ? (k < n ? gap : 0) + extraRightSpan : 0);
     const diff = Math.abs(leftSpan - rightSpan);
     if (diff < bestDiff) {
       bestDiff = diff;
@@ -2217,19 +2316,32 @@ function buildHourlyCurveSvg(hours: WeatherHourDto[]): string {
   </svg>`;
 }
 
+function describeUsAqi(aqi: number): { label: string; color: string; bg: string } {
+  if (aqi <= 50) return { label: "优", color: "#34D399", bg: "rgba(52, 211, 153, 0.16)" };
+  if (aqi <= 100) return { label: "良", color: "#FBBF24", bg: "rgba(251, 191, 36, 0.16)" };
+  if (aqi <= 150) return { label: "敏感", color: "#FB923C", bg: "rgba(251, 146, 60, 0.18)" };
+  if (aqi <= 200) return { label: "不健康", color: "#F87171", bg: "rgba(248, 113, 113, 0.18)" };
+  if (aqi <= 300) return { label: "重度", color: "#C084FC", bg: "rgba(192, 132, 252, 0.18)" };
+  return { label: "危险", color: "#BE123C", bg: "rgba(190, 18, 60, 0.22)" };
+}
+
 function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
   const data = getModuleData<WeatherPayload>(mod);
 
   if (!fullPage) {
     card.classList.add("compact-card");
     const wxIcon = data ? weatherIconName(data.weather_code, data.is_day) : "sun";
+    const compactAqi = data?.us_aqi != null ? describeUsAqi(data.us_aqi) : null;
     card.innerHTML = `
       ${compactTitleBar(mod, wxIcon, data?.city || "实时天气", `<span class="np-tag">${data ? fmtTemp(data.temp_c) : "--"}</span>`)}
       ${
         data
           ? `<div class="row-between">
               <strong class="np-mono" style="font-size:15px">${fmtTemp(data.temp_c)} <span style="font-family:var(--font-body);font-size:10.5px;font-weight:600;color:var(--np-ink-subtle)">${escapeHtml(data.condition)}</span></strong>
-              <span class="muted np-mono">湿度 ${data.humidity}%</span>
+              <span class="muted np-mono" style="display:inline-flex;align-items:center;gap:4px">
+                ${compactAqi ? `<span style="padding:0 4px;border-radius:3px;font-size:9px;font-weight:700;color:${compactAqi.color};background:${compactAqi.bg}">AQI ${data.us_aqi}</span>` : ""}
+                <span>湿度 ${data.humidity}%</span>
+              </span>
             </div>`
           : `<div class="muted">正在获取天气…</div>`
       }
@@ -2436,23 +2548,42 @@ function renderWeatherCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
             </div>`
           : "";
 
+    const aqiVal = data.us_aqi ?? null;
+    const pm25Val = data.pm2_5 ?? null;
+    const aqiMeta = aqiVal != null ? describeUsAqi(aqiVal) : null;
+    const aqiPct = aqiVal != null ? Math.min(100, Math.max(0, (aqiVal / 300) * 100)) : null;
+
     bodyHtml = `
-      <div class="wx-main-top">
-        <div style="display:flex;align-items:center;gap:8px">
-          <div style="color:var(--np-accent)">${icon(wxIcon, 34)}</div>
-          <div>
-            <div class="card-metric" style="font-size:22px;line-height:1.1">${fmtTemp(data.temp_c, false)} <span style="font-family:var(--font-body);font-size:11.5px;font-weight:700;color:var(--np-ink-subtle)">${escapeHtml(data.condition)}</span></div>
-            <div class="muted np-mono" style="margin-top:2px" title="${escapeHtml(data.error || "")}">${today ? `${fmtTemp(today.high_c, false)} / ${fmtTemp(today.low_c, false)}` : ""} ${weatherLoading ? "· 更新中…" : data.error ? (data.error.includes("未找到城市") ? "· 未找到该城市" : "· 更新失败(缓存)") : ""}</div>
+      <div class="wx-hero-band">
+        <div class="wx-hero-left">
+          <div style="color:var(--np-accent);flex-shrink:0">${icon(wxIcon, 36)}</div>
+          <div style="min-width:0">
+            <div class="card-metric" style="font-size:25px;line-height:1.05">${fmtTemp(data.temp_c, false)} <span style="font-family:var(--font-body);font-size:11.5px;font-weight:700;color:var(--np-ink-subtle)">${escapeHtml(data.condition)}</span></div>
+            <div class="muted np-mono" style="margin-top:3px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(data.error || "")}">
+              ${today ? `${fmtTemp(today.high_c, false)} / ${fmtTemp(today.low_c, false)} · ` : ""}体感 ${fmtTemp(data.feels_like_c, false)}${weatherLoading ? " · 更新中…" : data.error ? (data.error.includes("未找到城市") ? " · 未找到该城市" : " · 缓存") : ""}
+            </div>
           </div>
         </div>
-        <div class="wx-metrics-2x2">
-          <div class="wx-tile"><span class="muted">体感</span><strong class="np-mono" style="font-size:11px">${fmtTemp(data.feels_like_c)}</strong></div>
-          <div class="wx-tile"><span class="muted">湿度</span><strong class="np-mono" style="font-size:11px">${data.humidity}%</strong></div>
-          <div class="wx-tile"><span class="muted">风速</span><strong class="np-mono" style="font-size:11px">${Math.round(data.wind_kmh)} km/h</strong></div>
-          <div id="wx-sun-entry" class="wx-tile sun-entry" title="点击查看 24 小时日照昼夜轨迹">
-            <span class="muted" style="color:var(--np-warn)">日出 ${escapeHtml(data.sunrise || "06:15")} ›</span>
-            <strong class="np-mono" style="font-size:10px">日落 ${escapeHtml(data.sunset || "18:25")}</strong>
+        <div class="wx-aqi-card" title="空气质量来源 WAQI / AQICN 实时监测站（US AQI）">
+          <div class="wx-aqi-top">
+            <span class="muted np-mono" style="font-weight:700">US AQI</span>
+            <span class="wx-aqi-pill" style="color:${aqiMeta ? aqiMeta.color : "var(--np-ink-muted)"};background:${aqiMeta ? aqiMeta.bg : "var(--np-bg-well)"}">${aqiMeta ? aqiMeta.label : "待更新"}</span>
           </div>
+          <div class="wx-aqi-main">
+            <strong class="np-mono" style="font-size:17px;line-height:1;color:${aqiMeta ? aqiMeta.color : "var(--np-ink-strong)"}">${aqiVal != null ? aqiVal : "--"}</strong>
+            <span class="muted np-mono" style="font-size:9.5px;white-space:nowrap">PM2.5 ${pm25Val != null ? `${pm25Val.toFixed(1)}` : "--"}<span style="font-size:8px;opacity:0.75"> μg/m³</span></span>
+          </div>
+          <div class="wx-aqi-bar">
+            ${aqiPct != null ? `<span class="wx-aqi-dot" style="left:${aqiPct.toFixed(1)}%"></span>` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="wx-env-strip">
+        <div class="wx-env-pill"><span class="muted">湿度</span><strong class="np-mono">${data.humidity}%</strong></div>
+        <div class="wx-env-pill"><span class="muted">风速</span><strong class="np-mono">${Math.round(data.wind_kmh)} km/h</strong></div>
+        <div id="wx-sun-entry" class="wx-env-pill sun-entry" title="点击查看 24 小时日照昼夜轨迹">
+          <span style="color:var(--np-warn);font-weight:700">☀ ${escapeHtml(data.sunrise || "06:15")}</span>
+          <strong class="np-mono" style="font-size:9.5px">${escapeHtml(data.sunset || "18:25")} ›</strong>
         </div>
       </div>
       ${forecastSectionHtml}
@@ -4703,7 +4834,7 @@ const PANEL_SIZE = { w: 480, h: 252 };
 const CANVAS_OPEN = { w: 800, h: 404 };
 const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   sysinfo: 368,
-  weather: 296,
+  weather: 320,
   "clipboard-shelf": 320,
   "wireless-battery": 268,
   "pomodoro-focus": 252,
@@ -4873,19 +5004,37 @@ function collapsedRestRect(edge: DockEdge): { x: number; y: number; w: number; h
 }
 
 function syncDynamicCapsuleSize(immediate = false) {
-  if (!state) return;
+  if (!state || petAnchored || isMinimalVisual() || activeInputHud) return;
   const edge = currentEdge();
   const isSide = edge === "left" || edge === "right";
   const trackRect = capsuleTrack.getBoundingClientRect();
-  const rawW = Math.max(capsuleTrack.scrollWidth, trackRect.width);
-  const rawH = Math.max(capsuleTrack.scrollHeight, trackRect.height);
+  let rawW = Math.max(capsuleTrack.scrollWidth, trackRect.width);
+  let rawH = Math.max(capsuleTrack.scrollHeight, trackRect.height);
   if (rawW <= 2 && rawH <= 2) return;
+
+  let isCompact = false;
+  if (isSide) {
+    capsule.classList.remove("is-compact");
+  } else {
+    const wasCompact = capsule.classList.contains("is-compact");
+    if (wasCompact) {
+      capsule.classList.remove("is-compact");
+      const naturalRect = capsuleTrack.getBoundingClientRect();
+      rawW = Math.max(capsuleTrack.scrollWidth, naturalRect.width);
+    }
+    if (rawW + 48 > 760) {
+      capsule.classList.add("is-compact");
+      isCompact = true;
+      const compactRect = capsuleTrack.getBoundingClientRect();
+      rawW = Math.max(capsuleTrack.scrollWidth, compactRect.width);
+    }
+  }
 
   const measuredW = isSide
     ? dynamicCapsuleHorizW
-    : Math.max(220, Math.min(760, Math.ceil(rawW + 48)));
+    : Math.max(140, Math.min(1080, Math.ceil(rawW + (isCompact ? 32 : 48))));
   const measuredH = isSide
-    ? Math.max(128, Math.min(640, Math.ceil(rawH + 26)))
+    ? Math.max(128, Math.min(820, Math.ceil(rawH + 26)))
     : dynamicCapsuleVertH;
 
   const dimsChanged =
@@ -4897,24 +5046,40 @@ function syncDynamicCapsuleSize(immediate = false) {
     dynamicCapsuleVertH = measuredH;
   }
 
-  if (petAnchored || isMinimalVisual() || activeInputHud) {
-    return;
-  }
-
   const snapNow = immediate || performance.now() < startupSnapUntil;
   const rest = collapsedRestRect(edge);
+  const windowOutOfSync = isSide
+    ? Math.abs(sentWindowVertH - dynamicCapsuleVertH) >= 1
+    : Math.abs(sentWindowHorizW - dynamicCapsuleHorizW) >= 1;
+  const actualWinOutOfSync =
+    morphPhase === "collapsed" &&
+    (isSide
+      ? window.innerHeight > 0 && window.innerHeight < dynamicCapsuleVertH + 34
+      : window.innerWidth > 0 && window.innerWidth < dynamicCapsuleHorizW + 34);
+  const springOutOfSync =
+    morphPhase === "collapsed" &&
+    (Math.abs(xSpring.target - rest.x) >= 1 ||
+      Math.abs(ySpring.target - rest.y) >= 1 ||
+      Math.abs(wSpring.target - rest.w) >= 1 ||
+      Math.abs(hSpring.target - rest.h) >= 1);
   const needsImmediateSnap =
     snapNow &&
     morphPhase === "collapsed" &&
     (dimsChanged ||
-      Math.abs(sentWindowHorizW - dynamicCapsuleHorizW) >= 1 ||
-      Math.abs(sentWindowVertH - dynamicCapsuleVertH) >= 1 ||
+      windowOutOfSync ||
+      actualWinOutOfSync ||
       Math.abs(xSpring.pos - rest.x) > 1 ||
       Math.abs(ySpring.pos - rest.y) > 1 ||
       Math.abs(wSpring.pos - rest.w) > 1 ||
       Math.abs(hSpring.pos - rest.h) > 1);
 
-  if (!dimsChanged && !needsImmediateSnap) {
+  if (
+    !dimsChanged &&
+    !needsImmediateSnap &&
+    !windowOutOfSync &&
+    !actualWinOutOfSync &&
+    !springOutOfSync
+  ) {
     return;
   }
 
@@ -4932,54 +5097,67 @@ function syncDynamicCapsuleSize(immediate = false) {
       wSpring.snap(rest.w);
       hSpring.snap(rest.h);
       applyMorphDom();
+    } else if (morphPhase === "swell") {
+      const sw = swelledRect(collapsedRestRect(edge), edge);
+      xSpring.target = sw.x;
+      ySpring.target = sw.y;
+      wSpring.target = sw.w;
+      hSpring.target = sw.h;
+      ensureMorphLoop();
     }
     return;
   }
 
   if (!isSide) {
-    const growing = measuredW > sentWindowHorizW;
-    if (growing) {
-      xSpring.pos += (measuredW - sentWindowHorizW) * 0.5;
-      sentWindowHorizW = measuredW;
+    const targetW = dynamicCapsuleHorizW;
+    const growing = targetW > sentWindowHorizW;
+    if (growing || actualWinOutOfSync) {
+      if (targetW > sentWindowHorizW) {
+        xSpring.pos += (targetW - sentWindowHorizW) * 0.5;
+      }
+      sentWindowHorizW = targetW;
       pendingWindowShrink = false;
       void invoke("resize_island_capsule", {
-        horizVisW: measuredW,
+        horizVisW: targetW,
         vertVisH: dynamicCapsuleVertH,
       }).catch(() => {});
       xSpring.tune(380, 0.86);
       wSpring.tune(380, 0.86);
       xSpring.target = 18;
-      wSpring.target = measuredW;
+      wSpring.target = targetW;
       ensureMorphLoop();
     } else {
-      pendingWindowShrink = true;
+      pendingWindowShrink = sentWindowHorizW > targetW;
       xSpring.tune(380, 0.86);
       wSpring.tune(380, 0.86);
-      xSpring.target = 18 + (sentWindowHorizW - measuredW) * 0.5;
-      wSpring.target = measuredW;
+      xSpring.target = 18 + (sentWindowHorizW - targetW) * 0.5;
+      wSpring.target = targetW;
       ensureMorphLoop();
     }
   } else {
-    const growing = measuredH > sentWindowVertH;
-    if (growing) {
-      ySpring.pos += (measuredH - sentWindowVertH) * 0.5;
-      sentWindowVertH = measuredH;
+    const targetH = dynamicCapsuleVertH;
+    const growing = targetH > sentWindowVertH;
+    if (growing || actualWinOutOfSync) {
+      if (targetH > sentWindowVertH) {
+        ySpring.pos += (targetH - sentWindowVertH) * 0.5;
+      }
+      sentWindowVertH = targetH;
       pendingWindowShrink = false;
       void invoke("resize_island_capsule", {
         horizVisW: dynamicCapsuleHorizW,
-        vertVisH: measuredH,
+        vertVisH: targetH,
       }).catch(() => {});
       ySpring.tune(380, 0.86);
       hSpring.tune(380, 0.86);
       ySpring.target = 18;
-      hSpring.target = measuredH;
+      hSpring.target = targetH;
       ensureMorphLoop();
     } else {
-      pendingWindowShrink = true;
+      pendingWindowShrink = sentWindowVertH > targetH;
       ySpring.tune(380, 0.86);
       hSpring.tune(380, 0.86);
-      ySpring.target = 18 + (sentWindowVertH - measuredH) * 0.5;
-      hSpring.target = measuredH;
+      ySpring.target = 18 + (sentWindowVertH - targetH) * 0.5;
+      hSpring.target = targetH;
       ensureMorphLoop();
     }
   }
@@ -4992,7 +5170,7 @@ function currentPanelSize(): { w: number; h: number } {
   const focusId = layout === "bento" ? bentoHeroId : activePageModuleId;
   if (focusId) {
     if (focusId === "sysinfo") {
-      moduleH = sysSubTab === "overview" ? 322 : (MODULE_PANEL_HEIGHTS["sysinfo"] ?? 368);
+      moduleH = sysSubTab === "overview" ? 280 : (MODULE_PANEL_HEIGHTS["sysinfo"] ?? 368);
     } else if (focusId === "ai-quota") {
       moduleH = aiDetailExpanded ? 368 : (MODULE_PANEL_HEIGHTS["ai-quota"] ?? PANEL_SIZE.h);
     } else {
@@ -5219,6 +5397,11 @@ function ensureMorphLoop() {
         }).catch(() => {});
       }
       void invoke("island_collapsed");
+      window.requestAnimationFrame(() => {
+        if (morphPhase === "collapsed") {
+          syncDynamicCapsuleSize(true);
+        }
+      });
     } else if (morphPhase === "collapsed" && settled && pendingWindowShrink) {
       pendingWindowShrink = false;
       sentWindowHorizW = dynamicCapsuleHorizW;
@@ -5710,8 +5893,32 @@ function handleEvent(ev: AppEvent) {
         clearInputHudNotice(true);
       }
       syncCoexistenceChrome();
+      if (!autoAvoiding && !petAnchored && !isMinimalVisual()) {
+        syncDynamicCapsuleSize();
+      }
       if (morphPhase === "collapsed" || morphPhase === "swell") {
-        const rest = collapsedRestRect(currentEdge());
+        const edge = currentEdge();
+        const isSide = edge === "left" || edge === "right";
+        if (!autoAvoiding && !petAnchored && !isMinimalVisual()) {
+          if (!isSide && dynamicCapsuleHorizW > sentWindowHorizW) {
+            xSpring.pos += (dynamicCapsuleHorizW - sentWindowHorizW) * 0.5;
+            sentWindowHorizW = dynamicCapsuleHorizW;
+            pendingWindowShrink = false;
+            void invoke("resize_island_capsule", {
+              horizVisW: dynamicCapsuleHorizW,
+              vertVisH: dynamicCapsuleVertH,
+            }).catch(() => {});
+          } else if (isSide && dynamicCapsuleVertH > sentWindowVertH) {
+            ySpring.pos += (dynamicCapsuleVertH - sentWindowVertH) * 0.5;
+            sentWindowVertH = dynamicCapsuleVertH;
+            pendingWindowShrink = false;
+            void invoke("resize_island_capsule", {
+              horizVisW: dynamicCapsuleHorizW,
+              vertVisH: dynamicCapsuleVertH,
+            }).catch(() => {});
+          }
+        }
+        const rest = collapsedRestRect(edge);
         xSpring.tune(SPRING_SWELL.k, 0.88);
         ySpring.tune(SPRING_SWELL.k, 0.88);
         wSpring.tune(SPRING_SWELL.k, 0.88);

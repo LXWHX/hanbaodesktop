@@ -85,7 +85,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 0 22px;
+      padding: 0 20px;
       cursor: pointer;
       touch-action: none;
       z-index: 2;
@@ -126,6 +126,7 @@
 
     /* Collapsed capsule health reminder badges */
     .cap-health-badges {
+      order: 99;
       display: flex;
       align-items: center;
       align-self: stretch;
@@ -264,19 +265,22 @@
     .island-shell[data-mascot-pos="left"] .capsule-left { order: 1; }
     .island-shell[data-mascot-pos="left"] #cap-chips-pre { order: 2; }
     .island-shell[data-mascot-pos="left"] #cap-chips { order: 3; }
-    .island-shell[data-mascot-pos="left"] .cap-health-badges { order: 4; }
+    .island-shell[data-mascot-pos="left"] .cap-input-lights { order: 4; }
+    .island-shell[data-mascot-pos="left"] .cap-health-badges { order: 99; }
 
     .island-shell[data-mascot-pos="center"] .capsule-left { order: 0; }
     .island-shell[data-mascot-pos="center"] #cap-chips-pre { order: 1; }
     .island-shell[data-mascot-pos="center"] .capsule-mascot { order: 2; }
     .island-shell[data-mascot-pos="center"] #cap-chips { order: 3; }
-    .island-shell[data-mascot-pos="center"] .cap-health-badges { order: 4; }
+    .island-shell[data-mascot-pos="center"] .cap-input-lights { order: 4; }
+    .island-shell[data-mascot-pos="center"] .cap-health-badges { order: 99; }
 
     .island-shell[data-mascot-pos="right"] .capsule-left { order: 0; }
     .island-shell[data-mascot-pos="right"] #cap-chips-pre { order: 1; }
     .island-shell[data-mascot-pos="right"] #cap-chips { order: 2; }
-    .island-shell[data-mascot-pos="right"] .cap-health-badges { order: 3; }
+    .island-shell[data-mascot-pos="right"] .cap-input-lights { order: 3; }
     .island-shell[data-mascot-pos="right"] .capsule-mascot { order: 4; }
+    .island-shell[data-mascot-pos="right"] .cap-health-badges { order: 99; }
 
     .cap-caps-indicator {
       display: inline-flex;
@@ -289,7 +293,6 @@
     }
 
     .cap-input-lights {
-      order: 99;
       display: inline-flex;
       align-items: center;
       gap: 4px;
@@ -475,16 +478,19 @@
     .lp-xp-track {
       position: relative;
       height: 16px;
-      border-radius: 8px;
+      border-radius: 999px;
+      padding: 0;
       background: var(--np-bg-well);
       border: 1px solid var(--np-border-strong);
       overflow: hidden;
     }
 
     .lp-xp-fill {
-      position: relative;
-      height: 100%;
-      border-radius: 8px;
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      border-radius: 999px;
       background-color: var(--np-accent);
       background-image: repeating-linear-gradient(
         -55deg,
@@ -494,6 +500,7 @@
         transparent 12px
       );
       background-size: 24px 24px;
+      background-position: 0 center;
       transition: width 320ms var(--ease-out);
     }
 
@@ -508,8 +515,8 @@
     }
 
     @keyframes lpStripeFlow {
-      from { background-position: 0 0; }
-      to { background-position: 24px 0; }
+      from { background-position: 0 center; }
+      to { background-position: 24px center; }
     }
 
     .lp-break-seg {
@@ -1128,6 +1135,7 @@
       font-family: var(--font-mono);
       font-size: 10px;
       font-weight: 600;
+      font-variant-numeric: tabular-nums;
       color: var(--np-ink-subtle);
       white-space: nowrap;
       overflow: hidden;
@@ -1148,6 +1156,34 @@
 
     .capsule-chip.is-wide {
       max-width: none;
+    }
+
+    .capsule-chip.is-placeholder {
+      opacity: 0.55;
+      animation: capPlaceholderPulse 1.6s ease-in-out infinite;
+    }
+
+    @keyframes capPlaceholderPulse {
+      0%, 100% { opacity: 0.42; }
+      50% { opacity: 0.72; }
+    }
+
+    .capsule.is-compact {
+      padding: 0 12px;
+    }
+
+    .capsule.is-compact .capsule-track,
+    .capsule.is-compact .capsule-chips {
+      gap: 4px;
+    }
+
+    .capsule.is-compact .capsule-chip {
+      font-size: 9.5px;
+      gap: 3px;
+    }
+
+    .capsule.is-compact .capsule-chip + .capsule-chip {
+      padding-left: 4px;
     }
 
     .cap-mini-rings {
@@ -1297,6 +1333,16 @@
       min-width: 26px;
     }
 
+    .perf-cap-col:not(.is-side) {
+      width: 28px;
+      min-width: 28px;
+    }
+
+    .perf-cap-col.is-rate:not(.is-side) {
+      width: 38px;
+      min-width: 38px;
+    }
+
     .perf-cap-col.is-side {
       min-width: 0;
       width: 100%;
@@ -1326,6 +1372,11 @@
       min-width: 46px;
     }
 
+    .perf-cap-pair:not(.is-side) {
+      width: 48px;
+      min-width: 48px;
+    }
+
     .perf-cap-pair.is-side {
       min-width: 0;
       width: 100%;
@@ -1335,8 +1386,8 @@
     .perf-cap-pair-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 4px;
+      justify-content: flex-start;
+      gap: 3px;
       font-size: 8.5px;
       line-height: 1.05;
     }
@@ -1348,11 +1399,15 @@
 
     .perf-cap-pair-lbl {
       font-weight: 800;
+      width: 9px;
+      text-align: center;
+      flex-shrink: 0;
     }
 
     .perf-cap-pair-val {
       font-weight: 700;
       color: var(--np-ink-strong);
+      text-align: left;
     }
 
     .perf-cap-gauge {
@@ -1387,6 +1442,11 @@
       font-size: 10px;
       font-weight: 800;
       color: var(--np-ink-strong);
+    }
+
+    .perf-cap-gauge:not(.is-side) .perf-cap-gauge-val {
+      min-width: 23px;
+      text-align: left;
     }
 
     .perf-cap-gauge.is-side .perf-cap-gauge-val {
@@ -3007,38 +3067,117 @@
       font-size: 11.5px;
     }
 
-    /* ---- Weather 7-Day + Sun Arc ---- */
-    .wx-main-top {
+    /* ---- Weather 7-Day + Sun Arc + US AQI ---- */
+    .wx-hero-band {
       display: grid;
-      grid-template-columns: 1.08fr 1fr;
+      grid-template-columns: 1.12fr 1fr;
       gap: 8px;
+      align-items: stretch;
+    }
+
+    .wx-hero-left {
+      display: flex;
       align-items: center;
+      gap: 9px;
+      min-width: 0;
+      padding: 2px 2px;
     }
 
-    .wx-metrics-2x2 {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
+    .wx-aqi-card {
+      background: var(--np-bg-card-soft);
+      border: 1px solid var(--np-rule);
+      border-radius: 4px;
+      padding: 5px 8px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
       gap: 4px;
+      min-width: 0;
     }
 
-    .wx-tile {
+    .wx-aqi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 9px;
+      letter-spacing: 0.04em;
+    }
+
+    .wx-aqi-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    .wx-aqi-main {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .wx-aqi-bar {
+      position: relative;
+      height: 5px;
+      border-radius: 999px;
+      background: linear-gradient(
+        90deg,
+        #34D399 0%,
+        #34D399 16%,
+        #FBBF24 33%,
+        #FB923C 50%,
+        #F87171 67%,
+        #C084FC 86%,
+        #BE123C 100%
+      );
+    }
+
+    .wx-aqi-dot {
+      position: absolute;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      margin-left: -4px;
+      margin-top: -4px;
+      border-radius: 999px;
+      background: #fff;
+      border: 1.5px solid #181a1f;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+
+    .wx-env-strip {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1.3fr;
+      gap: 5px;
+    }
+
+    .wx-env-pill {
       background: var(--np-bg-card-soft);
       border: 1px solid var(--np-rule);
       border-radius: 3px;
-      padding: 3.5px 6px;
+      padding: 4px 7px;
       display: flex;
-      flex-direction: column;
-      gap: 1px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 10px;
+      min-width: 0;
     }
 
-    .wx-tile.sun-entry {
+    .wx-env-pill.sun-entry {
       cursor: pointer;
       background: var(--np-warn-soft);
       border-color: var(--np-warn-border);
       transition: transform 120ms var(--ease-out);
     }
 
-    .wx-tile.sun-entry:hover { transform: translateY(-1px); }
+    .wx-env-pill.sun-entry:hover { transform: translateY(-1px); }
 
     .wx-forecast-wrap {
       position: relative;
@@ -3495,8 +3634,8 @@
           <div id="cap-chips" class="capsule-chips">
             <span class="capsule-chip">汉堡就绪</span>
           </div>
-          <div id="cap-health-badges" class="cap-health-badges" aria-label="健康提醒"></div>
           <div id="cap-input-lights" class="cap-input-lights" hidden aria-label="输入状态灯"></div>
+          <div id="cap-health-badges" class="cap-health-badges" aria-label="健康提醒"></div>
         </div>
         <div id="cap-hud-notice" class="cap-hud-notice" aria-live="polite"></div>
       </div>

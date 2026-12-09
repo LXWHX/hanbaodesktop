@@ -359,6 +359,8 @@ export interface WeatherPayload {
   sunrise?: string | null;
   sunset?: string | null;
   hourly?: WeatherHourDto[];
+  us_aqi?: number | null;
+  pm2_5?: number | null;
 }
 
 export interface ClipboardEntryDto {

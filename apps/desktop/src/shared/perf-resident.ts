@@ -348,7 +348,7 @@ export function renderPerfBarHtml(
           }
           const lbl = escapeHtml(first.shortLabel);
           const val = escapeHtml(formatMetricValue(first.id, data, isSide));
-          return `<span class="perf-cap-col${isSide ? " is-side" : ""}">
+          return `<span class="perf-cap-col${isSide ? " is-side" : ""}${first.rateGroup ? " is-rate" : ""}">
             <span class="perf-cap-col-lbl" style="color:${first.color}">${lbl}</span>
             <span class="perf-cap-col-val">${val}</span>
           </span>`;

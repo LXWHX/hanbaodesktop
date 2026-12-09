@@ -314,7 +314,11 @@ pub fn run() {
 
                     let mut pet_gx = last_sent.2;
                     let mut pet_gy = last_sent.3;
-                    if pet_visible && (!docked || coexist) && pet_hwnd != 0 {
+                    if pet_visible
+                        && (!docked || coexist)
+                        && pet_hwnd != 0
+                        && !state_gaze.pet_auto_hidden.load(Ordering::SeqCst)
+                    {
                         if state_gaze.is_orbit_mode() && !state_gaze.drag_active.load(Ordering::SeqCst)
                         {
                             hanbao_platform::update_pet_orbit_click_through(pet_hwnd, px, py);
@@ -361,6 +365,7 @@ pub fn run() {
                         || game_guard_on
                         || state_bg.auto_avoiding.load(Ordering::SeqCst)
                         || state_bg.fullscreen_hidden.load(Ordering::SeqCst)
+                        || state_bg.pet_auto_hidden.load(Ordering::SeqCst)
                     {
                         state_bg.evaluate_auto_avoid();
                     }

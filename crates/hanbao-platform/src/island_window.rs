@@ -1,10 +1,11 @@
 use crate::pet_window::PlatformError;
+use hanbao_core::DockEdge;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::{debug, warn};
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR,
     DWMWA_COLOR_NONE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -31,20 +32,21 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND,
-    GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, MA_NOACTIVATE, SIZE_RESTORED, STYLESTRUCT,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
-    WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT,
-    WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
-    WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA,
+    MA_NOACTIVATE, SIZE_RESTORED, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SHOWWINDOW, WM_SIZE,
+    WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
+    WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const ISLAND_SUBCLASS_ID: usize = 0x4842_4953; // "HBIS"
 
 static ALLOW_ISLAND_ACTIVATE: AtomicBool = AtomicBool::new(false);
 static ISLAND_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+static ISLAND_HAD_LAYERED: AtomicBool = AtomicBool::new(false);
 
 type ForegroundCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -148,9 +150,14 @@ fn sanitize_island_ex_style(ex: u32) -> u32 {
         base | WS_EX_NOACTIVATE.0
     };
     if ISLAND_PASSTHROUGH.load(Ordering::Relaxed) {
-        with_act | WS_EX_TRANSPARENT.0
+        with_act | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0
     } else {
-        with_act & !WS_EX_TRANSPARENT.0
+        let no_trans = with_act & !WS_EX_TRANSPARENT.0;
+        if ISLAND_HAD_LAYERED.load(Ordering::Relaxed) {
+            no_trans
+        } else {
+            no_trans & !WS_EX_LAYERED.0
+        }
     }
 }
 
@@ -223,6 +230,9 @@ unsafe extern "system" fn island_subclass_proc(
 ) -> LRESULT {
     match msg {
         WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+        WM_NCHITTEST if ISLAND_PASSTHROUGH.load(Ordering::Relaxed) => {
+            LRESULT(HTTRANSPARENT as isize)
+        }
         WM_MOUSEACTIVATE => {
             if ALLOW_ISLAND_ACTIVATE.load(Ordering::Relaxed) {
                 DefSubclassProc(hwnd, msg, wp, lp)
@@ -259,6 +269,8 @@ pub fn configure_island_window(hwnd_raw: isize) -> Result<(), PlatformError> {
     }
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
     unsafe {
+        let initial_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        ISLAND_HAD_LAYERED.store((initial_ex & WS_EX_LAYERED.0) != 0, Ordering::Relaxed);
         if !SetWindowSubclass(hwnd, Some(island_subclass_proc), ISLAND_SUBCLASS_ID, 0).as_bool() {
             warn!("SetWindowSubclass failed for island window");
         }
@@ -333,9 +345,73 @@ pub fn set_island_click_through(
         let want_ex = sanitize_island_ex_style(ex);
         if want_ex != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
+            if click_through && (ex & WS_EX_LAYERED.0) == 0 {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
     Ok(())
+}
+
+/// Hit-test whether physical screen coordinate `(px, py)` falls inside the compact
+/// minimal-notch bar (plus a small hover margin) inside the island window rect `(rx, ry, rw, rh)`.
+pub fn is_point_in_minimal_island_bar(
+    edge: DockEdge,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    scale: f64,
+    px: i32,
+    py: i32,
+) -> bool {
+    if rw <= 0 || rh <= 0 || px < rx || px >= rx + rw || py < ry || py >= ry + rh {
+        return false;
+    }
+    let s = scale.max(0.5);
+    let lx = (px - rx) as f64 / s;
+    let ly = (py - ry) as f64 / s;
+    let log_w = rw as f64 / s;
+    let log_h = rh as f64 / s;
+
+    const BAR_LEN_HORIZ: f64 = 124.0;
+    const BAR_LEN_VERT: f64 = 100.0;
+    const ALONG_PAD: f64 = 8.0;
+    const THICK_HIT: f64 = 19.0; // 6px edge gap + 7px bar + 6px inward hover margin
+
+    match edge {
+        DockEdge::Top => {
+            let x0 = (log_w - BAR_LEN_HORIZ) * 0.5 - ALONG_PAD;
+            let x1 = (log_w + BAR_LEN_HORIZ) * 0.5 + ALONG_PAD;
+            lx >= x0 && lx <= x1 && ly >= 0.0 && ly <= THICK_HIT
+        }
+        DockEdge::Bottom => {
+            let x0 = (log_w - BAR_LEN_HORIZ) * 0.5 - ALONG_PAD;
+            let x1 = (log_w + BAR_LEN_HORIZ) * 0.5 + ALONG_PAD;
+            let y0 = (log_h - THICK_HIT).max(0.0);
+            lx >= x0 && lx <= x1 && ly >= y0 && ly <= log_h
+        }
+        DockEdge::Left => {
+            let y0 = (log_h - BAR_LEN_VERT) * 0.5 - ALONG_PAD;
+            let y1 = (log_h + BAR_LEN_VERT) * 0.5 + ALONG_PAD;
+            lx >= 0.0 && lx <= THICK_HIT && ly >= y0 && ly <= y1
+        }
+        DockEdge::Right => {
+            let y0 = (log_h - BAR_LEN_VERT) * 0.5 - ALONG_PAD;
+            let y1 = (log_h + BAR_LEN_VERT) * 0.5 + ALONG_PAD;
+            let x0 = (log_w - THICK_HIT).max(0.0);
+            lx >= x0 && lx <= log_w && ly >= y0 && ly <= y1
+        }
+    }
 }
 
 pub fn passthrough_key_vk(name: &str) -> u16 {
@@ -722,5 +798,23 @@ mod tests {
         assert_eq!(passthrough_key_vk("f1"), VK_F1.0);
         assert_eq!(passthrough_key_vk("F12"), VK_F12.0);
         assert_eq!(passthrough_key_vk("unknown"), VK_MENU.0);
+    }
+
+    #[test]
+    fn minimal_island_bar_hit_test_matches_bar_and_ignores_transparent_area() {
+        // Top docked at 100% DPI: 320x52 window at (800, 0)
+        assert!(is_point_in_minimal_island_bar(DockEdge::Top, 800, 0, 320, 52, 1.0, 960, 9));
+        assert!(!is_point_in_minimal_island_bar(DockEdge::Top, 800, 0, 320, 52, 1.0, 960, 32));
+        assert!(!is_point_in_minimal_island_bar(DockEdge::Top, 800, 0, 320, 52, 1.0, 820, 9));
+
+        // Bottom docked at 150% DPI: 480x78 window at (600, 1300)
+        assert!(is_point_in_minimal_island_bar(DockEdge::Bottom, 600, 1300, 480, 78, 1.5, 840, 1368));
+        assert!(!is_point_in_minimal_island_bar(DockEdge::Bottom, 600, 1300, 480, 78, 1.5, 840, 1320));
+
+        // Left & Right docked at 100% DPI: 58x204 window at (0, 400)
+        assert!(is_point_in_minimal_island_bar(DockEdge::Left, 0, 400, 58, 204, 1.0, 9, 502));
+        assert!(!is_point_in_minimal_island_bar(DockEdge::Left, 0, 400, 58, 204, 1.0, 40, 502));
+        assert!(is_point_in_minimal_island_bar(DockEdge::Right, 1862, 400, 58, 204, 1.0, 1910, 502));
+        assert!(!is_point_in_minimal_island_bar(DockEdge::Right, 1862, 400, 58, 204, 1.0, 1875, 502));
     }
 }

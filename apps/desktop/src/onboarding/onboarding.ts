@@ -1028,8 +1028,6 @@ function renderSettingsMain() {
       { id: "health-sedentary", label: "久坐提醒", color: "#F59E0B", iconName: "chair", sample: "25m" },
       { id: "clipboard-shelf", label: "剪贴板", color: "#A78BFA", iconName: "clipboard", sample: "4" },
       { id: "ai-quota", label: "AI 额度", color: "#10A37F", iconName: "spark", sample: "85%" },
-      { id: "live-pay", label: "实时工资", color: "#F59E0B", iconName: "wallet", sample: "¥312" },
-      { id: "word-cards", label: "背词", color: "#60A5FA", iconName: "book", sample: "focus" },
     ];
     const tunnelMetaMap = new Map(TUNNEL_META.map((m) => [m.id, m]));
     const defaultTunnelOrder = TUNNEL_META.map((m) => m.id);
@@ -1803,7 +1801,7 @@ function renderSettingsMain() {
         <div class="sec-row">
           <div>
             <div class="sec-row-title">同屏游戏全屏自动隐藏</div>
-            <div class="sec-row-desc">同屏运行全屏游戏时自动隐藏灵动岛，鼠标移到屏幕边缘也不会误展开</div>
+            <div class="sec-row-desc">同屏运行全屏游戏时自动隐藏灵动岛与悬浮汉堡，避免遮挡画面或误触</div>
           </div>
           ${switchHtml("set-game-guard", gameGuardOn, gameGuardOn ? "已开启" : "已关闭")}
         </div>
@@ -1814,7 +1812,7 @@ function renderSettingsMain() {
         <div class="sec-row">
           <div>
             <div class="sec-row-title">自动避让</div>
-            <div class="sec-row-desc">以下应用或全屏窗口遮住灵动岛时，胶囊自动收成主题色细线</div>
+            <div class="sec-row-desc">以下应用或全屏窗口遮挡时，灵动岛自动收成主题色细线，悬浮汉堡自动隐藏</div>
           </div>
           ${switchHtml("set-auto-avoid", avoidOn, avoidOn ? "已开启" : "已关闭")}
         </div>

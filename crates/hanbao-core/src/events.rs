@@ -236,6 +236,10 @@ pub struct WeatherPayload {
     pub sunset: Option<String>,
     #[serde(default)]
     pub hourly: Vec<WeatherHourDto>,
+    #[serde(default)]
+    pub us_aqi: Option<u32>,
+    #[serde(default)]
+    pub pm2_5: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

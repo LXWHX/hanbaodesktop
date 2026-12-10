@@ -210,6 +210,7 @@ fn parse_transcript_line(
     let sid = val
         .get("session_id")
         .or_else(|| val.get("conversation_id"))
+        .or_else(|| val.get("conversationId"))
         .and_then(|v| v.as_str())
         .unwrap_or(fallback_sid)
         .to_string();
@@ -224,6 +225,7 @@ fn parse_transcript_line(
     if let Some(tool_name) = val
         .get("tool_name")
         .or_else(|| val.get("name"))
+        .or_else(|| val.get("toolCall").and_then(|tc| tc.get("name")))
         .and_then(|v| v.as_str())
     {
         if kind.contains("call") || kind.contains("tool") || val.get("arguments").is_some() {

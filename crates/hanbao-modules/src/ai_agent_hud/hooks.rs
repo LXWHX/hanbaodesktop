@@ -36,11 +36,20 @@ pub fn write_hook_bridge_script(storage_dir: &Path) -> Result<PathBuf, String> {
   [switch]$Approval
 )
 $ErrorActionPreference = 'SilentlyContinue'
+function Exit-Hook([string]$OutText = '') {{
+  if ($OutText) {{
+    [Console]::Out.Write($OutText)
+  }} elseif ($Agent -eq 'agy' -and -not $Approval) {{
+    [Console]::Out.Write('{{}}')
+  }}
+  exit 0
+}}
+
 $portFile = '{port_file}'
-if (-not (Test-Path -LiteralPath $portFile)) {{ exit 0 }}
+if (-not (Test-Path -LiteralPath $portFile)) {{ Exit-Hook }}
 $portText = [System.IO.File]::ReadAllText($portFile).Trim()
 $port = 0
-if (-not [int]::TryParse($portText, [ref]$port) -or $port -le 0) {{ exit 0 }}
+if (-not [int]::TryParse($portText, [ref]$port) -or $port -le 0) {{ Exit-Hook }}
 
 $rawText = ''
 try {{
@@ -59,10 +68,12 @@ if ($rawText -and $rawText.Trim().Length -gt 0) {{
 $payloadObj = @{{
   agent = $Agent
   event_name = $Event
+  wt_session = $env:WT_SESSION
+  term_session = $env:TERM_SESSION_ID
   raw = $rawObj
 }}
 $body = $payloadObj | ConvertTo-Json -Depth 12 -Compress
-if (-not $body) {{ exit 0 }}
+if (-not $body) {{ Exit-Hook }}
 
 $endpoint = if ($Approval) {{ "http://127.0.0.1:$port/approval" }} else {{ "http://127.0.0.1:$port/event" }}
 $timeoutMs = if ($Approval) {{ 120000 }} else {{ 1500 }}
@@ -86,12 +97,12 @@ try {{
   $resp.Close()
 
   if ($Approval -and $respText -and $respText.Trim().Length -gt 0 -and $respText.Trim() -ne '{{}}') {{
-    [Console]::Out.Write($respText)
+    Exit-Hook $respText
   }}
 }} catch {{
-  exit 0
+  Exit-Hook
 }}
-exit 0
+Exit-Hook
 "#
     );
 
@@ -705,6 +716,58 @@ pub fn uninstall_hook_with_home(
     uninstall_hook_inner(storage_dir, home, agent, false)
 }
 
+pub fn refresh_installed_bridge_assets(storage_dir: &Path) {
+    if bridge_script_path(storage_dir).exists() {
+        let _ = write_hook_bridge_script(storage_dir);
+    }
+    let Some(home) = user_home_dir() else {
+        return;
+    };
+    refresh_agy_hook_if_outdated(storage_dir, &home);
+}
+
+fn refresh_agy_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    let agy_path = agy_hooks_path(home);
+    let Ok(root) = read_json_object_or_empty(&agy_path) else {
+        return;
+    };
+    let Some(hook) = root.get("hanbao-agent-hud").and_then(|v| v.as_object()) else {
+        return;
+    };
+
+    let session_start_wrapped = hook
+        .get("SessionStart")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .map(|item| item.get("hooks").is_some())
+        .unwrap_or(false);
+
+    let pre_tool_has_approval = hook
+        .get("PreToolUse")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter().any(|group| {
+                group
+                    .get("hooks")
+                    .and_then(|h| h.as_array())
+                    .map(|handlers| {
+                        handlers.iter().any(|h| {
+                            h.get("command")
+                                .and_then(|c| c.as_str())
+                                .map(|c| c.contains("-Approval"))
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+
+    if session_start_wrapped || !pre_tool_has_approval {
+        let _ = install_hook_inner(storage_dir, home, "agy", true);
+    }
+}
+
 fn install_hook_inner(
     storage_dir: &Path,
     home: &Path,
@@ -752,27 +815,55 @@ fn install_hook_inner(
             let path = agy_hooks_path(home);
             let mut root = read_json_object_or_empty(&path)?;
             let mut hanbao_hook = Map::new();
-            for &(ev, matcher) in &[
-                ("SessionStart", None),
-                ("PreInvocation", None),
-                ("PreToolUse", Some("*")),
-                ("PostToolUse", Some("*")),
-                ("PostInvocation", None),
-                ("Stop", None),
-            ] {
+
+            for ev in ["SessionStart", "PreInvocation", "PostInvocation", "Stop"] {
                 let cmd = make_hook_command(&script_path, "agy", ev, false);
                 let mut h = Map::new();
                 h.insert("type".to_string(), json!("command"));
                 h.insert("command".to_string(), json!(cmd));
                 h.insert("timeout".to_string(), json!(5));
-
-                let mut entry = Map::new();
-                if let Some(m) = matcher {
-                    entry.insert("matcher".to_string(), json!(m));
-                }
-                entry.insert("hooks".to_string(), Value::Array(vec![Value::Object(h)]));
-                hanbao_hook.insert(ev.to_string(), Value::Array(vec![Value::Object(entry)]));
+                hanbao_hook.insert(ev.to_string(), Value::Array(vec![Value::Object(h)]));
             }
+
+            let mut pre_tool_entries = Vec::new();
+            {
+                let status_cmd = make_hook_command(&script_path, "agy", "PreToolUse", false);
+                let mut h_status = Map::new();
+                h_status.insert("type".to_string(), json!("command"));
+                h_status.insert("command".to_string(), json!(status_cmd));
+                h_status.insert("timeout".to_string(), json!(5));
+                pre_tool_entries.push(json!({
+                    "matcher": "*",
+                    "hooks": [Value::Object(h_status)]
+                }));
+
+                let apr_cmd = make_hook_command(&script_path, "agy", "PreToolUse", true);
+                let mut h_apr = Map::new();
+                h_apr.insert("type".to_string(), json!("command"));
+                h_apr.insert("command".to_string(), json!(apr_cmd));
+                h_apr.insert("timeout".to_string(), json!(120));
+                pre_tool_entries.push(json!({
+                    "matcher": "run_command",
+                    "hooks": [Value::Object(h_apr)]
+                }));
+            }
+            hanbao_hook.insert("PreToolUse".to_string(), Value::Array(pre_tool_entries));
+
+            {
+                let post_cmd = make_hook_command(&script_path, "agy", "PostToolUse", false);
+                let mut h_post = Map::new();
+                h_post.insert("type".to_string(), json!("command"));
+                h_post.insert("command".to_string(), json!(post_cmd));
+                h_post.insert("timeout".to_string(), json!(5));
+                hanbao_hook.insert(
+                    "PostToolUse".to_string(),
+                    Value::Array(vec![json!({
+                        "matcher": "*",
+                        "hooks": [Value::Object(h_post)]
+                    })]),
+                );
+            }
+
             root.insert("hanbao-agent-hud".to_string(), Value::Object(hanbao_hook));
             write_json_pretty(&path, &root)?;
             Ok(format!("已写入 agy 钩子: {}", path.display()))
@@ -1091,6 +1182,21 @@ mod tests {
         install_hook_with_home(&storage, &home, "codex").unwrap();
         install_hook_with_home(&storage, &home, "agy").unwrap();
         install_hook_with_home(&storage, &home, "opencode").unwrap();
+
+        let agy_installed = read_json_object_or_empty(&agy_hooks_path(&home)).unwrap();
+        let agy_hud = &agy_installed["hanbao-agent-hud"];
+        // Flat lifecycle events must NOT use {"hooks":[...]} wrapper
+        for flat_ev in ["SessionStart", "PreInvocation", "PostInvocation", "Stop"] {
+            let first = &agy_hud[flat_ev].as_array().unwrap()[0];
+            assert!(first.get("hooks").is_none(), "{flat_ev} should be flat handler");
+            assert_eq!(first["type"], "command");
+        }
+        // PreToolUse must have status "*" and approval "run_command"
+        let pre_tool = agy_hud["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre_tool.len(), 2);
+        assert_eq!(pre_tool[0]["matcher"], "*");
+        assert_eq!(pre_tool[1]["matcher"], "run_command");
+        assert!(pre_tool[1]["hooks"][0]["command"].as_str().unwrap().contains("-Approval"));
 
         let statuses = detect_integrations_with_home(&storage, &home);
         assert!(statuses.iter().find(|s| s.agent == AgentKind::Codex).unwrap().hook_installed);

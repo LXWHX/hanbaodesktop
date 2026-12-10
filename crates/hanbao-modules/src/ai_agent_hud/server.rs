@@ -52,6 +52,14 @@ pub fn format_approval_response(agent: AgentKind, decision: &ApprovalDecision) -
                 })
             }
         }
+        AgentKind::Agy => json!({
+            "decision": behavior,
+            "reason": decision.reason.as_deref().unwrap_or(if decision.allow {
+                "用户在汉堡桌宠中允许了该操作"
+            } else {
+                "用户在汉堡桌宠中拒绝了该操作"
+            }),
+        }),
         AgentKind::Cursor | AgentKind::Workbuddy => json!({
             "permission": behavior,
             "user_message": decision.reason.as_deref().unwrap_or(if decision.allow { "allowed" } else { "denied by user" }),
@@ -355,5 +363,30 @@ mod tests {
         assert!(apr_resp.contains("\"behavior\":\"allow\""));
 
         cancel.cancel();
+    }
+
+    #[test]
+    fn agy_approval_response_uses_strict_protojson_fields() {
+        let allow_json = format_approval_response(
+            AgentKind::Agy,
+            &ApprovalDecision {
+                allow: true,
+                reason: None,
+            },
+        );
+        assert_eq!(allow_json["decision"], "allow");
+        assert!(allow_json.get("reason").and_then(|v| v.as_str()).is_some());
+        assert!(allow_json.get("allow").is_none());
+
+        let deny_json = format_approval_response(
+            AgentKind::Agy,
+            &ApprovalDecision {
+                allow: false,
+                reason: Some("blocked".to_string()),
+            },
+        );
+        assert_eq!(deny_json["decision"], "deny");
+        assert_eq!(deny_json["reason"], "blocked");
+        assert!(deny_json.get("allow").is_none());
     }
 }

@@ -1168,7 +1168,7 @@ function updateCapsuleClockAndChips() {
       case "ai-agent-hud": {
         const hud = state.module_data["ai-agent-hud"] as AiAgentHudPayload | undefined;
         const aprCount = hud?.pending_approvals?.length ?? 0;
-        const activeSess = (hud?.sessions ?? []).find(
+        const activeSessions = (hud?.sessions ?? []).filter(
           (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
         );
         if (aprCount > 0) {
@@ -1178,15 +1178,32 @@ function updateCapsuleClockAndChips() {
             text: isSide ? `审批${aprCount}` : `待审批 ${aprCount}`,
             highlight: true,
           });
-        } else if (activeSess) {
+        } else if (activeSessions.length > 0) {
+          const activeSess = activeSessions[0];
           const shortAgent = agentShortLabel(activeSess.agent);
-          const label = activeSess.active_tool
-            ? `${shortAgent}·${activeSess.active_tool}`
-            : `${shortAgent}·${activeSess.phase === "searching" ? "检索" : "思考"}`;
+          const extra = activeSessions.length - 1;
+          let text: string;
+          if (extra > 0) {
+            if (isSide) {
+              text = `${shortAgent}+${extra}`;
+            } else {
+              const stepText = activeSess.active_tool
+                ? activeSess.active_tool
+                : activeSess.phase === "searching"
+                  ? "检索"
+                  : "思考";
+              text = `${shortAgent}·${stepText.slice(0, 7)} +${extra}`;
+            }
+          } else {
+            const label = activeSess.active_tool
+              ? `${shortAgent}·${activeSess.active_tool}`
+              : `${shortAgent}·${activeSess.phase === "searching" ? "检索" : "思考"}`;
+            text = label.slice(0, isSide ? 8 : 14);
+          }
           chips.push({
             moduleId: mod.manifest.id,
             iconName: "spark",
-            text: label.slice(0, isSide ? 8 : 14),
+            text,
             highlight: true,
           });
         }
@@ -3790,23 +3807,43 @@ function agentPhaseLabel(phase: string): string {
   }
 }
 
+function agentCwdBasename(cwd?: string): string {
+  if (!cwd) return "";
+  const parts = cwd.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
 function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: boolean) {
   const data = (state?.module_data["ai-agent-hud"] ?? mod.last_data) as AiAgentHudPayload | undefined;
   const approvals = data?.pending_approvals ?? [];
   const sessions = data?.sessions ?? [];
   const integrations = data?.integrations ?? [];
   const portText = data?.server_running ? `127.0.0.1:${data.server_port}` : "未监听";
+  const activeCount = sessions.filter(
+    (s) =>
+      s.phase === "thinking" ||
+      s.phase === "searching" ||
+      s.phase === "tool_running" ||
+      s.phase === "waiting_approval"
+  ).length;
+  const titleCounts = new Map<string, number>();
+  for (const s of sessions) {
+    const key = `${s.agent}::${s.title}`;
+    titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+  }
 
   const approvalsHtml =
     approvals.length > 0
       ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px">
           ${approvals
-            .map(
-              (a) => `
+            .map((a) => {
+              const matchedSess = sessions.find((s) => s.session_id === a.session_id);
+              const winName = agentCwdBasename(a.cwd) || matchedSess?.title || "";
+              return `
               <div style="border:1.5px solid var(--np-warn-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:5px">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span class="np-mono" style="font-size:11px;font-weight:700;color:var(--np-warn)">${escapeHtml(agentDisplayLabel(a.agent))} · ${escapeHtml(a.tool_name)}</span>
-                  <span class="np-mono muted" style="font-size:10px">等待确认</span>
+                  <span class="np-mono" style="font-size:11px;font-weight:700;color:var(--np-warn);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(agentDisplayLabel(a.agent))}${winName ? ` · ${escapeHtml(winName)}` : ""} · ${escapeHtml(a.tool_name)}</span>
+                  <span class="np-mono muted" style="font-size:10px;flex-shrink:0">等待确认</span>
                 </div>
                 <div class="np-mono" style="font-size:11px;word-break:break-all;color:var(--np-ink)">${escapeHtml(a.summary)}</div>
                 ${
@@ -3818,8 +3855,8 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
                   <button type="button" class="np-btn mini" data-agent-deny="${escapeHtml(a.approval_id)}" style="border-color:var(--np-warn-border);color:var(--np-warn)">拒绝</button>
                   <button type="button" class="np-btn mini is-primary" data-agent-approve="${escapeHtml(a.approval_id)}">允许执行</button>
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("")}
         </div>`
       : "";
@@ -3835,14 +3872,20 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
                 s.phase === "tool_running" ||
                 s.phase === "waiting_approval";
               const recent = (s.recent_tools ?? []).slice(0, 4);
+              const dup = (titleCounts.get(`${s.agent}::${s.title}`) ?? 0) > 1;
+              const shortSid = s.session_id.slice(-4);
+              const displayTitle = dup ? `${s.title} #${shortSid}` : s.title;
               return `
                 <div style="border:1px solid var(--np-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:4px">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                     <div style="display:flex;align-items:center;gap:6px;min-width:0">
                       <span class="np-mono" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:var(--np-accent-soft);color:var(--np-accent)">${escapeHtml(agentDisplayLabel(s.agent))}</span>
-                      <span style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(s.title)}</span>
+                      <span style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(s.cwd || s.session_id)}">${escapeHtml(displayTitle)}</span>
                     </div>
-                    <span class="np-mono" style="font-size:10px;color:${isActive ? "var(--np-accent)" : "var(--np-ink-subtle)"}">${escapeHtml(agentPhaseLabel(s.phase))}</span>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                      <span class="np-mono" style="font-size:10px;color:${isActive ? "var(--np-accent)" : "var(--np-ink-subtle)"}">${escapeHtml(agentPhaseLabel(s.phase))}</span>
+                      <button type="button" class="np-btn mini" data-agent-dismiss="${escapeHtml(s.session_id)}" title="移除此窗口会话" style="padding:0 5px;min-width:18px;height:18px;line-height:1">×</button>
+                    </div>
                   </div>
                   ${
                     s.active_tool
@@ -3892,6 +3935,7 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
     <div class="card-head">
       <div class="card-title"><span class="np-icon">${icon("spark", 14)}</span>AI Agent 过程与审批</div>
       <div style="display:flex;align-items:center;gap:6px">
+        ${sessions.length > 0 ? `<span class="np-mono muted" style="font-size:10px">${activeCount} 活跃 / ${sessions.length} 窗口</span>` : ""}
         <span class="np-mono muted" style="font-size:10px">${escapeHtml(portText)}</span>
         <button type="button" id="btn-agent-clear" class="np-btn mini" title="清空会话记录">清空</button>
         <button type="button" id="btn-agent-cfg" class="np-btn mini" title="配置 Agent 钩子">钩子</button>
@@ -3914,6 +3958,14 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
       const id = btn.dataset.agentDeny;
       if (id) {
         void invoke("ai_agent_hud_action", { action: "deny", payload: { approval_id: id } });
+      }
+    });
+  });
+  card.querySelectorAll<HTMLButtonElement>("[data-agent-dismiss]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = btn.dataset.agentDismiss;
+      if (sid) {
+        void invoke("ai_agent_hud_action", { action: "dismiss_session", payload: { session_id: sid } });
       }
     });
   });

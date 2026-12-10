@@ -70,6 +70,7 @@ const AMBIENT_FX_BLOCKED_MOODS = new Set([
 let menuOpen = false;
 let moduleData: Record<string, unknown> = {};
 let enabledModules = new Set<string>();
+let activeApprovalId: string | null = null;
 
 function isPetSuppressedByDock(): boolean {
   return docked && !coexistenceMode;
@@ -241,6 +242,12 @@ async function main() {
     }
   }
 
+  function cwdBasename(cwd?: string): string {
+    if (!cwd) return "";
+    const parts = cwd.split(/[\\/]+/).filter(Boolean);
+    return parts[parts.length - 1] ?? "";
+  }
+
   function renderAmbientBubble() {
     if (!petVisible || isPetSuppressedByDock() || menuOpen) {
       bubbleStackEl.hidden = true;
@@ -253,14 +260,33 @@ async function main() {
       : undefined;
     const pendingAprs = agentHud?.pending_approvals ?? [];
     if (pendingAprs.length > 0 && agentHud?.auto_open_bubble !== false) {
-      const top = pendingAprs[0];
-      const extraCount = pendingAprs.length > 1 ? ` (+${pendingAprs.length - 1})` : "";
+      let activeIdx = activeApprovalId
+        ? pendingAprs.findIndex((a) => a.approval_id === activeApprovalId)
+        : 0;
+      if (activeIdx < 0) activeIdx = 0;
+      const top = pendingAprs[activeIdx];
+      activeApprovalId = top.approval_id;
+
+      const matchedSess = (agentHud?.sessions ?? []).find(
+        (s) => s.session_id === top.session_id
+      );
+      const ctxLabel = cwdBasename(top.cwd) || matchedSess?.title || "";
+      const headRight =
+        pendingAprs.length > 1
+          ? `<span class="pet-approval-nav">
+               <button type="button" class="pet-approval-nav-btn" data-bubble-action="agent_apr_prev" title="上一条审批">‹</button>
+               <span>${activeIdx + 1}/${pendingAprs.length}</span>
+               <button type="button" class="pet-approval-nav-btn" data-bubble-action="agent_apr_next" title="下一条审批">›</button>
+             </span>`
+          : `<span>待审批</span>`;
+
       bubbleStackEl.innerHTML = `
         <div class="pet-approval-bubble" title="${escapeHtml(top.detail || top.summary)}">
           <div class="pet-approval-head">
-            <span>${agentShortTag(top.agent)} · ${escapeHtml(top.tool_name)}${extraCount}</span>
-            <span>待审批</span>
+            <span>${agentShortTag(top.agent)} · ${escapeHtml(top.tool_name)}</span>
+            ${headRight}
           </div>
+          ${ctxLabel ? `<div class="pet-approval-ctx">${escapeHtml(ctxLabel)}</div>` : ""}
           <div class="pet-approval-summary">${escapeHtml(top.summary)}</div>
           <div class="pet-approval-actions">
             <button type="button" class="pet-approval-btn is-deny" data-bubble-action="agent_deny" data-approval-id="${escapeHtml(top.approval_id)}">拒绝</button>
@@ -271,6 +297,7 @@ async function main() {
       bubbleStackEl.hidden = false;
       return;
     }
+    activeApprovalId = null;
 
     if (!ambientBubbleEnabled || petIslandMode === "orbit") {
       bubbleStackEl.hidden = true;
@@ -279,17 +306,23 @@ async function main() {
     }
 
     const pills: string[] = [];
-    const activeSess = (agentHud?.sessions ?? []).find(
+    const activeSessions = (agentHud?.sessions ?? []).filter(
       (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
     );
-    if (activeSess) {
-      const label = activeSess.active_tool
-        ? `${agentShortTag(activeSess.agent)} · ${activeSess.active_tool}`
-        : `${agentShortTag(activeSess.agent)} · ${activeSess.phase === "searching" ? "检索中" : "思考中"}`;
+    const shownSessions = activeSessions.slice(0, 3);
+    shownSessions.forEach((sess, idx) => {
+      const baseLabel = sess.active_tool
+        ? `${agentShortTag(sess.agent)} · ${sess.active_tool}`
+        : `${agentShortTag(sess.agent)} · ${sess.phase === "searching" ? "检索中" : "思考中"}`;
+      const suffix =
+        idx === shownSessions.length - 1 && activeSessions.length > shownSessions.length
+          ? ` +${activeSessions.length - shownSessions.length}`
+          : "";
+      const tip = sess.cwd || sess.title || sess.session_id;
       pills.push(
-        `<button type="button" class="pet-bubble" data-bubble-action="none"><span class="dot"></span><span>✦ ${escapeHtml(label.slice(0, 18))}</span></button>`
+        `<button type="button" class="pet-bubble" data-bubble-action="none" title="${escapeHtml(tip)}"><span class="dot"></span><span>✦ ${escapeHtml(baseLabel.slice(0, 16))}${suffix}</span></button>`
       );
-    }
+    });
 
     const health = enabledModules.has("health-reminder")
       ? (moduleData["health-reminder"] as HealthReminderPayload | undefined)
@@ -350,7 +383,24 @@ async function main() {
     if (!target) return;
     const action = target.dataset.bubbleAction;
     markActive();
-    if (action === "agent_approve" || action === "agent_deny") {
+    if (action === "agent_apr_prev" || action === "agent_apr_next") {
+      const agentHud = enabledModules.has("ai-agent-hud")
+        ? (moduleData["ai-agent-hud"] as AiAgentHudPayload | undefined)
+        : undefined;
+      const list = agentHud?.pending_approvals ?? [];
+      if (list.length > 1) {
+        let idx = activeApprovalId
+          ? list.findIndex((a) => a.approval_id === activeApprovalId)
+          : 0;
+        if (idx < 0) idx = 0;
+        const nextIdx =
+          action === "agent_apr_prev"
+            ? (idx - 1 + list.length) % list.length
+            : (idx + 1) % list.length;
+        activeApprovalId = list[nextIdx].approval_id;
+        renderAmbientBubble();
+      }
+    } else if (action === "agent_approve" || action === "agent_deny") {
       const approvalId = target.dataset.approvalId;
       if (approvalId) {
         void invoke("ai_agent_hud_action", {

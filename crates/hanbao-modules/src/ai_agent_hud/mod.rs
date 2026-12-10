@@ -27,7 +27,7 @@ const DEFAULT_HUD_PORT: u16 = 19385;
 const APPROVAL_TTL_MS: u64 = 115_000;
 const SESSION_IDLE_MS: u64 = 25_000;
 const SESSION_PRUNE_MS: u64 = 20 * 60 * 1000;
-const MAX_SESSIONS: usize = 8;
+const MAX_SESSIONS: usize = 16;
 const MAX_TOOLS_PER_SESSION: usize = 8;
 
 #[derive(Debug, Default)]
@@ -198,16 +198,25 @@ impl InnerState {
             AgentPhase::Idle | AgentPhase::WaitingApproval => {}
         }
 
-        // Keep session count bounded
+        // Keep session count bounded, pruning inactive/oldest sessions first
         if self.sessions.len() > MAX_SESSIONS {
-            let mut entries: Vec<(String, u64)> = self
+            let mut entries: Vec<(String, bool, u64)> = self
                 .sessions
                 .iter()
-                .map(|(k, s)| (k.clone(), s.updated_at_ms))
+                .map(|(k, s)| {
+                    let active = matches!(
+                        s.phase,
+                        AgentPhase::Thinking
+                            | AgentPhase::Searching
+                            | AgentPhase::ToolRunning
+                            | AgentPhase::WaitingApproval
+                    );
+                    (k.clone(), active, s.updated_at_ms)
+                })
                 .collect();
-            entries.sort_by_key(|(_, ts)| *ts);
+            entries.sort_by_key(|(_, active, ts)| (*active, *ts));
             let drop_count = entries.len().saturating_sub(MAX_SESSIONS);
-            for (k, _) in entries.into_iter().take(drop_count) {
+            for (k, _, _) in entries.into_iter().take(drop_count) {
                 self.sessions.remove(&k);
             }
         }
@@ -249,8 +258,64 @@ fn parse_agent_kind(raw: Option<&str>) -> AgentKind {
     }
 }
 
+fn extract_cwd(body: &Value, raw: &Value) -> Option<String> {
+    raw.get("cwd")
+        .or_else(|| raw.get("workspace"))
+        .or_else(|| {
+            raw.get("workspacePaths")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+        })
+        .or_else(|| body.get("cwd"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn resolve_session_id(
+    agent: AgentKind,
+    body: &Value,
+    raw: &Value,
+    cwd: Option<&str>,
+) -> String {
+    if let Some(explicit) = raw
+        .get("session_id")
+        .or_else(|| raw.get("conversation_id"))
+        .or_else(|| raw.get("conversationId"))
+        .or_else(|| raw.get("sessionId"))
+        .or_else(|| raw.get("sessionID"))
+        .or_else(|| body.get("session_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return explicit.to_string();
+    }
+
+    if let Some(wt) = body
+        .get("wt_session")
+        .or_else(|| body.get("term_session"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("{}:wt:{}", agent.as_str(), wt);
+    }
+
+    if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("{}:cwd:{}", agent.as_str(), c);
+    }
+
+    agent.as_str().to_string()
+}
+
 fn extract_tool_summary(raw: &Value) -> String {
-    let input = raw.get("tool_input").or_else(|| raw.get("input")).unwrap_or(raw);
+    let input = raw
+        .get("tool_input")
+        .or_else(|| raw.get("input"))
+        .or_else(|| raw.get("toolCall").and_then(|tc| tc.get("args")))
+        .unwrap_or(raw);
     if let Some(cmd) = input.get("command").or_else(|| input.get("CommandLine")).and_then(|v| v.as_str()) {
         return truncate_text(cmd, 80);
     }
@@ -281,22 +346,8 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         .unwrap_or("");
     let raw = body.get("raw").unwrap_or(body);
 
-    let session_id = raw
-        .get("session_id")
-        .or_else(|| raw.get("conversation_id"))
-        .or_else(|| body.get("session_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| agent.as_str())
-        .to_string();
-
-    let cwd = raw
-        .get("cwd")
-        .or_else(|| raw.get("workspace"))
-        .or_else(|| body.get("cwd"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
+    let cwd = extract_cwd(body, raw);
+    let session_id = resolve_session_id(agent, body, raw, cwd.as_deref());
 
     let title = raw
         .get("title")
@@ -307,6 +358,7 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
     let tool_name = raw
         .get("tool_name")
         .or_else(|| raw.get("tool"))
+        .or_else(|| raw.get("toolCall").and_then(|tc| tc.get("name")))
         .or_else(|| body.get("tool_name"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
@@ -325,6 +377,7 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
     let thought = raw
         .get("prompt")
         .or_else(|| raw.get("thought"))
+        .or_else(|| raw.get("lastUserInput"))
         .or_else(|| body.get("thought"))
         .and_then(|v| v.as_str())
         .map(|s| truncate_text(s, 96));
@@ -354,6 +407,7 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
     } else if lower_ev.contains("posttooluse")
         || lower_ev == "post_tool_use"
         || lower_ev == "aftertool"
+        || lower_ev == "postinvocation"
     {
         (AgentPhase::Thinking, Some("done".to_string()))
     } else if lower_ev.contains("stop")
@@ -441,26 +495,14 @@ impl HudBridgeHandler for BridgeRuntime {
         let agent = parse_agent_kind(body.get("agent").and_then(|v| v.as_str()));
         let raw = body.get("raw").unwrap_or(&body);
 
-        let session_id = raw
-            .get("session_id")
-            .or_else(|| raw.get("conversation_id"))
-            .or_else(|| body.get("session_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| agent.as_str())
-            .to_string();
-
-        let cwd = raw
-            .get("cwd")
-            .or_else(|| body.get("cwd"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let cwd_opt = extract_cwd(&body, raw);
+        let session_id = resolve_session_id(agent, &body, raw, cwd_opt.as_deref());
+        let cwd = cwd_opt.unwrap_or_default();
 
         let tool_name = raw
             .get("tool_name")
             .or_else(|| raw.get("tool"))
+            .or_else(|| raw.get("toolCall").and_then(|tc| tc.get("name")))
             .or_else(|| body.get("tool_name"))
             .and_then(|v| v.as_str())
             .unwrap_or("Tool")
@@ -480,8 +522,12 @@ impl HudBridgeHandler for BridgeRuntime {
             .and_then(|v| v.as_str())
             .map(str::to_string)
             .unwrap_or_else(|| {
-                serde_json::to_string_pretty(raw.get("tool_input").unwrap_or(raw))
-                    .unwrap_or_default()
+                serde_json::to_string_pretty(
+                    raw.get("tool_input")
+                        .or_else(|| raw.get("toolCall").and_then(|tc| tc.get("args")))
+                        .unwrap_or(raw),
+                )
+                .unwrap_or_default()
             });
 
         let now = now_ms();
@@ -869,9 +915,12 @@ impl Module for AiAgentHudModule {
             let base_dir = {
                 let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                 guard.auto_open_bubble = auto_open_bubble;
-                guard.integrations = detect_integrations(&guard.base_dir);
                 guard.base_dir.clone()
             };
+            hooks::refresh_installed_bridge_assets(&base_dir);
+            if let Ok(mut guard) = inner.lock() {
+                guard.integrations = detect_integrations(&base_dir);
+            }
 
             let (listener, port) = match bind_loopback(preferred_port).await {
                 Ok(pair) => pair,
@@ -979,5 +1028,106 @@ impl Module for AiAgentHudModule {
             let _ = fs::remove_file(&port_file);
             ctx.set_agent_mood(None);
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agy_camelcase_pretooluse_parses_session_tool_and_cwd() {
+        let payload = json!({
+            "agent": "agy",
+            "event_name": "PreToolUse",
+            "wt_session": "wt-123",
+            "raw": {
+                "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+                "workspacePaths": ["E:\\个人网站\\hanbaodesktop"],
+                "lastUserInput": "检查测试情况",
+                "toolCall": {
+                    "id": "toolu_01",
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "cargo test --workspace"
+                    }
+                }
+            }
+        });
+
+        let ev = normalize_incoming_event(&payload).expect("normalized agy event");
+        assert_eq!(ev.agent, AgentKind::Agy);
+        assert_eq!(ev.session_id, "ec33ebf9-0cba-4100-8142-c61503f6c587");
+        assert_eq!(ev.cwd.as_deref(), Some("E:\\个人网站\\hanbaodesktop"));
+        assert_eq!(ev.tool_name.as_deref(), Some("run_command"));
+        assert_eq!(ev.tool_summary.as_deref(), Some("cargo test --workspace"));
+        assert_eq!(ev.thought.as_deref(), Some("检查测试情况"));
+        assert_eq!(ev.phase, AgentPhase::ToolRunning);
+    }
+
+    #[test]
+    fn concurrent_windows_and_wt_fallback_keep_separate_sessions_and_approvals() {
+        let mut state = InnerState::default();
+
+        // 1. Claude Code window 1 (via wt_session fallback)
+        let cc1 = normalize_incoming_event(&json!({
+            "agent": "claude_code",
+            "event_name": "PreToolUse",
+            "wt_session": "win-a",
+            "raw": {
+                "cwd": "E:\\repo-a",
+                "tool_name": "Bash",
+                "tool_input": { "command": "npm test" }
+            }
+        }))
+        .unwrap();
+        state.apply_normalized_event(cc1);
+
+        // 2. Claude Code window 2 (different wt_session, same repo)
+        let cc2 = normalize_incoming_event(&json!({
+            "agent": "claude_code",
+            "event_name": "PreToolUse",
+            "wt_session": "win-b",
+            "raw": {
+                "cwd": "E:\\repo-a",
+                "tool_name": "edit_file",
+                "tool_input": { "file_path": "src/main.rs" }
+            }
+        }))
+        .unwrap();
+        state.apply_normalized_event(cc2);
+
+        // 3. agy window (camelCase conversationId)
+        let agy = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "PreToolUse",
+            "raw": {
+                "conversationId": "agy-conv-99",
+                "workspacePaths": ["E:\\repo-b"],
+                "toolCall": {
+                    "name": "run_command",
+                    "args": { "CommandLine": "cargo check" }
+                }
+            }
+        }))
+        .unwrap();
+        state.apply_normalized_event(agy);
+
+        assert_eq!(state.sessions.len(), 3);
+        assert!(state.sessions.contains_key("claude_code:wt:win-a"));
+        assert!(state.sessions.contains_key("claude_code:wt:win-b"));
+        assert!(state.sessions.contains_key("agy-conv-99"));
+
+        // Ensure cwd fallback works when both session_id and wt_session are absent
+        let cwd_only = normalize_incoming_event(&json!({
+            "agent": "codex",
+            "event_name": "PreToolUse",
+            "raw": {
+                "cwd": "E:\\repo-c",
+                "tool_name": "shell"
+            }
+        }))
+        .unwrap();
+        assert_eq!(cwd_only.session_id, "codex:cwd:E:\\repo-c");
     }
 }

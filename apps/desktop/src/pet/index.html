@@ -100,6 +100,76 @@
       background: var(--np-warn);
     }
 
+    .pet-approval-bubble {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 176px;
+      max-width: 224px;
+      padding: 6px 8px;
+      border-radius: 10px;
+      background: var(--np-island-bg);
+      color: var(--np-ink);
+      border: 1.5px solid var(--np-warn-border);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+      pointer-events: auto;
+      backdrop-filter: blur(10px);
+      font-size: 11px;
+    }
+
+    .pet-approval-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--np-warn);
+    }
+
+    .pet-approval-summary {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--np-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pet-approval-actions {
+      display: flex;
+      gap: 5px;
+      justify-content: flex-end;
+    }
+
+    .pet-approval-btn {
+      border: 1px solid var(--np-border);
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+      background: var(--np-surface);
+      color: var(--np-ink);
+      transition: transform 120ms ease, border-color 120ms ease;
+    }
+
+    .pet-approval-btn:hover {
+      transform: translateY(-1px);
+    }
+
+    .pet-approval-btn.is-allow {
+      background: var(--np-accent);
+      color: #fff;
+      border-color: var(--np-accent);
+    }
+
+    .pet-approval-btn.is-deny {
+      border-color: var(--np-warn-border);
+      color: var(--np-warn);
+    }
+
     #bot {
       position: relative;
       z-index: 8;

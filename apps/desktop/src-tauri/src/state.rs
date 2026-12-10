@@ -3,9 +3,9 @@ use hanbao_core::{
     DockEdge, OnboardingProgress, PetForm, PetIslandMode, UpdateStatusDto,
 };
 use hanbao_modules::{
-    AiQuotaModule, ClipboardShelfModule, HealthReminderModule, InputStatusModule, LivePayModule,
-    ModuleContext, ModuleEventSink, ModuleRegistry, PomodoroFocusModule, WeatherModule,
-    WirelessBatteryModule, WordCardsModule,
+    AiAgentHudModule, AiQuotaModule, ClipboardShelfModule, HealthReminderModule, InputStatusModule,
+    LivePayModule, ModuleContext, ModuleEventSink, ModuleRegistry, PomodoroFocusModule,
+    WeatherModule, WirelessBatteryModule, WordCardsModule,
 };
 use hanbao_platform::{
     clear_pet_region, compute_capsule_in_open_offset_with_capsule,
@@ -140,6 +140,7 @@ pub struct AppState {
     pub health_mod: Arc<HealthReminderModule>,
     pub battery_mod: Arc<WirelessBatteryModule>,
     pub ai_quota_mod: Arc<AiQuotaModule>,
+    pub ai_agent_hud_mod: Arc<AiAgentHudModule>,
     pub live_pay_mod: Arc<LivePayModule>,
     pub input_status_mod: Arc<InputStatusModule>,
     pub word_cards_mod: Arc<WordCardsModule>,
@@ -191,6 +192,7 @@ pub struct Phase1Handles {
     pub health_mod: Arc<HealthReminderModule>,
     pub battery_mod: Arc<WirelessBatteryModule>,
     pub ai_quota_mod: Arc<AiQuotaModule>,
+    pub ai_agent_hud_mod: Arc<AiAgentHudModule>,
     pub live_pay_mod: Arc<LivePayModule>,
     pub input_status_mod: Arc<InputStatusModule>,
     pub word_cards_mod: Arc<WordCardsModule>,
@@ -222,6 +224,7 @@ impl AppState {
             health_mod: handles.health_mod,
             battery_mod: handles.battery_mod,
             ai_quota_mod: handles.ai_quota_mod,
+            ai_agent_hud_mod: handles.ai_agent_hud_mod,
             live_pay_mod: handles.live_pay_mod,
             input_status_mod: handles.input_status_mod,
             word_cards_mod: handles.word_cards_mod,

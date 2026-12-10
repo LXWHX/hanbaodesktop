@@ -1,3 +1,4 @@
+pub mod ai_agent_hud;
 pub mod ai_quota;
 pub mod clipboard_shelf_mod;
 pub mod health_reminder_mod;
@@ -14,6 +15,7 @@ pub mod wireless_battery;
 pub mod wireless_battery_mod;
 pub mod word_cards_mod;
 
+pub use ai_agent_hud::AiAgentHudModule;
 pub use ai_quota::AiQuotaModule;
 pub use clipboard_shelf_mod::ClipboardShelfModule;
 pub use health_reminder_mod::HealthReminderModule;

@@ -5,9 +5,9 @@ mod updater;
 
 use hanbao_core::AppEvent;
 use hanbao_modules::{
-    placeholder_manifests, AiQuotaModule, ClipboardShelfModule, HealthReminderModule,
-    InputStatusModule, LivePayModule, ModuleRegistry, PomodoroFocusModule, SysinfoModule,
-    WeatherModule, WirelessBatteryModule, WordCardsModule,
+    placeholder_manifests, AiAgentHudModule, AiQuotaModule, ClipboardShelfModule,
+    HealthReminderModule, InputStatusModule, LivePayModule, ModuleRegistry, PomodoroFocusModule,
+    SysinfoModule, WeatherModule, WirelessBatteryModule, WordCardsModule,
 };
 use hanbao_platform::{
     clear_pet_region, configure_pet_window, cursor_screen_physical, get_window_physical_rect,
@@ -42,6 +42,7 @@ pub fn run() {
     let battery_mod = Arc::new(WirelessBatteryModule::new());
     battery_mod.set_low_threshold(config.battery_widget.low_battery_threshold);
     let ai_quota_mod = Arc::new(AiQuotaModule::new(Some(storage.dir().to_path_buf())));
+    let ai_agent_hud_mod = Arc::new(AiAgentHudModule::new(Some(storage.dir().to_path_buf())));
     let live_pay_mod = Arc::new(LivePayModule::new());
     let input_status_mod = Arc::new(InputStatusModule::new());
     let word_cards_mod = Arc::new(WordCardsModule::new(Some(storage.dir().to_path_buf())));
@@ -53,6 +54,7 @@ pub fn run() {
     registry.register(pomodoro_mod.clone());
     registry.register(health_mod.clone());
     registry.register(ai_quota_mod.clone());
+    registry.register(ai_agent_hud_mod.clone());
     registry.register(live_pay_mod.clone());
     registry.register(input_status_mod.clone());
     registry.register(word_cards_mod.clone());
@@ -67,6 +69,7 @@ pub fn run() {
         health_mod,
         battery_mod,
         ai_quota_mod,
+        ai_agent_hud_mod,
         live_pay_mod,
         input_status_mod,
         word_cards_mod,
@@ -153,6 +156,7 @@ pub fn run() {
             commands::ai_quota_remove_account,
             commands::ai_quota_reorder_accounts,
             commands::ai_quota_select_account,
+            commands::ai_agent_hud_action,
             commands::live_pay_action,
             commands::input_status_action,
             commands::word_cards_action,

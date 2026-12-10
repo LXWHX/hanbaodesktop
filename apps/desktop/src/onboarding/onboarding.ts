@@ -21,6 +21,7 @@ import {
 import { applyBurgerTheme, getUiTheme, setUiTheme, subscribeUiTheme } from "../shared/theme";
 import {
   PALETTES,
+  type AiAgentHudPayload,
   type AiQuotaAccountDto,
   type AiQuotaDiscoveredDto,
   type AiQuotaPayload,
@@ -64,6 +65,7 @@ type SettingsSectionId =
   | "health-reminder"
   | "clipboard-shelf"
   | "ai-quota"
+  | "ai-agent-hud"
   | "live-pay"
   | "word-cards"
   | "about";
@@ -114,6 +116,12 @@ const FEATURE_META: Record<string, SidebarItem> = {
     label: "AI 额度",
     iconName: "spark",
     moduleId: "ai-quota",
+  },
+  "ai-agent-hud": {
+    id: "ai-agent-hud",
+    label: "AI Agent 联动",
+    iconName: "spark",
+    moduleId: "ai-agent-hud",
   },
   "live-pay": {
     id: "live-pay",
@@ -254,6 +262,7 @@ function getOrderedFeatureIds(): string[] {
     "health-reminder",
     "clipboard-shelf",
     "ai-quota",
+    "ai-agent-hud",
     "live-pay",
     "word-cards",
   ];
@@ -3757,6 +3766,138 @@ function renderSettingsMain() {
     return;
   }
 
+  if (activeSection === "ai-agent-hud") {
+    const mod = modMap.get("ai-agent-hud");
+    if (!mod) return;
+    const saved = (snapshot.config.modules["ai-agent-hud"]?.settings ?? {}) as Partial<{
+      auto_open_bubble: boolean;
+    }>;
+    const hud = (snapshot.module_data["ai-agent-hud"] ?? mod.last_data) as AiAgentHudPayload | undefined;
+    const integrations = hud?.integrations ?? [];
+    const autoBubble = saved.auto_open_bubble ?? hud?.auto_open_bubble ?? true;
+    const portInfo = hud?.server_running
+      ? `正在监听 127.0.0.1:${hud.server_port}`
+      : mod.enabled
+        ? "正在启动本地桥接服务…"
+        : "模块未开启（零后台占用）";
+
+    settingsMain.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2 class="sec-page-title">AI Agent 联动</h2>
+        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(portInfo)}</span>
+      </div>
+      ${renderFeatureHeaderCard(mod, "spark")}
+      ${mod.enabled ? "" : renderModuleDisabledHint("AI Agent 联动")}
+
+      <div class="sec-label">联动方式与气泡行为</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">收到审批请求时自动在汉堡头顶弹出审批气泡</div>
+            <div class="sec-row-desc">关闭后仍可在灵动岛卡片中查看并处理待审批操作</div>
+          </div>
+          ${switchHtml("agent-hud-auto-bubble", autoBubble, autoBubble ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">测试与联调（验证宠物表情与审批气泡）</div>
+            <div class="sec-row-desc">模拟思考、文件写入、待审批弹窗与任务完成反馈，不修改本地配置</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="np-btn mini" data-agent-sim="thinking">测试思考</button>
+            <button type="button" class="np-btn mini" data-agent-sim="tool">测试工具</button>
+            <button type="button" class="np-btn mini is-primary" data-agent-sim="approval">测试审批气泡</button>
+            <button type="button" class="np-btn mini" data-agent-sim="complete">测试完成</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-label" style="display:flex;align-items:center;justify-content:space-between">
+        <span>本地 CLI / IDE 钩子接入（共 ${integrations.length} 项）</span>
+        <div style="display:flex;gap:6px">
+          <button type="button" id="btn-agent-install-detected" class="np-btn mini is-primary">一键接入已检测</button>
+          <button type="button" id="btn-agent-refresh-int" class="np-btn mini">${icon("refresh", 12)} 重新检测</button>
+        </div>
+      </div>
+      <div class="sec-card">
+        ${integrations
+          .map(
+            (item) => `
+              <div class="sec-row">
+                <div style="min-width:0;flex:1">
+                  <div class="sec-row-title" style="display:flex;align-items:center;gap:8px">
+                    <span>${escapeHtml(item.label)}</span>
+                    <span class="np-mono" style="font-size:10px;padding:1px 6px;border-radius:999px;background:${item.hook_installed ? "var(--np-accent-soft)" : "var(--np-surface-alt)"};color:${item.hook_installed ? "var(--np-accent)" : "var(--np-ink-subtle)"}">${item.hook_installed ? "已安装钩子" : item.detected ? "已检测到环境" : "未检测到目录"}</span>
+                  </div>
+                  <div class="sec-row-desc np-mono" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.mode)} · ${escapeHtml(item.config_path)}</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-shrink:0">
+                  <button type="button" class="np-btn mini${item.hook_installed ? "" : " is-primary"}" data-agent-hook-act="${item.hook_installed ? "uninstall_hook" : "install_hook"}" data-agent-id="${escapeHtml(item.agent)}">${item.hook_installed ? "卸载钩子" : "安装钩子"}</button>
+                </div>
+              </div>`
+          )
+          .join("")}
+      </div>
+      <div class="sec-hint" style="margin-top:8px">说明：智谱 Coding Plan（GLM）若运行在 Claude Code / OpenCode / Cursor / Qwen Code 中，接入对应工具即可自动联动；豆包办公桌面端暂未开放本地 Hook 接口，字节系 IDE 已内置 Trae 支持。</div>
+    `;
+
+    bindFeatureHeaderToggle("ai-agent-hud");
+    settingsMain.querySelector<HTMLButtonElement>("#agent-hud-auto-bubble")?.addEventListener("click", () => {
+      const next = !autoBubble;
+      const curMod = snapshot!.config.modules["ai-agent-hud"] ?? { enabled: mod.enabled, settings: {} };
+      const nextSettings = { ...curMod.settings, auto_open_bubble: next };
+      curMod.settings = nextSettings;
+      snapshot!.config.modules["ai-agent-hud"] = curMod;
+      void invoke("set_module_settings", { moduleId: "ai-agent-hud", settings: nextSettings });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#btn-agent-install-detected")?.addEventListener("click", async () => {
+      try {
+        const res = (await invoke("ai_agent_hud_action", {
+          action: "install_detected_hooks",
+          payload: {},
+        })) as { message?: string };
+        showToast(res?.message || "操作完成");
+      } catch (err) {
+        showToast(`操作失败: ${String(err)}`);
+      }
+    });
+    settingsMain.querySelector("#btn-agent-refresh-int")?.addEventListener("click", async () => {
+      await invoke("ai_agent_hud_action", { action: "refresh_integrations", payload: {} });
+      showToast("已刷新本地 Agent 集成状态");
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-agent-hook-act]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const act = btn.dataset.agentHookAct;
+        const agent = btn.dataset.agentId;
+        if (!act || !agent) return;
+        try {
+          const res = (await invoke("ai_agent_hud_action", {
+            action: act,
+            payload: { agent },
+          })) as { message?: string };
+          showToast(res?.message || "操作完成");
+        } catch (err) {
+          showToast(`操作失败: ${String(err)}`);
+        }
+      });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-agent-sim]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const kind = btn.dataset.agentSim || "thinking";
+        if (!mod.enabled) {
+          showToast("请先开启上方「AI Agent 联动」开关");
+          return;
+        }
+        await invoke("ai_agent_hud_action", {
+          action: "simulate",
+          payload: { kind, agent: "claude_code" },
+        });
+      });
+    });
+    return;
+  }
+
   if (activeSection === "live-pay") {
     const mod = modMap.get("live-pay");
     if (!mod) return;
@@ -4349,6 +4490,7 @@ function applyTargetFromParams(step?: number, section?: string) {
       "health-reminder",
       "clipboard-shelf",
       "ai-quota",
+      "ai-agent-hud",
       "live-pay",
       "word-cards",
       "about",
@@ -4414,6 +4556,12 @@ function handleEvent(ev: AppEvent) {
         activeSection === "ai-quota" &&
         !aiAddOpen &&
         !(document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement)
+      ) {
+        renderSettingsMain();
+      } else if (
+        ev.payload.module_id === "ai-agent-hud" &&
+        !isWizardMode() &&
+        activeSection === "ai-agent-hud"
       ) {
         renderSettingsMain();
       } else if (

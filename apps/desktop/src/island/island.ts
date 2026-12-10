@@ -7,6 +7,7 @@ import { renderJapaneseWordHtml, romajiToHiragana } from "../shared/romaji";
 import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
 import { speakWordText } from "../shared/tts";
 import {
+  type AiAgentHudPayload,
   type AiQuotaAccountDto,
   type AiQuotaPayload,
   type AiQuotaWindowDto,
@@ -1159,6 +1160,34 @@ function updateCapsuleClockAndChips() {
             moduleId: mod.manifest.id,
             iconName: "book",
             text: isSide ? wc.current.word.slice(0, 6) : wc.current.word,
+          });
+        }
+        break;
+      }
+
+      case "ai-agent-hud": {
+        const hud = state.module_data["ai-agent-hud"] as AiAgentHudPayload | undefined;
+        const aprCount = hud?.pending_approvals?.length ?? 0;
+        const activeSess = (hud?.sessions ?? []).find(
+          (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
+        );
+        if (aprCount > 0) {
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "spark",
+            text: isSide ? `审批${aprCount}` : `待审批 ${aprCount}`,
+            highlight: true,
+          });
+        } else if (activeSess) {
+          const shortAgent = agentShortLabel(activeSess.agent);
+          const label = activeSess.active_tool
+            ? `${shortAgent}·${activeSess.active_tool}`
+            : `${shortAgent}·${activeSess.phase === "searching" ? "检索" : "思考"}`;
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "spark",
+            text: label.slice(0, isSide ? 8 : 14),
+            highlight: true,
           });
         }
         break;
@@ -3684,6 +3713,238 @@ function renderAiQuotaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
   });
 }
 
+function agentShortLabel(agent: string): string {
+  switch (agent) {
+    case "claude_code":
+      return "CC";
+    case "codex":
+      return "CDX";
+    case "agy":
+      return "AGY";
+    case "opencode":
+      return "OC";
+    case "workbuddy":
+      return "WB";
+    case "codebuddy":
+      return "CB";
+    case "deepseek_harness":
+      return "DSH";
+    case "cursor":
+      return "CUR";
+    case "gemini_cli":
+      return "GEM";
+    case "qwen_code":
+      return "QWN";
+    case "trae":
+      return "TRE";
+    default:
+      return "AI";
+  }
+}
+
+function agentDisplayLabel(agent: string): string {
+  switch (agent) {
+    case "claude_code":
+      return "Claude Code";
+    case "codex":
+      return "Codex";
+    case "agy":
+      return "agy";
+    case "opencode":
+      return "OpenCode";
+    case "workbuddy":
+      return "WorkBuddy";
+    case "codebuddy":
+      return "CodeBuddy";
+    case "deepseek_harness":
+      return "DeepSeek Harness";
+    case "cursor":
+      return "Cursor";
+    case "gemini_cli":
+      return "Gemini CLI";
+    case "qwen_code":
+      return "Qwen Code";
+    case "trae":
+      return "Trae";
+    default:
+      return "Agent";
+  }
+}
+
+function agentPhaseLabel(phase: string): string {
+  switch (phase) {
+    case "thinking":
+      return "思考中";
+    case "searching":
+      return "检索中";
+    case "tool_running":
+      return "工具执行";
+    case "waiting_approval":
+      return "待审批";
+    case "completed":
+      return "已完成";
+    case "error":
+      return "异常";
+    default:
+      return "空闲";
+  }
+}
+
+function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: boolean) {
+  const data = (state?.module_data["ai-agent-hud"] ?? mod.last_data) as AiAgentHudPayload | undefined;
+  const approvals = data?.pending_approvals ?? [];
+  const sessions = data?.sessions ?? [];
+  const integrations = data?.integrations ?? [];
+  const portText = data?.server_running ? `127.0.0.1:${data.server_port}` : "未监听";
+
+  const approvalsHtml =
+    approvals.length > 0
+      ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px">
+          ${approvals
+            .map(
+              (a) => `
+              <div style="border:1.5px solid var(--np-warn-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:5px">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span class="np-mono" style="font-size:11px;font-weight:700;color:var(--np-warn)">${escapeHtml(agentDisplayLabel(a.agent))} · ${escapeHtml(a.tool_name)}</span>
+                  <span class="np-mono muted" style="font-size:10px">等待确认</span>
+                </div>
+                <div class="np-mono" style="font-size:11px;word-break:break-all;color:var(--np-ink)">${escapeHtml(a.summary)}</div>
+                ${
+                  a.detail && a.detail !== a.summary
+                    ? `<div class="np-mono muted" style="font-size:10px;max-height:42px;overflow:hidden;word-break:break-all">${escapeHtml(a.detail)}</div>`
+                    : ""
+                }
+                <div style="display:flex;gap:6px;justify-content:flex-end">
+                  <button type="button" class="np-btn mini" data-agent-deny="${escapeHtml(a.approval_id)}" style="border-color:var(--np-warn-border);color:var(--np-warn)">拒绝</button>
+                  <button type="button" class="np-btn mini is-primary" data-agent-approve="${escapeHtml(a.approval_id)}">允许执行</button>
+                </div>
+              </div>`
+            )
+            .join("")}
+        </div>`
+      : "";
+
+  const sessionsHtml =
+    sessions.length > 0
+      ? `<div style="display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto">
+          ${sessions
+            .map((s) => {
+              const isActive =
+                s.phase === "thinking" ||
+                s.phase === "searching" ||
+                s.phase === "tool_running" ||
+                s.phase === "waiting_approval";
+              const recent = (s.recent_tools ?? []).slice(0, 4);
+              return `
+                <div style="border:1px solid var(--np-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:4px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <div style="display:flex;align-items:center;gap:6px;min-width:0">
+                      <span class="np-mono" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:var(--np-accent-soft);color:var(--np-accent)">${escapeHtml(agentDisplayLabel(s.agent))}</span>
+                      <span style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(s.title)}</span>
+                    </div>
+                    <span class="np-mono" style="font-size:10px;color:${isActive ? "var(--np-accent)" : "var(--np-ink-subtle)"}">${escapeHtml(agentPhaseLabel(s.phase))}</span>
+                  </div>
+                  ${
+                    s.active_tool
+                      ? `<div class="np-mono" style="font-size:11px;color:var(--np-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">⚙ ${escapeHtml(s.active_tool)}${s.active_tool_summary ? ` · ${escapeHtml(s.active_tool_summary)}` : ""}</div>`
+                      : s.current_thought
+                        ? `<div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(s.current_thought)}</div>`
+                        : ""
+                  }
+                  ${
+                    recent.length > 0
+                      ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:2px">
+                          ${recent
+                            .map(
+                              (t) =>
+                                `<span class="np-mono" style="font-size:9.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--np-border);color:var(--np-ink-subtle)">${escapeHtml(t.tool_name)}</span>`
+                            )
+                            .join("")}
+                        </div>`
+                      : ""
+                  }
+                </div>`;
+            })
+            .join("")}
+        </div>`
+      : `<div style="border:1px dashed var(--np-border);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:8px">
+          <div class="muted" style="font-size:11px">暂无活动会话。接入以下任意 Agent 的钩子后，思考、工具调用与审批会自动同步到此处与汉堡气泡：</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;max-height:132px;overflow-y:auto;padding-right:2px">
+            ${integrations
+              .map(
+                (item) => `
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border:1px solid var(--np-border);border-radius:8px;background:var(--np-surface)">
+                    <div style="min-width:0">
+                      <div style="font-size:11px;font-weight:700">${escapeHtml(item.label)}</div>
+                      <div class="np-mono muted" style="font-size:9.5px">${item.hook_installed ? "已接管" : item.detected ? "已检测到" : "未检测到"}</div>
+                    </div>
+                    <button type="button" class="np-btn mini${item.hook_installed ? "" : " is-primary"}" data-agent-hook-toggle="${escapeHtml(item.agent)}" data-installed="${item.hook_installed ? "1" : "0"}">${item.hook_installed ? "已接入" : "接入"}</button>
+                  </div>`
+              )
+              .join("")}
+          </div>
+          <div style="display:flex;justify-content:flex-end">
+            <button type="button" id="btn-agent-sim" class="np-btn mini">模拟一次审批气泡</button>
+          </div>
+        </div>`;
+
+  card.innerHTML = `
+    <div class="card-head">
+      <div class="card-title"><span class="np-icon">${icon("spark", 14)}</span>AI Agent 过程与审批</div>
+      <div style="display:flex;align-items:center;gap:6px">
+        <span class="np-mono muted" style="font-size:10px">${escapeHtml(portText)}</span>
+        <button type="button" id="btn-agent-clear" class="np-btn mini" title="清空会话记录">清空</button>
+        <button type="button" id="btn-agent-cfg" class="np-btn mini" title="配置 Agent 钩子">钩子</button>
+      </div>
+    </div>
+    ${approvalsHtml}
+    ${sessionsHtml}
+  `;
+
+  card.querySelectorAll<HTMLButtonElement>("[data-agent-approve]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.agentApprove;
+      if (id) {
+        void invoke("ai_agent_hud_action", { action: "approve", payload: { approval_id: id } });
+      }
+    });
+  });
+  card.querySelectorAll<HTMLButtonElement>("[data-agent-deny]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.agentDeny;
+      if (id) {
+        void invoke("ai_agent_hud_action", { action: "deny", payload: { approval_id: id } });
+      }
+    });
+  });
+  card.querySelectorAll<HTMLButtonElement>("[data-agent-hook-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const agent = btn.dataset.agentHookToggle;
+      const installed = btn.dataset.installed === "1";
+      if (agent) {
+        void invoke("ai_agent_hud_action", {
+          action: installed ? "uninstall_hook" : "install_hook",
+          payload: { agent },
+        });
+      }
+    });
+  });
+  card.querySelector("#btn-agent-sim")?.addEventListener("click", () => {
+    void invoke("ai_agent_hud_action", {
+      action: "simulate",
+      payload: { kind: "approval", agent: "claude_code" },
+    });
+  });
+  card.querySelector("#btn-agent-clear")?.addEventListener("click", () => {
+    void invoke("ai_agent_hud_action", { action: "clear_sessions", payload: {} });
+  });
+  card.querySelector("#btn-agent-cfg")?.addEventListener("click", () => {
+    pinnedOpen = false;
+    updateHeaderButtonIcons();
+    void invoke("open_onboarding", { step: 2, section: "ai-agent-hud" });
+  });
+}
+
 /* ================================================================
    CARD ROUTING & PAGER FOOTER
    ================================================================ */
@@ -3765,6 +4026,7 @@ function moduleTabIcon(moduleId: string): IconName {
     case "clipboard-shelf":
       return "clipboard";
     case "ai-quota":
+    case "ai-agent-hud":
       return "spark";
     case "live-pay":
       return "wallet";
@@ -4839,6 +5101,9 @@ function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean)
     case "ai-quota":
       renderAiQuotaCard(card, mod, fullPage);
       break;
+    case "ai-agent-hud":
+      renderAiAgentHudCard(card, mod, fullPage);
+      break;
     case "live-pay":
       renderLivePayCard(card, mod, fullPage);
       break;
@@ -5168,6 +5433,7 @@ const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   "pomodoro-focus": 252,
   "health-reminder": 252,
   "ai-quota": 286,
+  "ai-agent-hud": 340,
   "live-pay": 296,
   "word-cards": 410,
 };

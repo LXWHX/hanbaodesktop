@@ -602,6 +602,145 @@ pub struct WordCardsPayload {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    #[default]
+    ClaudeCode,
+    Codex,
+    Agy,
+    Opencode,
+    Workbuddy,
+    Codebuddy,
+    DeepseekHarness,
+    Cursor,
+    GeminiCli,
+    QwenCode,
+    Trae,
+    Custom,
+}
+
+impl AgentKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "claude_code",
+            AgentKind::Codex => "codex",
+            AgentKind::Agy => "agy",
+            AgentKind::Opencode => "opencode",
+            AgentKind::Workbuddy => "workbuddy",
+            AgentKind::Codebuddy => "codebuddy",
+            AgentKind::DeepseekHarness => "deepseek_harness",
+            AgentKind::Cursor => "cursor",
+            AgentKind::GeminiCli => "gemini_cli",
+            AgentKind::QwenCode => "qwen_code",
+            AgentKind::Trae => "trae",
+            AgentKind::Custom => "custom",
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "Claude Code",
+            AgentKind::Codex => "Codex",
+            AgentKind::Agy => "agy",
+            AgentKind::Opencode => "OpenCode",
+            AgentKind::Workbuddy => "WorkBuddy",
+            AgentKind::Codebuddy => "CodeBuddy",
+            AgentKind::DeepseekHarness => "DeepSeek Harness",
+            AgentKind::Cursor => "Cursor",
+            AgentKind::GeminiCli => "Gemini CLI",
+            AgentKind::QwenCode => "Qwen Code",
+            AgentKind::Trae => "Trae",
+            AgentKind::Custom => "Agent",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPhase {
+    #[default]
+    Idle,
+    Thinking,
+    Searching,
+    ToolRunning,
+    WaitingApproval,
+    Completed,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentToolEventDto {
+    pub id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub summary: String,
+    pub status: String,
+    pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentSessionDto {
+    pub session_id: String,
+    pub agent: AgentKind,
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    pub phase: AgentPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_thought: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool_summary: Option<String>,
+    #[serde(default)]
+    pub recent_tools: Vec<AgentToolEventDto>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentApprovalDto {
+    pub approval_id: String,
+    pub session_id: String,
+    pub agent: AgentKind,
+    pub tool_name: String,
+    pub summary: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub cwd: String,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentIntegrationStatusDto {
+    pub agent: AgentKind,
+    pub label: String,
+    pub detected: bool,
+    pub hook_installed: bool,
+    pub config_path: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiAgentHudPayload {
+    pub server_port: u16,
+    pub server_running: bool,
+    #[serde(default)]
+    pub sessions: Vec<AgentSessionDto>,
+    #[serde(default)]
+    pub pending_approvals: Vec<AgentApprovalDto>,
+    #[serde(default)]
+    pub integrations: Vec<AgentIntegrationStatusDto>,
+    pub total_tools_today: u32,
+    pub total_approvals_today: u32,
+    pub auto_open_bubble: bool,
+    pub updated_at_ms: u64,
+}
+
 fn default_serving_ml() -> u32 {
     250
 }

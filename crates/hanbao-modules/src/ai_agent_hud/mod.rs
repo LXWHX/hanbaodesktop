@@ -1,0 +1,983 @@
+pub mod hooks;
+pub mod server;
+pub mod watchers;
+
+use crate::ai_quota::common::{atomic_write_bytes, now_ms};
+use crate::registry::{BoxModuleFuture, Module, ModuleContext};
+use hanbao_core::{
+    AgentApprovalDto, AgentIntegrationStatusDto, AgentKind, AgentPhase, AgentSessionDto,
+    AgentToolEventDto, AiAgentHudPayload, ModuleCategory, ModuleManifest,
+};
+use hooks::{
+    detect_integrations, install_detected_hooks, install_hook, port_file_path, uninstall_hook,
+};
+use serde_json::{json, Value};
+use server::{bind_loopback, run_http_server, ApprovalDecision, HudBridgeHandler};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+use watchers::{classify_tool_phase, truncate_text, NormalizedAgentEvent, PassiveLogTailer};
+
+const DEFAULT_HUD_PORT: u16 = 19385;
+const APPROVAL_TTL_MS: u64 = 115_000;
+const SESSION_IDLE_MS: u64 = 25_000;
+const SESSION_PRUNE_MS: u64 = 20 * 60 * 1000;
+const MAX_SESSIONS: usize = 8;
+const MAX_TOOLS_PER_SESSION: usize = 8;
+
+#[derive(Debug, Default)]
+struct InnerState {
+    base_dir: PathBuf,
+    server_port: u16,
+    server_running: bool,
+    sessions: HashMap<String, AgentSessionDto>,
+    pending_approvals: Vec<AgentApprovalDto>,
+    integrations: Vec<AgentIntegrationStatusDto>,
+    total_tools_today: u32,
+    total_approvals_today: u32,
+    auto_open_bubble: bool,
+    seq_counter: u64,
+}
+
+impl InnerState {
+    fn next_id(&mut self, prefix: &str) -> String {
+        self.seq_counter = self.seq_counter.saturating_add(1);
+        format!("{prefix}-{}-{}", now_ms(), self.seq_counter)
+    }
+
+    fn build_payload(&self) -> AiAgentHudPayload {
+        let mut sessions: Vec<AgentSessionDto> = self.sessions.values().cloned().collect();
+        sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        AiAgentHudPayload {
+            server_port: self.server_port,
+            server_running: self.server_running,
+            sessions,
+            pending_approvals: self.pending_approvals.clone(),
+            integrations: self.integrations.clone(),
+            total_tools_today: self.total_tools_today,
+            total_approvals_today: self.total_approvals_today,
+            auto_open_bubble: self.auto_open_bubble,
+            updated_at_ms: now_ms(),
+        }
+    }
+
+    fn resolve_pet_mood(&self) -> Option<&'static str> {
+        if !self.pending_approvals.is_empty() {
+            return Some("notifying");
+        }
+        let mut best_rank = 0u8;
+        let mut best_mood: Option<&'static str> = None;
+        for sess in self.sessions.values() {
+            let (rank, mood) = match sess.phase {
+                AgentPhase::WaitingApproval => (5, Some("notifying")),
+                AgentPhase::ToolRunning => {
+                    let is_write = sess
+                        .active_tool
+                        .as_deref()
+                        .map(is_write_tool)
+                        .unwrap_or(false);
+                    (4, Some(if is_write { "writing" } else { "working" }))
+                }
+                AgentPhase::Searching => (3, Some("searching")),
+                AgentPhase::Thinking => (2, Some("thinking")),
+                AgentPhase::Idle | AgentPhase::Completed | AgentPhase::Error => (0, None),
+            };
+            if rank > best_rank {
+                best_rank = rank;
+                best_mood = mood;
+            }
+        }
+        best_mood
+    }
+
+    fn apply_normalized_event(&mut self, ev: NormalizedAgentEvent) -> Option<&'static str> {
+        let now = ev.timestamp_ms;
+        let mut transient_mood: Option<&'static str> = None;
+        let key = ev.session_id.clone();
+
+        let fallback_title = ev
+            .cwd
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ev.agent.display_name().to_string());
+
+        let tool_id = ev.tool_id.clone().unwrap_or_else(|| {
+            self.seq_counter = self.seq_counter.saturating_add(1);
+            format!("tool-{}", self.seq_counter)
+        });
+
+        let sess = self.sessions.entry(key.clone()).or_insert_with(|| AgentSessionDto {
+            session_id: key.clone(),
+            agent: ev.agent,
+            title: ev.title.clone().unwrap_or(fallback_title),
+            cwd: ev.cwd.clone().unwrap_or_default(),
+            phase: ev.phase,
+            current_thought: None,
+            active_tool: None,
+            active_tool_summary: None,
+            recent_tools: Vec::new(),
+            updated_at_ms: now,
+        });
+
+        if let Some(t) = ev.title.filter(|s| !s.trim().is_empty()) {
+            sess.title = t;
+        }
+        if let Some(c) = ev.cwd.filter(|s| !s.trim().is_empty()) {
+            sess.cwd = c;
+        }
+        sess.phase = ev.phase;
+        sess.updated_at_ms = now;
+
+        if let Some(thought) = ev.thought {
+            sess.current_thought = Some(thought);
+        }
+
+        match ev.phase {
+            AgentPhase::ToolRunning | AgentPhase::Searching => {
+                if let Some(ref tool_name) = ev.tool_name {
+                    sess.active_tool = Some(tool_name.clone());
+                    sess.active_tool_summary = ev.tool_summary.clone();
+                    self.total_tools_today = self.total_tools_today.saturating_add(1);
+                    sess.recent_tools.insert(
+                        0,
+                        AgentToolEventDto {
+                            id: tool_id,
+                            tool_name: tool_name.clone(),
+                            summary: ev.tool_summary.unwrap_or_default(),
+                            status: ev.tool_status.unwrap_or_else(|| "running".to_string()),
+                            started_at_ms: now,
+                            finished_at_ms: None,
+                        },
+                    );
+                    if sess.recent_tools.len() > MAX_TOOLS_PER_SESSION {
+                        sess.recent_tools.truncate(MAX_TOOLS_PER_SESSION);
+                    }
+                }
+            }
+            AgentPhase::Completed => {
+                sess.active_tool = None;
+                sess.active_tool_summary = None;
+                if let Some(last) = sess.recent_tools.first_mut() {
+                    if last.finished_at_ms.is_none() {
+                        last.status = "done".to_string();
+                        last.finished_at_ms = Some(now);
+                    }
+                }
+                transient_mood = Some("celebrate");
+            }
+            AgentPhase::Error => {
+                sess.active_tool = None;
+                sess.active_tool_summary = None;
+                if let Some(last) = sess.recent_tools.first_mut() {
+                    if last.finished_at_ms.is_none() {
+                        last.status = "error".to_string();
+                        last.finished_at_ms = Some(now);
+                    }
+                }
+                transient_mood = Some("fail");
+            }
+            AgentPhase::Thinking => {
+                if ev.tool_status.as_deref() == Some("done") {
+                    sess.active_tool = None;
+                    sess.active_tool_summary = None;
+                    if let Some(last) = sess.recent_tools.first_mut() {
+                        if last.finished_at_ms.is_none() {
+                            last.status = "done".to_string();
+                            last.finished_at_ms = Some(now);
+                        }
+                    }
+                }
+            }
+            AgentPhase::Idle | AgentPhase::WaitingApproval => {}
+        }
+
+        // Keep session count bounded
+        if self.sessions.len() > MAX_SESSIONS {
+            let mut entries: Vec<(String, u64)> = self
+                .sessions
+                .iter()
+                .map(|(k, s)| (k.clone(), s.updated_at_ms))
+                .collect();
+            entries.sort_by_key(|(_, ts)| *ts);
+            let drop_count = entries.len().saturating_sub(MAX_SESSIONS);
+            for (k, _) in entries.into_iter().take(drop_count) {
+                self.sessions.remove(&k);
+            }
+        }
+
+        transient_mood
+    }
+}
+
+fn default_base_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(|ad| PathBuf::from(ad).join("hanbao"))
+        .unwrap_or_else(|| std::env::temp_dir().join("hanbao"))
+}
+
+fn is_write_tool(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("write")
+        || lower.contains("edit")
+        || lower.contains("replace")
+        || lower.contains("patch")
+        || lower.contains("create")
+        || lower.contains("apply")
+}
+
+fn parse_agent_kind(raw: Option<&str>) -> AgentKind {
+    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude_code" | "claudecode" => AgentKind::ClaudeCode,
+        "codex" => AgentKind::Codex,
+        "agy" | "antigravity" => AgentKind::Agy,
+        "opencode" | "open_code" => AgentKind::Opencode,
+        "workbuddy" | "work_buddy" => AgentKind::Workbuddy,
+        "codebuddy" | "code_buddy" => AgentKind::Codebuddy,
+        "deepseek_harness" | "deepseek-harness" | "dsh" => AgentKind::DeepseekHarness,
+        "cursor" => AgentKind::Cursor,
+        "gemini_cli" | "gemini-cli" | "gemini" => AgentKind::GeminiCli,
+        "qwen_code" | "qwen-code" | "qwen" => AgentKind::QwenCode,
+        "trae" => AgentKind::Trae,
+        _ => AgentKind::Custom,
+    }
+}
+
+fn extract_tool_summary(raw: &Value) -> String {
+    let input = raw.get("tool_input").or_else(|| raw.get("input")).unwrap_or(raw);
+    if let Some(cmd) = input.get("command").or_else(|| input.get("CommandLine")).and_then(|v| v.as_str()) {
+        return truncate_text(cmd, 80);
+    }
+    if let Some(path) = input
+        .get("file_path")
+        .or_else(|| input.get("path"))
+        .or_else(|| input.get("TargetFile"))
+        .or_else(|| input.get("Path"))
+        .and_then(|v| v.as_str())
+    {
+        return truncate_text(path, 80);
+    }
+    if let Some(q) = input.get("query").or_else(|| input.get("pattern")).and_then(|v| v.as_str()) {
+        return truncate_text(q, 80);
+    }
+    if let Some(s) = raw.get("summary").and_then(|v| v.as_str()) {
+        return truncate_text(s, 80);
+    }
+    String::new()
+}
+
+fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
+    let agent = parse_agent_kind(body.get("agent").and_then(|v| v.as_str()));
+    let event_name = body
+        .get("event_name")
+        .or_else(|| body.get("event"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let raw = body.get("raw").unwrap_or(body);
+
+    let session_id = raw
+        .get("session_id")
+        .or_else(|| raw.get("conversation_id"))
+        .or_else(|| body.get("session_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| agent.as_str())
+        .to_string();
+
+    let cwd = raw
+        .get("cwd")
+        .or_else(|| raw.get("workspace"))
+        .or_else(|| body.get("cwd"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let title = raw
+        .get("title")
+        .or_else(|| body.get("title"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let tool_name = raw
+        .get("tool_name")
+        .or_else(|| raw.get("tool"))
+        .or_else(|| body.get("tool_name"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
+    let summary = {
+        let s = extract_tool_summary(raw);
+        if s.is_empty() {
+            body.get("summary")
+                .and_then(|v| v.as_str())
+                .map(|x| truncate_text(x, 80))
+        } else {
+            Some(s)
+        }
+    };
+
+    let thought = raw
+        .get("prompt")
+        .or_else(|| raw.get("thought"))
+        .or_else(|| body.get("thought"))
+        .and_then(|v| v.as_str())
+        .map(|s| truncate_text(s, 96));
+
+    let lower_ev = event_name.to_ascii_lowercase();
+    let (phase, tool_status) = if let Some(explicit_phase) = body.get("phase").and_then(|v| v.as_str()) {
+        let p = match explicit_phase {
+            "thinking" => AgentPhase::Thinking,
+            "searching" => AgentPhase::Searching,
+            "tool_running" => AgentPhase::ToolRunning,
+            "waiting_approval" => AgentPhase::WaitingApproval,
+            "completed" => AgentPhase::Completed,
+            "error" => AgentPhase::Error,
+            _ => AgentPhase::Idle,
+        };
+        (p, None)
+    } else if lower_ev.contains("pretooluse")
+        || lower_ev == "pre_tool_use"
+        || lower_ev == "beforetool"
+        || lower_ev == "beforeshellexecution"
+    {
+        let p = tool_name
+            .as_deref()
+            .map(classify_tool_phase)
+            .unwrap_or(AgentPhase::ToolRunning);
+        (p, Some("running".to_string()))
+    } else if lower_ev.contains("posttooluse")
+        || lower_ev == "post_tool_use"
+        || lower_ev == "aftertool"
+    {
+        (AgentPhase::Thinking, Some("done".to_string()))
+    } else if lower_ev.contains("stop")
+        || lower_ev.contains("complete")
+        || lower_ev == "session.idle"
+        || lower_ev == "sessionend"
+        || lower_ev == "sessionstop"
+    {
+        (AgentPhase::Completed, Some("done".to_string()))
+    } else if lower_ev.contains("error") || lower_ev.contains("fail") {
+        (AgentPhase::Error, Some("error".to_string()))
+    } else if lower_ev.contains("userpromptsubmit")
+        || lower_ev.contains("preinvocation")
+        || lower_ev.contains("sessionstart")
+        || lower_ev == "beforeagent"
+    {
+        (AgentPhase::Thinking, None)
+    } else if tool_name.is_some() {
+        let p = tool_name
+            .as_deref()
+            .map(classify_tool_phase)
+            .unwrap_or(AgentPhase::ToolRunning);
+        (p, Some("running".to_string()))
+    } else {
+        (AgentPhase::Thinking, None)
+    };
+
+    Some(NormalizedAgentEvent {
+        session_id,
+        agent,
+        title,
+        cwd,
+        phase,
+        thought,
+        tool_id: None,
+        tool_name,
+        tool_summary: summary,
+        tool_status,
+        timestamp_ms: now_ms(),
+    })
+}
+
+struct BridgeRuntime {
+    inner: Arc<Mutex<InnerState>>,
+    waiters: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
+    ctx: Arc<ModuleContext>,
+}
+
+impl BridgeRuntime {
+    fn sync_mood_and_emit(&self, transient: Option<&str>) {
+        let (payload, base_mood) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.build_payload(), guard.resolve_pet_mood())
+        };
+        if let Ok(val) = serde_json::to_value(&payload) {
+            self.ctx.emit_data("ai-agent-hud", val);
+        }
+        self.ctx.set_agent_mood(base_mood);
+        if let Some(tr) = transient {
+            self.ctx.trigger_transient_mood_with_cd(
+                &format!("agent_hud_{tr}"),
+                tr,
+                2,
+            );
+        }
+    }
+}
+
+impl HudBridgeHandler for BridgeRuntime {
+    fn handle_event_json(&self, body: Value) {
+        let Some(ev) = normalize_incoming_event(&body) else {
+            return;
+        };
+        let transient = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.apply_normalized_event(ev)
+        };
+        self.sync_mood_and_emit(transient);
+    }
+
+    fn register_approval(
+        &self,
+        body: Value,
+    ) -> Option<(String, AgentKind, oneshot::Receiver<ApprovalDecision>)> {
+        let agent = parse_agent_kind(body.get("agent").and_then(|v| v.as_str()));
+        let raw = body.get("raw").unwrap_or(&body);
+
+        let session_id = raw
+            .get("session_id")
+            .or_else(|| raw.get("conversation_id"))
+            .or_else(|| body.get("session_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| agent.as_str())
+            .to_string();
+
+        let cwd = raw
+            .get("cwd")
+            .or_else(|| body.get("cwd"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let tool_name = raw
+            .get("tool_name")
+            .or_else(|| raw.get("tool"))
+            .or_else(|| body.get("tool_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Tool")
+            .to_string();
+
+        let summary = {
+            let s = extract_tool_summary(raw);
+            if s.is_empty() {
+                format!("{} 请求执行权限", tool_name)
+            } else {
+                s
+            }
+        };
+
+        let detail = raw
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                serde_json::to_string_pretty(raw.get("tool_input").unwrap_or(raw))
+                    .unwrap_or_default()
+            });
+
+        let now = now_ms();
+        let (tx, rx) = oneshot::channel();
+        let approval_id = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let id = guard.next_id("apr");
+            guard.apply_normalized_event(NormalizedAgentEvent {
+                session_id: session_id.clone(),
+                agent,
+                title: None,
+                cwd: if cwd.is_empty() { None } else { Some(cwd.clone()) },
+                phase: AgentPhase::WaitingApproval,
+                thought: None,
+                tool_id: None,
+                tool_name: Some(tool_name.clone()),
+                tool_summary: Some(summary.clone()),
+                tool_status: Some("waiting".to_string()),
+                timestamp_ms: now,
+            });
+            guard.pending_approvals.push(AgentApprovalDto {
+                approval_id: id.clone(),
+                session_id,
+                agent,
+                tool_name,
+                summary,
+                detail: truncate_text(&detail, 260),
+                cwd,
+                created_at_ms: now,
+                expires_at_ms: now + APPROVAL_TTL_MS,
+            });
+            id
+        };
+
+        if let Ok(mut w) = self.waiters.lock() {
+            w.insert(approval_id.clone(), tx);
+        }
+        self.sync_mood_and_emit(None);
+        Some((approval_id, agent, rx))
+    }
+
+    fn expire_approval(&self, approval_id: &str) {
+        if let Ok(mut w) = self.waiters.lock() {
+            w.remove(approval_id);
+        }
+        let mut changed = false;
+        if let Ok(mut guard) = self.inner.lock() {
+            let before = guard.pending_approvals.len();
+            guard.pending_approvals.retain(|a| a.approval_id != approval_id);
+            changed = guard.pending_approvals.len() != before;
+        }
+        if changed {
+            self.sync_mood_and_emit(None);
+        }
+    }
+
+    fn health_json(&self) -> Value {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "ok": true,
+            "port": guard.server_port,
+            "sessions": guard.sessions.len(),
+            "pending_approvals": guard.pending_approvals.len(),
+        })
+    }
+}
+
+pub struct AiAgentHudModule {
+    inner: Arc<Mutex<InnerState>>,
+    waiters: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
+}
+
+impl AiAgentHudModule {
+    pub fn new(storage_dir: Option<PathBuf>) -> Self {
+        let base_dir = storage_dir.unwrap_or_else(default_base_dir);
+        let integrations = detect_integrations(&base_dir);
+        let inner = InnerState {
+            base_dir,
+            server_port: 0,
+            server_running: false,
+            sessions: HashMap::new(),
+            pending_approvals: Vec::new(),
+            integrations,
+            total_tools_today: 0,
+            total_approvals_today: 0,
+            auto_open_bubble: true,
+            seq_counter: 0,
+        };
+        Self {
+            inner: Arc::new(Mutex::new(inner)),
+            waiters: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn current_payload(&self) -> AiAgentHudPayload {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).build_payload()
+    }
+
+    fn emit_and_sync(&self, ctx: &ModuleContext, transient: Option<&str>) {
+        let (payload, mood) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.build_payload(), guard.resolve_pet_mood())
+        };
+        if let Ok(val) = serde_json::to_value(&payload) {
+            ctx.emit_data("ai-agent-hud", val);
+        }
+        ctx.set_agent_mood(mood);
+        if let Some(tr) = transient {
+            ctx.trigger_transient_mood_with_cd(&format!("agent_hud_{tr}"), tr, 2);
+        }
+    }
+
+    pub fn apply_action(
+        &self,
+        ctx: &ModuleContext,
+        action: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let base_dir = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.base_dir.clone()
+        };
+
+        match action {
+            "approve" | "deny" => {
+                let allow = action == "approve";
+                let approval_id = payload
+                    .get("approval_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "缺少 approval_id".to_string())?
+                    .to_string();
+                let reason = payload
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+
+                let sender = self
+                    .waiters
+                    .lock()
+                    .ok()
+                    .and_then(|mut w| w.remove(&approval_id));
+                if let Some(tx) = sender {
+                    let _ = tx.send(ApprovalDecision {
+                        allow,
+                        reason: reason.clone(),
+                    });
+                }
+
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pos) = guard
+                        .pending_approvals
+                        .iter()
+                        .position(|a| a.approval_id == approval_id)
+                    {
+                        let removed = guard.pending_approvals.remove(pos);
+                        guard.total_approvals_today = guard.total_approvals_today.saturating_add(1);
+                        if let Some(sess) = guard.sessions.get_mut(&removed.session_id) {
+                            sess.phase = if allow {
+                                AgentPhase::ToolRunning
+                            } else {
+                                AgentPhase::Idle
+                            };
+                            sess.updated_at_ms = now_ms();
+                        }
+                    }
+                }
+                self.emit_and_sync(ctx, Some(if allow { "happy" } else { "curious" }));
+                Ok(json!({ "ok": true, "allow": allow }))
+            }
+            "install_hook" => {
+                let agent = payload
+                    .get("agent")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "缺少 agent".to_string())?;
+                let msg = install_hook(&base_dir, agent)?;
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.integrations = detect_integrations(&base_dir);
+                }
+                self.emit_and_sync(ctx, None);
+                Ok(json!({ "ok": true, "message": msg }))
+            }
+            "uninstall_hook" => {
+                let agent = payload
+                    .get("agent")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "缺少 agent".to_string())?;
+                let msg = uninstall_hook(&base_dir, agent)?;
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.integrations = detect_integrations(&base_dir);
+                }
+                self.emit_and_sync(ctx, None);
+                Ok(json!({ "ok": true, "message": msg }))
+            }
+            "refresh_integrations" => {
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.integrations = detect_integrations(&base_dir);
+                }
+                self.emit_and_sync(ctx, None);
+                Ok(json!({ "ok": true }))
+            }
+            "install_detected_hooks" => {
+                let msg = install_detected_hooks(&base_dir)?;
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.integrations = detect_integrations(&base_dir);
+                }
+                self.emit_and_sync(ctx, None);
+                Ok(json!({ "ok": true, "message": msg }))
+            }
+            "simulate" => {
+                let kind = payload
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("thinking");
+                let agent = parse_agent_kind(payload.get("agent").and_then(|v| v.as_str()));
+                let sid = format!("sim-{}", agent.as_str());
+                let now = now_ms();
+                let mut transient: Option<&'static str> = None;
+
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    match kind {
+                        "approval" => {
+                            let apr_id = guard.next_id("apr-sim");
+                            guard.apply_normalized_event(NormalizedAgentEvent {
+                                session_id: sid.clone(),
+                                agent,
+                                title: Some("hanbaodesktop".to_string()),
+                                cwd: Some("E:\\个人网站\\hanbaodesktop".to_string()),
+                                phase: AgentPhase::WaitingApproval,
+                                thought: Some("准备运行测试脚本验证改动…".to_string()),
+                                tool_id: None,
+                                tool_name: Some("Bash".to_string()),
+                                tool_summary: Some("cargo test --workspace".to_string()),
+                                tool_status: Some("waiting".to_string()),
+                                timestamp_ms: now,
+                            });
+                            guard.pending_approvals.push(AgentApprovalDto {
+                                approval_id: apr_id,
+                                session_id: sid,
+                                agent,
+                                tool_name: "Bash".to_string(),
+                                summary: "cargo test --workspace".to_string(),
+                                detail: "请求在当前工作区执行测试命令（模拟审批，可直接点击允许/拒绝）".to_string(),
+                                cwd: "E:\\个人网站\\hanbaodesktop".to_string(),
+                                created_at_ms: now,
+                                expires_at_ms: now + APPROVAL_TTL_MS,
+                            });
+                        }
+                        "tool" => {
+                            transient = guard.apply_normalized_event(NormalizedAgentEvent {
+                                session_id: sid,
+                                agent,
+                                title: Some("hanbaodesktop".to_string()),
+                                cwd: Some("E:\\个人网站\\hanbaodesktop".to_string()),
+                                phase: AgentPhase::ToolRunning,
+                                thought: Some("正在修改 Rust 模块…".to_string()),
+                                tool_id: None,
+                                tool_name: Some("edit_file".to_string()),
+                                tool_summary: Some("crates/hanbao-modules/src/ai_agent_hud/mod.rs".to_string()),
+                                tool_status: Some("running".to_string()),
+                                timestamp_ms: now,
+                            });
+                        }
+                        "complete" => {
+                            transient = guard.apply_normalized_event(NormalizedAgentEvent {
+                                session_id: sid,
+                                agent,
+                                title: Some("hanbaodesktop".to_string()),
+                                cwd: Some("E:\\个人网站\\hanbaodesktop".to_string()),
+                                phase: AgentPhase::Completed,
+                                thought: Some("任务已完成".to_string()),
+                                tool_id: None,
+                                tool_name: None,
+                                tool_summary: None,
+                                tool_status: Some("done".to_string()),
+                                timestamp_ms: now,
+                            });
+                        }
+                        "error" => {
+                            transient = guard.apply_normalized_event(NormalizedAgentEvent {
+                                session_id: sid,
+                                agent,
+                                title: Some("hanbaodesktop".to_string()),
+                                cwd: Some("E:\\个人网站\\hanbaodesktop".to_string()),
+                                phase: AgentPhase::Error,
+                                thought: Some("命令执行返回非零状态".to_string()),
+                                tool_id: None,
+                                tool_name: None,
+                                tool_summary: None,
+                                tool_status: Some("error".to_string()),
+                                timestamp_ms: now,
+                            });
+                        }
+                        _ => {
+                            transient = guard.apply_normalized_event(NormalizedAgentEvent {
+                                session_id: sid,
+                                agent,
+                                title: Some("hanbaodesktop".to_string()),
+                                cwd: Some("E:\\个人网站\\hanbaodesktop".to_string()),
+                                phase: AgentPhase::Thinking,
+                                thought: Some("正在梳理上下文与模块边界…".to_string()),
+                                tool_id: None,
+                                tool_name: None,
+                                tool_summary: None,
+                                tool_status: None,
+                                timestamp_ms: now,
+                            });
+                        }
+                    }
+                }
+                self.emit_and_sync(ctx, transient);
+                Ok(json!({ "ok": true }))
+            }
+            "dismiss_session" => {
+                let sid = payload
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !sid.is_empty() {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.sessions.remove(sid);
+                    guard.pending_approvals.retain(|a| a.session_id != sid);
+                }
+                self.emit_and_sync(ctx, None);
+                Ok(json!({ "ok": true }))
+            }
+            "clear_sessions" => {
+                if let Ok(mut w) = self.waiters.lock() {
+                    w.clear();
+                }
+                {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.sessions.clear();
+                    guard.pending_approvals.clear();
+                }
+                self.emit_and_sync(ctx, None);
+                Ok(json!({ "ok": true }))
+            }
+            other => Err(format!("未知操作: {other}")),
+        }
+    }
+}
+
+impl Module for AiAgentHudModule {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest {
+            id: "ai-agent-hud".to_string(),
+            name: "AI Agent 过程与审批".to_string(),
+            description: "实时联动 Claude Code / Codex / Cursor / WorkBuddy / DeepSeek Harness / agy / OpenCode 等 11 款 Agent 的思考、工具调用与审批气泡"
+                .to_string(),
+            category: ModuleCategory::Ai,
+            icon: "sparkles".to_string(),
+            default_enabled: false,
+            requires_permissions: vec!["local-hooks".to_string()],
+            phase: "Phase 2".to_string(),
+            coming_soon: false,
+            overhead_hint: "Hook 推送 + 增量日志 · 低开销".to_string(),
+        }
+    }
+
+    fn start(
+        &self,
+        settings: serde_json::Value,
+        ctx: Arc<ModuleContext>,
+        cancel: CancellationToken,
+    ) -> BoxModuleFuture {
+        let inner = self.inner.clone();
+        let waiters = self.waiters.clone();
+        Box::pin(async move {
+            let preferred_port = settings
+                .get("port")
+                .and_then(|v| v.as_u64())
+                .map(|p| p as u16)
+                .unwrap_or(DEFAULT_HUD_PORT);
+            let auto_open_bubble = settings
+                .get("auto_open_bubble")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+
+            let base_dir = {
+                let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.auto_open_bubble = auto_open_bubble;
+                guard.integrations = detect_integrations(&guard.base_dir);
+                guard.base_dir.clone()
+            };
+
+            let (listener, port) = match bind_loopback(preferred_port).await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    warn!("ai-agent-hud failed to bind loopback HTTP server: {}", err);
+                    if let Ok(guard) = inner.lock() {
+                        if let Ok(val) = serde_json::to_value(guard.build_payload()) {
+                            ctx.emit_data("ai-agent-hud", val);
+                        }
+                    }
+                    cancel.cancelled().await;
+                    return;
+                }
+            };
+
+            let port_file = port_file_path(&base_dir);
+            if let Err(err) = atomic_write_bytes(&port_file, port.to_string().as_bytes()) {
+                warn!("ai-agent-hud failed to write port file: {}", err);
+            }
+
+            {
+                let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.server_port = port;
+                guard.server_running = true;
+                if let Ok(val) = serde_json::to_value(guard.build_payload()) {
+                    ctx.emit_data("ai-agent-hud", val);
+                }
+            }
+            info!("ai-agent-hud listening on 127.0.0.1:{}", port);
+
+            let runtime = Arc::new(BridgeRuntime {
+                inner: inner.clone(),
+                waiters: waiters.clone(),
+                ctx: ctx.clone(),
+            });
+
+            let server_cancel = cancel.clone();
+            let server_task = tokio::spawn(run_http_server(listener, runtime.clone(), server_cancel));
+
+            let mut tailer = PassiveLogTailer::new();
+            let _ = tailer.poll_new_events(); // Initialize offsets without replaying old logs
+
+            let mut ticker = tokio::time::interval(Duration::from_secs(2));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        break;
+                    }
+                    _ = ticker.tick() => {
+                        let polled = tailer.poll_new_events();
+                        let now = now_ms();
+                        let mut changed = !polled.is_empty();
+                        let mut transient: Option<&'static str> = None;
+
+                        if let Ok(mut guard) = inner.lock() {
+                            for ev in polled {
+                                if let Some(tr) = guard.apply_normalized_event(ev) {
+                                    transient = Some(tr);
+                                }
+                            }
+                            let before_apr = guard.pending_approvals.len();
+                            guard.pending_approvals.retain(|a| a.expires_at_ms > now);
+                            if guard.pending_approvals.len() != before_apr {
+                                changed = true;
+                            }
+
+                            for sess in guard.sessions.values_mut() {
+                                if matches!(
+                                    sess.phase,
+                                    AgentPhase::Thinking | AgentPhase::Searching | AgentPhase::ToolRunning
+                                ) && now.saturating_sub(sess.updated_at_ms) > SESSION_IDLE_MS
+                                {
+                                    sess.phase = AgentPhase::Idle;
+                                    sess.active_tool = None;
+                                    sess.active_tool_summary = None;
+                                    changed = true;
+                                }
+                            }
+
+                            let before_sess = guard.sessions.len();
+                            guard.sessions.retain(|_, s| now.saturating_sub(s.updated_at_ms) <= SESSION_PRUNE_MS);
+                            if guard.sessions.len() != before_sess {
+                                changed = true;
+                            }
+                        }
+
+                        if changed {
+                            runtime.sync_mood_and_emit(transient);
+                        }
+                    }
+                }
+            }
+
+            server_task.abort();
+            if let Ok(mut w) = waiters.lock() {
+                w.clear();
+            }
+            if let Ok(mut guard) = inner.lock() {
+                guard.server_running = false;
+                guard.server_port = 0;
+                guard.pending_approvals.clear();
+            }
+            let _ = fs::remove_file(&port_file);
+            ctx.set_agent_mood(None);
+        })
+    }
+}

@@ -1194,6 +1194,19 @@ pub fn ai_quota_select_account(
 }
 
 #[tauri::command]
+pub fn ai_agent_hud_action(
+    action: String,
+    payload: Option<serde_json::Value>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    state.ai_agent_hud_mod.apply_action(
+        &state.module_ctx,
+        &action,
+        payload.unwrap_or_else(|| serde_json::json!({})),
+    )
+}
+
+#[tauri::command]
 pub fn live_pay_action(
     patch: serde_json::Value,
     state: State<'_, Arc<AppState>>,

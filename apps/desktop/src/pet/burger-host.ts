@@ -4,6 +4,7 @@ import { icon } from "../shared/icons";
 import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
 import { createOrbitRingController } from "./orbit-ring";
 import type {
+  AiAgentHudPayload,
   AppEvent,
   AppSnapshot,
   HealthReminderPayload,
@@ -191,6 +192,12 @@ async function main() {
     if (pomo?.active_reminder) {
       return true;
     }
+    const agentHud = enabledModules.has("ai-agent-hud")
+      ? (moduleData["ai-agent-hud"] as AiAgentHudPayload | undefined)
+      : undefined;
+    if (agentHud && agentHud.pending_approvals.length > 0) {
+      return true;
+    }
     return false;
   }
 
@@ -205,20 +212,85 @@ async function main() {
     prevHasModuleNotif = nowHas;
   }
 
+  function agentShortTag(agent: string): string {
+    switch (agent) {
+      case "claude_code":
+        return "CC";
+      case "codex":
+        return "CDX";
+      case "agy":
+        return "AGY";
+      case "opencode":
+        return "OC";
+      case "workbuddy":
+        return "WB";
+      case "codebuddy":
+        return "CB";
+      case "deepseek_harness":
+        return "DSH";
+      case "cursor":
+        return "CUR";
+      case "gemini_cli":
+        return "GEM";
+      case "qwen_code":
+        return "QWN";
+      case "trae":
+        return "TRE";
+      default:
+        return "AI";
+    }
+  }
+
   function renderAmbientBubble() {
-    if (
-      !ambientBubbleEnabled ||
-      petIslandMode === "orbit" ||
-      !petVisible ||
-      isPetSuppressedByDock() ||
-      menuOpen
-    ) {
+    if (!petVisible || isPetSuppressedByDock() || menuOpen) {
+      bubbleStackEl.hidden = true;
+      bubbleStackEl.innerHTML = "";
+      return;
+    }
+
+    const agentHud = enabledModules.has("ai-agent-hud")
+      ? (moduleData["ai-agent-hud"] as AiAgentHudPayload | undefined)
+      : undefined;
+    const pendingAprs = agentHud?.pending_approvals ?? [];
+    if (pendingAprs.length > 0 && agentHud?.auto_open_bubble !== false) {
+      const top = pendingAprs[0];
+      const extraCount = pendingAprs.length > 1 ? ` (+${pendingAprs.length - 1})` : "";
+      bubbleStackEl.innerHTML = `
+        <div class="pet-approval-bubble" title="${escapeHtml(top.detail || top.summary)}">
+          <div class="pet-approval-head">
+            <span>${agentShortTag(top.agent)} · ${escapeHtml(top.tool_name)}${extraCount}</span>
+            <span>待审批</span>
+          </div>
+          <div class="pet-approval-summary">${escapeHtml(top.summary)}</div>
+          <div class="pet-approval-actions">
+            <button type="button" class="pet-approval-btn is-deny" data-bubble-action="agent_deny" data-approval-id="${escapeHtml(top.approval_id)}">拒绝</button>
+            <button type="button" class="pet-approval-btn is-allow" data-bubble-action="agent_approve" data-approval-id="${escapeHtml(top.approval_id)}">允许</button>
+          </div>
+        </div>
+      `;
+      bubbleStackEl.hidden = false;
+      return;
+    }
+
+    if (!ambientBubbleEnabled || petIslandMode === "orbit") {
       bubbleStackEl.hidden = true;
       bubbleStackEl.innerHTML = "";
       return;
     }
 
     const pills: string[] = [];
+    const activeSess = (agentHud?.sessions ?? []).find(
+      (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
+    );
+    if (activeSess) {
+      const label = activeSess.active_tool
+        ? `${agentShortTag(activeSess.agent)} · ${activeSess.active_tool}`
+        : `${agentShortTag(activeSess.agent)} · ${activeSess.phase === "searching" ? "检索中" : "思考中"}`;
+      pills.push(
+        `<button type="button" class="pet-bubble" data-bubble-action="none"><span class="dot"></span><span>✦ ${escapeHtml(label.slice(0, 18))}</span></button>`
+      );
+    }
+
     const health = enabledModules.has("health-reminder")
       ? (moduleData["health-reminder"] as HealthReminderPayload | undefined)
       : undefined;
@@ -278,7 +350,15 @@ async function main() {
     if (!target) return;
     const action = target.dataset.bubbleAction;
     markActive();
-    if (action === "water") {
+    if (action === "agent_approve" || action === "agent_deny") {
+      const approvalId = target.dataset.approvalId;
+      if (approvalId) {
+        void invoke("ai_agent_hud_action", {
+          action: action === "agent_approve" ? "approve" : "deny",
+          payload: { approval_id: approvalId },
+        });
+      }
+    } else if (action === "water") {
       void invoke("health_action", { action: "confirm_water" });
     } else if (action === "stand") {
       void invoke("health_action", { action: "confirm_sedentary" });

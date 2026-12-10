@@ -11,16 +11,17 @@ pub use config::{
     CONFIG_SCHEMA_VERSION, STATE_SCHEMA_VERSION,
 };
 pub use events::{
-    AiQuotaAccountDto, AiQuotaAmountDto, AiQuotaAntigravityDto, AiQuotaCreditsDto,
-    AiQuotaDiscoveredDto, AiQuotaKiroPoolDto, AiQuotaPayload, AiQuotaRelayAmountDto,
-    AiQuotaRelayDto, AiQuotaSnapshotDto, AiQuotaWalletBalanceDto, AiQuotaWalletDto,
-    AiQuotaWindowDto, AppEvent, AppEventEnvelope, AppSnapshot, BatteryHistorySampleDto,
-    ClipboardEntryDto, ClipboardShelfPayload, DiskVolumeDto, DockEdge, GpuEngineDto,
-    HealthReminderPayload, InputStatusPayload, LivePayBreakDto, LivePayBreakRangeDto,
-    LivePayPayload, ModuleCategory, ModuleManifest, ModuleStatus, OnboardingProgress, PetForm,
-    PomodoroFocusPayload, ProcMetricDto, ShelfEntryDto, SysinfoPayload, UpdateStateKind,
-    UpdateStatusDto, WeatherDayDto, WeatherHourDto, WeatherPayload, WirelessBatteryDevice,
-    WirelessBatteryPayload, WordBookMetaDto, WordCardItemDto, WordCardsPayload,
-    WordCardsQuizOptionDto,
+    AgentApprovalDto, AgentIntegrationStatusDto, AgentKind, AgentPhase, AgentSessionDto,
+    AgentToolEventDto, AiAgentHudPayload, AiQuotaAccountDto, AiQuotaAmountDto,
+    AiQuotaAntigravityDto, AiQuotaCreditsDto, AiQuotaDiscoveredDto, AiQuotaKiroPoolDto,
+    AiQuotaPayload, AiQuotaRelayAmountDto, AiQuotaRelayDto, AiQuotaSnapshotDto,
+    AiQuotaWalletBalanceDto, AiQuotaWalletDto, AiQuotaWindowDto, AppEvent, AppEventEnvelope,
+    AppSnapshot, BatteryHistorySampleDto, ClipboardEntryDto, ClipboardShelfPayload, DiskVolumeDto,
+    DockEdge, GpuEngineDto, HealthReminderPayload, InputStatusPayload, LivePayBreakDto,
+    LivePayBreakRangeDto, LivePayPayload, ModuleCategory, ModuleManifest, ModuleStatus,
+    OnboardingProgress, PetForm, PomodoroFocusPayload, ProcMetricDto, ShelfEntryDto,
+    SysinfoPayload, UpdateStateKind, UpdateStatusDto, WeatherDayDto, WeatherHourDto,
+    WeatherPayload, WirelessBatteryDevice, WirelessBatteryPayload, WordBookMetaDto,
+    WordCardItemDto, WordCardsPayload, WordCardsQuizOptionDto,
 };
 pub use pet_map::{CooldownTracker, PetMapperInput, PetSignalCoordinator, PetStateMapper};

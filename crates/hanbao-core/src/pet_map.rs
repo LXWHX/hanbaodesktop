@@ -125,13 +125,14 @@ impl PetStateMapper {
 /// allowing modules to fight over `PetMoodChanged`.
 ///
 /// Priority:
-/// `dnd_sleep` ("sleeping") > `focus_active` / `cpu_working` ("working")
+/// `dnd_sleep` ("sleeping") > `agent_mood` > `focus_active` / `cpu_working` ("working")
 /// > `media_music_playing` ("humming") > `media_other_playing` ("listening")
 /// > `low_battery` ("drowsy") > `night_sleep` ("sleeping") > `idle_bored` ("bored") > "idle".
 #[derive(Debug, Clone, Default)]
 pub struct PetSignalCoordinator {
     pub cpu_mapper: PetStateMapper,
     pub dnd_sleep: bool,
+    pub agent_mood: Option<String>,
     pub focus_active: bool,
     pub media_music_playing: bool,
     pub media_other_playing: bool,
@@ -146,6 +147,7 @@ impl PetSignalCoordinator {
         Self {
             cpu_mapper: PetStateMapper::default(),
             dnd_sleep: false,
+            agent_mood: None,
             focus_active: false,
             media_music_playing: false,
             media_other_playing: false,
@@ -163,6 +165,8 @@ impl PetSignalCoordinator {
     pub fn resolve(&mut self) -> Option<String> {
         let next = if self.dnd_sleep {
             "sleeping"
+        } else if let Some(ref agent_m) = self.agent_mood {
+            agent_m.as_str()
         } else if self.focus_active || self.cpu_mapper.current_mood() == "working" {
             "working"
         } else if self.media_music_playing {
@@ -199,6 +203,11 @@ impl PetSignalCoordinator {
 
     pub fn set_dnd_sleep(&mut self, sleep: bool) -> Option<String> {
         self.dnd_sleep = sleep;
+        self.resolve()
+    }
+
+    pub fn set_agent_mood(&mut self, mood: Option<&str>) -> Option<String> {
+        self.agent_mood = mood.map(|s| s.to_string());
         self.resolve()
     }
 
@@ -305,6 +314,18 @@ mod tests {
         assert_eq!(coord.set_low_battery(false), Some("sleeping".to_string()));
         assert_eq!(coord.set_night_sleep(false), Some("bored".to_string()));
         assert_eq!(coord.set_idle_bored(false), Some("idle".to_string()));
+    }
+
+    #[test]
+    fn agent_mood_overrides_focus_and_restores_cleanly() {
+        let mut coord = PetSignalCoordinator::new();
+        assert_eq!(coord.set_focus_active(true), Some("working".to_string()));
+        assert_eq!(coord.set_agent_mood(Some("thinking")), Some("thinking".to_string()));
+        assert_eq!(coord.set_agent_mood(Some("notifying")), Some("notifying".to_string()));
+        assert_eq!(coord.set_dnd_sleep(true), Some("sleeping".to_string()));
+        assert_eq!(coord.set_dnd_sleep(false), Some("notifying".to_string()));
+        assert_eq!(coord.set_agent_mood(None), Some("working".to_string()));
+        assert_eq!(coord.set_focus_active(false), Some("idle".to_string()));
     }
 
     #[test]

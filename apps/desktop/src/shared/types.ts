@@ -654,6 +654,84 @@ export interface WordCardsPayload {
   updated_at_ms: number;
 }
 
+export type AgentKind =
+  | "claude_code"
+  | "codex"
+  | "agy"
+  | "opencode"
+  | "workbuddy"
+  | "codebuddy"
+  | "deepseek_harness"
+  | "cursor"
+  | "gemini_cli"
+  | "qwen_code"
+  | "trae"
+  | "custom";
+
+export type AgentPhase =
+  | "idle"
+  | "thinking"
+  | "searching"
+  | "tool_running"
+  | "waiting_approval"
+  | "completed"
+  | "error";
+
+export interface AgentToolEventDto {
+  id: string;
+  tool_name: string;
+  summary: string;
+  status: string;
+  started_at_ms: number;
+  finished_at_ms?: number | null;
+}
+
+export interface AgentSessionDto {
+  session_id: string;
+  agent: AgentKind;
+  title: string;
+  cwd: string;
+  phase: AgentPhase;
+  current_thought?: string | null;
+  active_tool?: string | null;
+  active_tool_summary?: string | null;
+  recent_tools: AgentToolEventDto[];
+  updated_at_ms: number;
+}
+
+export interface AgentApprovalDto {
+  approval_id: string;
+  session_id: string;
+  agent: AgentKind;
+  tool_name: string;
+  summary: string;
+  detail: string;
+  cwd: string;
+  created_at_ms: number;
+  expires_at_ms: number;
+}
+
+export interface AgentIntegrationStatusDto {
+  agent: AgentKind;
+  label: string;
+  detected: boolean;
+  hook_installed: boolean;
+  config_path: string;
+  mode: string;
+}
+
+export interface AiAgentHudPayload {
+  server_port: number;
+  server_running: boolean;
+  sessions: AgentSessionDto[];
+  pending_approvals: AgentApprovalDto[];
+  integrations: AgentIntegrationStatusDto[];
+  total_tools_today: number;
+  total_approvals_today: number;
+  auto_open_bubble: boolean;
+  updated_at_ms: number;
+}
+
 export interface OnboardingProgress {
   dragged: boolean;
   poked: boolean;

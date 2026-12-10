@@ -1,6 +1,5 @@
 use hanbao_core::{
-    AppEvent, CooldownTracker, ModuleCategory, ModuleConfig, ModuleManifest, ModuleStatus,
-    PetSignalCoordinator,
+    AppEvent, CooldownTracker, ModuleConfig, ModuleManifest, ModuleStatus, PetSignalCoordinator,
 };
 use hanbao_storage::{HistoryDb, Storage};
 use std::collections::HashMap;
@@ -137,6 +136,20 @@ impl ModuleContext {
             .lock()
             .ok()
             .and_then(|mut m| m.set_low_battery(low));
+        if let Some(mood) = transition {
+            self.sink.emit(AppEvent::PetMoodChanged {
+                mood,
+                transient: None,
+            });
+        }
+    }
+
+    pub fn set_agent_mood(&self, mood: Option<&str>) {
+        let transition = self
+            .coordinator
+            .lock()
+            .ok()
+            .and_then(|mut m| m.set_agent_mood(mood));
         if let Some(mood) = transition {
             self.sink.emit(AppEvent::PetMoodChanged {
                 mood,
@@ -387,6 +400,7 @@ impl ModuleRegistry {
                 self.ctx.trigger_pet_action("progress", None, None);
             }
             "wireless-battery" => self.ctx.set_low_battery_mood(false),
+            "ai-agent-hud" => self.ctx.set_agent_mood(None),
             _ => {}
         }
 
@@ -485,23 +499,13 @@ pub fn is_local_night_hour() -> bool {
 }
 
 pub fn placeholder_manifests() -> Vec<ModuleManifest> {
-    vec![ModuleManifest {
-        id: "ai-agent-hud".to_string(),
-        name: "AI Agent 过程与额度".to_string(),
-        description: "实时联动 Claude Code / Codex 思考、工具调用与审批气泡".to_string(),
-        category: ModuleCategory::Ai,
-        icon: "sparkles".to_string(),
-        default_enabled: false,
-        requires_permissions: vec!["local-hooks".to_string()],
-        phase: "Phase 2".to_string(),
-        coming_soon: true,
-        overhead_hint: "Hook 推送 · 零轮询".to_string(),
-    }]
+    Vec::new()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hanbao_core::ModuleCategory;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 

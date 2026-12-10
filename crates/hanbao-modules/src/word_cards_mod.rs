@@ -1,7 +1,8 @@
 use crate::registry::{BoxModuleFuture, Module, ModuleContext};
-use chrono::Local;
+use chrono::{Duration as ChronoDuration, Local};
 use hanbao_core::{
-    ModuleCategory, ModuleManifest, WordCardItemDto, WordCardsPayload, WordCardsQuizOptionDto,
+    ModuleCategory, ModuleManifest, WordBookMetaDto, WordCardItemDto, WordCardsPayload,
+    WordCardsQuizOptionDto,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -11,6 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+const SRS_INTERVALS: [u64; 8] = [0, 300, 1800, 43200, 86400, 259200, 604800, 1296000];
+const MAX_MISTAKES_PER_LANG: usize = 100;
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -18,149 +22,140 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn now_sec() -> u64 {
+    now_ms() / 1000
+}
+
 fn today_key() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
 
-struct BuiltinWord {
-    id: &'static str,
-    word: &'static str,
-    reading: &'static str,
-    meaning: &'static str,
-    example: &'static str,
+fn yesterday_key() -> String {
+    (Local::now() - ChronoDuration::days(1))
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
-const EN_WORDS: &[BuiltinWord] = &[
-    BuiltinWord { id: "en-01", word: "resilient", reading: "/rɪˈzɪliənt/", meaning: "adj. 有韧性的；能迅速恢复的", example: "A resilient system recovers quickly after failure." },
-    BuiltinWord { id: "en-02", word: "pragmatic", reading: "/præɡˈmætɪk/", meaning: "adj. 务实的；实用主义的", example: "We took a pragmatic approach to ship on time." },
-    BuiltinWord { id: "en-03", word: "ephemeral", reading: "/ɪˈfemərəl/", meaning: "adj. 短暂的；瞬息的", example: "Ephemeral notifications fade out in two seconds." },
-    BuiltinWord { id: "en-04", word: "ubiquitous", reading: "/juːˈbɪkwɪtəs/", meaning: "adj. 无处不在的；普及的", example: "Smart devices have become ubiquitous in daily life." },
-    BuiltinWord { id: "en-05", word: "concise", reading: "/kənˈsaɪs/", meaning: "adj. 简明扼要的", example: "Keep commit messages concise and descriptive." },
-    BuiltinWord { id: "en-06", word: "iterate", reading: "/ˈɪtəreɪt/", meaning: "v. 迭代；反复改进", example: "Teams iterate rapidly based on user feedback." },
-    BuiltinWord { id: "en-07", word: "cohesive", reading: "/kəʊˈhiːsɪv/", meaning: "adj. 有凝聚力的；紧密连贯的", example: "A cohesive design system unifies every window." },
-    BuiltinWord { id: "en-08", word: "latency", reading: "/ˈleɪtənsi/", meaning: "n. 延迟；潜伏期", example: "Low latency makes desktop animations feel instant." },
-    BuiltinWord { id: "en-09", word: "throttle", reading: "/ˈθrɒtl/", meaning: "v. 节流；限制频率", example: "Throttle background polling when idle." },
-    BuiltinWord { id: "en-10", word: "leverage", reading: "/ˈlevərɪdʒ/", meaning: "v./n. 充分利用；杠杆作用", example: "Leverage native APIs to save memory." },
-    BuiltinWord { id: "en-11", word: "streamline", reading: "/ˈstriːmlaɪn/", meaning: "v. 精简；使流程高效", example: "Auto-save streamlines the settings workflow." },
-    BuiltinWord { id: "en-12", word: "ambiguous", reading: "/æmˈbɪɡjuəs/", meaning: "adj. 模棱两可的；含糊的", example: "Avoid ambiguous labels on toggle switches." },
-    BuiltinWord { id: "en-13", word: "mitigate", reading: "/ˈmɪtɪɡeɪt/", meaning: "v. 缓解；减轻", example: "Pixel shift helps mitigate OLED burn-in." },
-    BuiltinWord { id: "en-14", word: "tangible", reading: "/ˈtændʒəbl/", meaning: "adj. 切实的；可感知的", example: "Spring physics give UI interactions tangible weight." },
-    BuiltinWord { id: "en-15", word: "paradigm", reading: "/ˈpærədaɪm/", meaning: "n. 范式；典范", example: "Reactive state updates form a clean paradigm." },
-    BuiltinWord { id: "en-16", word: "serendipity", reading: "/ˌserənˈdɪpəti/", meaning: "n. 意外之喜；机缘巧合", example: "Browsing the catalog led to a lucky serendipity." },
-    BuiltinWord { id: "en-17", word: "versatile", reading: "/ˈvɜːrsətl/", meaning: "adj. 多才多艺的；多用途的", example: "The dynamic island is a versatile status hub." },
-    BuiltinWord { id: "en-18", word: "granular", reading: "/ˈɡrænjələr/", meaning: "adj. 细粒度的；颗粒状的", example: "Per-module toggles offer granular control." },
-    BuiltinWord { id: "en-19", word: "subtle", reading: "/ˈsʌtl/", meaning: "adj. 微妙的；精致的", example: "Add a subtle shadow to lift the floating card." },
-    BuiltinWord { id: "en-20", word: "robust", reading: "/rəʊˈbʌst/", meaning: "adj. 健壮的；稳固的", example: "Atomic writes keep config storage robust." },
-    BuiltinWord { id: "en-21", word: "delegate", reading: "/ˈdelɪɡeɪt/", meaning: "v. 委派；委托", example: "Delegate heavy I/O work to async workers." },
-    BuiltinWord { id: "en-22", word: "redundant", reading: "/rɪˈdʌndənt/", meaning: "adj. 冗余的；多余的", example: "Remove redundant polling loops to cut CPU usage." },
-    BuiltinWord { id: "en-23", word: "synthesize", reading: "/ˈsɪnθəsaɪz/", meaning: "v. 合成；综合提炼", example: "Synthesize key metrics into one compact capsule." },
-    BuiltinWord { id: "en-24", word: "eloquent", reading: "/ˈeləkwənt/", meaning: "adj. 雄辩的；富有表现力的", example: "An eloquent icon communicates without text." },
-    BuiltinWord { id: "en-25", word: "persistent", reading: "/pəˈsɪstənt/", meaning: "adj. 持久的；坚持不懈的", example: "Pinned items remain persistent across restarts." },
-    BuiltinWord { id: "en-26", word: "calibrate", reading: "/ˈkælɪbreɪt/", meaning: "v. 校准；标定", example: "Calibrate DPI coordinates for mixed monitors." },
-    BuiltinWord { id: "en-27", word: "emulate", reading: "/ˈemjuleɪt/", meaning: "v. 仿效；模拟", example: "Emulate natural spring damping for smooth motion." },
-    BuiltinWord { id: "en-28", word: "feasible", reading: "/ˈfiːzəbl/", meaning: "adj. 可行的；行得通的", example: "Shipping all three widgets today is feasible." },
-    BuiltinWord { id: "en-29", word: "benchmark", reading: "/ˈbentʃmɑːrk/", meaning: "n./v. 基准测试；标杆", example: "Run a benchmark before optimizing hot paths." },
-    BuiltinWord { id: "en-30", word: "consensus", reading: "/kənˈsensəs/", meaning: "n. 共识；一致意见", example: "The team reached consensus on the layout spec." },
-    BuiltinWord { id: "en-31", word: "allocate", reading: "/ˈæləkeɪt/", meaning: "v. 分配；划拨", example: "Allocate focus blocks before checking email." },
-    BuiltinWord { id: "en-32", word: "heuristic", reading: "/hjʊˈrɪstɪk/", meaning: "adj./n. 启发式的；经验法则", example: "A simple heuristic detects fullscreen games." },
-    BuiltinWord { id: "en-33", word: "intricate", reading: "/ˈɪntrɪkət/", meaning: "adj. 错综复杂的；精细的", example: "Hide intricate settings behind clean defaults." },
-    BuiltinWord { id: "en-34", word: "momentum", reading: "/məˈmentəm/", meaning: "n. 势头；动量", example: "Keep momentum going with small daily goals." },
-    BuiltinWord { id: "en-35", word: "nostalgia", reading: "/nɒˈstældʒə/", meaning: "n. 怀旧；思乡之情", example: "Retro instrument panels evoke warm nostalgia." },
-    BuiltinWord { id: "en-36", word: "optimal", reading: "/ˈɒptɪməl/", meaning: "adj. 最佳的；最理想的", example: "30 FPS is optimal for idle desktop pets." },
-    BuiltinWord { id: "en-37", word: "proficient", reading: "/prəˈfɪʃənt/", meaning: "adj. 精通的；熟练的", example: "Daily flashcards make you proficient in vocabulary." },
-    BuiltinWord { id: "en-38", word: "reconcile", reading: "/ˈrekənsaɪl/", meaning: "v. 协调；使一致", example: "Reconcile local cache with fresh telemetry." },
-    BuiltinWord { id: "en-39", word: "scarcity", reading: "/ˈskersəti/", meaning: "n. 稀缺；不足", example: "Focus turns time scarcity into clarity." },
-    BuiltinWord { id: "en-40", word: "threshold", reading: "/ˈθreʃhəʊld/", meaning: "n. 阈值；门槛", example: "Alert the user below the battery threshold." },
-    BuiltinWord { id: "en-41", word: "unanimous", reading: "/juːˈnænɪməs/", meaning: "adj. 一致同意的", example: "There was unanimous praise for the smooth morph." },
-    BuiltinWord { id: "en-42", word: "validate", reading: "/ˈvælɪdeɪt/", meaning: "v. 验证；确认有效", example: "Validate break intervals against shift hours." },
-    BuiltinWord { id: "en-43", word: "whimsical", reading: "/ˈwɪmzɪkl/", meaning: "adj. 奇思妙想的；俏皮的", example: "A whimsical burger mascot brightens the screen." },
-    BuiltinWord { id: "en-44", word: "yield", reading: "/jiːld/", meaning: "v./n. 产生；让出；收益", example: "Consistent review yields lasting memory." },
-    BuiltinWord { id: "en-45", word: "zenith", reading: "/ˈzenɪθ/", meaning: "n. 顶点；巅峰", example: "Productivity reaches its zenith in quiet mornings." },
-    BuiltinWord { id: "en-46", word: "adaptable", reading: "/əˈdæptəbl/", meaning: "adj. 适应力强的", example: "An adaptable island docks cleanly on any edge." },
-    BuiltinWord { id: "en-47", word: "brevity", reading: "/ˈbrevəti/", meaning: "n. 简短；简洁", example: "Capsule badges rely on visual brevity." },
-    BuiltinWord { id: "en-48", word: "catalyst", reading: "/ˈkætəlɪst/", meaning: "n. 催化剂；促成因素", example: "A Pomodoro timer acts as a catalyst for deep work." },
-    BuiltinWord { id: "en-49", word: "diligent", reading: "/ˈdɪlɪdʒənt/", meaning: "adj. 勤奋的；一丝不苟的", example: "Diligent practice builds effortless fluency." },
-    BuiltinWord { id: "en-50", word: "equilibrium", reading: "/ˌiːkwɪˈlɪbriəm/", meaning: "n. 平衡；均衡状态", example: "Hydration and stretch breaks maintain equilibrium." },
-    BuiltinWord { id: "en-51", word: "fluctuate", reading: "/ˈflʌktʃueɪt/", meaning: "v. 波动；起伏", example: "CPU load can fluctuate during builds." },
-    BuiltinWord { id: "en-52", word: "harmonize", reading: "/ˈhɑːrmənaɪz/", meaning: "v. 使协调；和谐统一", example: "Theme tokens harmonize cards with the pet palette." },
-    BuiltinWord { id: "en-53", word: "incentive", reading: "/ɪnˈsentɪv/", meaning: "n. 激励；动力", example: "Watching live earnings adds playful incentive." },
-    BuiltinWord { id: "en-54", word: "juxtapose", reading: "/ˌdʒʌkstəˈpəʊz/", meaning: "v. 并列放置；对比", example: "Juxtapose daily income with remaining shift time." },
-    BuiltinWord { id: "en-55", word: "kinetic", reading: "/kɪˈnetɪk/", meaning: "adj. 运动的；动力的", example: "Kinetic springs make collapse feel physical." },
-    BuiltinWord { id: "en-56", word: "lucid", reading: "/ˈluːsɪd/", meaning: "adj. 清晰明了的；透彻的", example: "Lucid typography helps quick scanning." },
-    BuiltinWord { id: "en-57", word: "meticulous", reading: "/məˈtɪkjələs/", meaning: "adj. 一丝不苟的；极其细致的", example: "Meticulous spacing elevates compact panels." },
-    BuiltinWord { id: "en-58", word: "nuance", reading: "/ˈnjuːɑːns/", meaning: "n. 细微差别", example: "Light and dark themes preserve contrast nuance." },
-    BuiltinWord { id: "en-59", word: "oblivious", reading: "/əˈblɪviəs/", meaning: "adj. 未察觉的；遗忘的", example: "Caps lock lights prevent oblivious password typos." },
-    BuiltinWord { id: "en-60", word: "prelude", reading: "/ˈpreljuːd/", meaning: "n. 前奏；序幕", example: "Morning coffee is a pleasant prelude to coding." },
+#[derive(Debug, Clone, Deserialize)]
+struct WordBookEntry {
+    id: String,
+    w: String,
+    #[serde(default)]
+    p: String,
+    #[serde(default)]
+    k: String,
+    #[serde(default)]
+    ro: String,
+    m: String,
+    #[serde(default)]
+    e: String,
+    #[serde(default)]
+    ec: String,
+}
+
+struct FallbackWord {
+    id: &'static str,
+    w: &'static str,
+    p: &'static str,
+    k: &'static str,
+    ro: &'static str,
+    m: &'static str,
+    e: &'static str,
+}
+
+const FALLBACK_EN: &[FallbackWord] = &[
+    FallbackWord { id: "en-cet-00001", w: "resilient", p: "/rɪˈzɪliənt/", k: "", ro: "", m: "adj. 有韧性的；能迅速恢复的", e: "A resilient system recovers quickly after failure." },
+    FallbackWord { id: "en-cet-00002", w: "pragmatic", p: "/præɡˈmætɪk/", k: "", ro: "", m: "adj. 务实的；实用主义的", e: "We took a pragmatic approach to ship on time." },
+    FallbackWord { id: "en-cet-00003", w: "ephemeral", p: "/ɪˈfemərəl/", k: "", ro: "", m: "adj. 短暂的；瞬息的", e: "Ephemeral notifications fade out cleanly." },
+    FallbackWord { id: "en-cet-00004", w: "ubiquitous", p: "/juːˈbɪkwɪtəs/", k: "", ro: "", m: "adj. 无处不在的；普遍存在的", e: "Smart devices have become ubiquitous." },
+    FallbackWord { id: "en-cet-00005", w: "concise", p: "/kənˈsaɪs/", k: "", ro: "", m: "adj. 简明扼要的", e: "Keep commit messages concise." },
+    FallbackWord { id: "en-cet-00006", w: "iterate", p: "/ˈɪtəreɪt/", k: "", ro: "", m: "v. 迭代；反复改进", e: "Teams iterate rapidly on feedback." },
 ];
 
-const JA_WORDS: &[BuiltinWord] = &[
-    BuiltinWord { id: "ja-01", word: "習慣", reading: "しゅうかん (shūkan)", meaning: "n. 习惯", example: "毎日単語を覚える習慣をつける。/ 养成每天背单词的习惯。" },
-    BuiltinWord { id: "ja-02", word: "集中", reading: "しゅうちゅう (shūchū)", meaning: "n./v. 集中；专注", example: "二十五分間は仕事に集中する。/ 专注工作二十五分钟。" },
-    BuiltinWord { id: "ja-03", word: "休憩", reading: "きゅうけい (kyūkei)", meaning: "n./v. 休息；歇息", example: "昼休みに少し休憩しましょう。/ 午休时稍微休息一下吧。" },
-    BuiltinWord { id: "ja-04", word: "進捗", reading: "しんちょく (shinchoku)", meaning: "n. 进度；进展", example: "今日の進捗を確認してください。/ 请确认今天的进度。" },
-    BuiltinWord { id: "ja-05", word: "締め切り", reading: "しめきり (shimekiri)", meaning: "n. 截止日期", example: "提出の締め切りは今週の金曜日です。/ 提交截止日期是本周五。" },
-    BuiltinWord { id: "ja-06", word: "確認", reading: "かくにん (kakunin)", meaning: "n./v. 确认；核实", example: "設定内容をもう一度確認する。/ 再次确认一下设置内容。" },
-    BuiltinWord { id: "ja-07", word: "通知", reading: "つうち (tsūchi)", meaning: "n./v. 通知；提醒", example: "大事な通知を見逃さない。/ 不错过重要的通知。" },
-    BuiltinWord { id: "ja-08", word: "切り替え", reading: "きりかえ (kirikae)", meaning: "n. 切换；转换", example: "日本語と英語の入力切り替え。/ 日语和英语的输入切换。" },
-    BuiltinWord { id: "ja-09", word: "天気予報", reading: "てんきよほう (tenkiyohō)", meaning: "n. 天气预报", example: "出かける前に天気予報を見る。/ 出门前看一眼天气预报。" },
-    BuiltinWord { id: "ja-10", word: "残業", reading: "ざんぎょう (zangyō)", meaning: "n./v. 加班", example: "今日は残業せずに定時で帰る。/ 今天不加班，按时下班。" },
-    BuiltinWord { id: "ja-11", word: "給料日", reading: "きゅうりょうび (kyūryōbi)", meaning: "n. 发薪日", example: "今月の給料日が待ち遠しい。/ 好期待这个月的发薪日。" },
-    BuiltinWord { id: "ja-12", word: "効率", reading: "こうりつ (kōritsu)", meaning: "n. 效率", example: "作業の効率がぐっと上がった。/ 工作效率一下子提高了。" },
-    BuiltinWord { id: "ja-13", word: "目標", reading: "もくひょう (mokuhyō)", meaning: "n. 目标", example: "一日の学習目標を達成した。/ 达成了今天的学习目标。" },
-    BuiltinWord { id: "ja-14", word: "記録", reading: "きろく (kiroku)", meaning: "n./v. 记录", example: "水分補給の量を毎日記録する。/ 每天记录喝水量。" },
-    BuiltinWord { id: "ja-15", word: "準備", reading: "じゅんび (junbi)", meaning: "n./v. 准备", example: "会議の資料はもう準備できた。/ 会议资料已经准备好了。" },
-    BuiltinWord { id: "ja-16", word: "予定", reading: "よてい (yotei)", meaning: "n./v. 预定；计划", example: "明日の予定を手帳に書く。/ 把明天的安排记在手账上。" },
-    BuiltinWord { id: "ja-17", word: "約束", reading: "やくそく (yakusoku)", meaning: "n./v. 约定；承诺", example: "友達との約束を守る。/ 遵守和朋友的约定。" },
-    BuiltinWord { id: "ja-18", word: "相談", reading: "そうだん (sōdan)", meaning: "n./v. 商量；咨询", example: "困ったときは先輩に相談する。/ 遇到困难时向前辈请教。" },
-    BuiltinWord { id: "ja-19", word: "連絡", reading: "れんらく (renraku)", meaning: "n./v. 联系；联络", example: "着いたらすぐ連絡してね。/ 到了之后马上联系我哦。" },
-    BuiltinWord { id: "ja-20", word: "返事", reading: "へんじ (henji)", meaning: "n./v. 回复；答复", example: "メールの返事を早めに送る。/ 尽早回复邮件。" },
-    BuiltinWord { id: "ja-21", word: "気分転換", reading: "きぶんてんかん (kibuntenkan)", meaning: "n. 转换心情；放松一下", example: "散歩して気分転換しよう。/ 去散个步换换心情吧。" },
-    BuiltinWord { id: "ja-22", word: "深呼吸", reading: "しんこきゅう (shinkokyū)", meaning: "n./v. 深呼吸", example: "立ち上がって深呼吸をする。/ 站起来做个深呼吸。" },
-    BuiltinWord { id: "ja-23", word: "水分", reading: "すいぶん (suibun)", meaning: "n. 水分", example: "こまめに水分をとりましょう。/ 请勤补水吧。" },
-    BuiltinWord { id: "ja-24", word: "健康", reading: "けんこう (kenkō)", meaning: "n./na-adj. 健康", example: "健康第一で無理をしないで。/ 健康第一，不要勉强。" },
-    BuiltinWord { id: "ja-25", word: "睡眠", reading: "すいみん (suimin)", meaning: "n. 睡眠", example: "十分な睡眠をとることが大切だ。/ 保证充足的睡眠很重要。" },
-    BuiltinWord { id: "ja-26", word: "午前", reading: "ごぜん (gozen)", meaning: "n. 上午", example: "午前中に大事な仕事を片付ける。/ 上午把重要工作处理完。" },
-    BuiltinWord { id: "ja-27", word: "午後", reading: "ごご (gogo)", meaning: "n. 下午", example: "午後三時から打ち合わせがある。/ 下午三点有讨论会。" },
-    BuiltinWord { id: "ja-28", word: "週末", reading: "しゅうまつ (shūmatsu)", meaning: "n. 周末", example: "週末はゆっくり休みたい。/ 周末想好好休息一下。" },
-    BuiltinWord { id: "ja-29", word: "休日", reading: "きゅうじつ (kyūjitsu)", meaning: "n. 休息日；假日", example: "休日はカフェで本を読む。/ 休息日在咖啡馆看书。" },
-    BuiltinWord { id: "ja-30", word: "通勤", reading: "つうきん (tsūkin)", meaning: "n./v. 通勤；上下班", example: "通勤時間にポッドキャストを聴く。/ 通勤时间听播客。" },
-    BuiltinWord { id: "ja-31", word: "画面", reading: "がめん (gamen)", meaning: "n. 屏幕；画面", example: "画面の明るさを少し下げる。/ 把屏幕亮度稍微调低。" },
-    BuiltinWord { id: "ja-32", word: "設定", reading: "せってい (settei)", meaning: "n./v. 设置；设定", example: "変更は自動的に設定に保存される。/ 修改会自动保存到设置中。" },
-    BuiltinWord { id: "ja-33", word: "機能", reading: "きのう (kinō)", meaning: "n. 功能；机能", example: "新しい機能を試してみる。/ 试一试新功能。" },
-    BuiltinWord { id: "ja-34", word: "保存", reading: "ほぞん (hozon)", meaning: "n./v. 保存", example: "大事なファイルをすぐ保存する。/ 马上保存重要文件。" },
-    BuiltinWord { id: "ja-35", word: "検索", reading: "けんさく (kensaku)", meaning: "n./v. 搜索；检索", example: "履歴からキーワードを検索する。/ 从历史记录里搜索关键词。" },
-    BuiltinWord { id: "ja-36", word: "改善", reading: "かいぜん (kaizen)", meaning: "n./v. 改善；改进", example: "使いやすさを日々改善する。/ 日复一日地改进易用性。" },
-    BuiltinWord { id: "ja-37", word: "開発", reading: "かいはつ (kaihatsu)", meaning: "n./v. 开发；研发", example: "新しいアプリを開発している。/ 正在开发新应用。" },
-    BuiltinWord { id: "ja-38", word: "設計", reading: "せっけい (sekkei)", meaning: "n./v. 设计", example: "シンプルで美しい設計を目指す。/ 追求简洁美观的设计。" },
-    BuiltinWord { id: "ja-39", word: "経験", reading: "けいけん (keiken)", meaning: "n./v. 经验；经历", example: "たくさんの経験を積む。/ 积累丰富的经验。" },
-    BuiltinWord { id: "ja-40", word: "成長", reading: "せいちょう (seichō)", meaning: "n./v. 成长", example: "少しずつでも成長を感じたい。/ 哪怕是一点点也想感受到成长。" },
-    BuiltinWord { id: "ja-41", word: "挑戦", reading: "ちょうせん (chōsen)", meaning: "n./v. 挑战", example: "新しい分野に挑戦してみる。/ 尝试挑战新领域。" },
-    BuiltinWord { id: "ja-42", word: "解決", reading: "かいけつ (kaiketsu)", meaning: "n./v. 解决", example: "原因を調べて問題を解決する。/ 查明原因并解决问题。" },
-    BuiltinWord { id: "ja-43", word: "原因", reading: "げんいん (gen'in)", meaning: "n. 原因", example: "エラーの原因を特定した。/ 定位到了报错的原因。" },
-    BuiltinWord { id: "ja-44", word: "結果", reading: "けっか (kekka)", meaning: "n. 结果", example: "テストの結果はすべて合格だった。/ 测试结果全部通过。" },
-    BuiltinWord { id: "ja-45", word: "比較", reading: "ひかく (hikaku)", meaning: "n./v. 比较", example: "二つの案を比較して選ぶ。/ 比较两个方案后做出选择。" },
-    BuiltinWord { id: "ja-46", word: "選択", reading: "せんたく (sentaku)", meaning: "n./v. 选择", example: "自分に合ったモードを選択する。/ 选择适合自己的模式。" },
-    BuiltinWord { id: "ja-47", word: "整理", reading: "せいり (seiri)", meaning: "n./v. 整理", example: "机の上をきれいに整理する。/ 把桌面收拾得整整齐齐。" },
-    BuiltinWord { id: "ja-48", word: "片付け", reading: "かたづけ (katazuke)", meaning: "n. 收拾；整理", example: "仕事のあとに部屋を片付ける。/ 下班后收拾房间。" },
-    BuiltinWord { id: "ja-49", word: "落ち着く", reading: "おちつく (ochitsuku)", meaning: "v. 冷静下来；安稳", example: "温かいお茶を飲んで落ち着く。/ 喝口热茶静下心来。" },
-    BuiltinWord { id: "ja-50", word: "頑張る", reading: "がんばる (ganbaru)", meaning: "v. 加油；努力", example: "今日も一日頑張りましょう。/ 今天一天也一起加油吧。" },
-    BuiltinWord { id: "ja-51", word: "お疲れ様", reading: "おつかれさま (otsukaresama)", meaning: "phr. 辛苦了", example: "今日も一日お疲れ様でした！/ 今天一天也辛苦啦！" },
-    BuiltinWord { id: "ja-52", word: "順調", reading: "じゅんちょう (junchō)", meaning: "na-adj. 顺利", example: "プロジェクトは順調に進んでいる。/ 项目正在顺利推进。" },
-    BuiltinWord { id: "ja-53", word: "便利", reading: "べんり (benri)", meaning: "na-adj. 方便；便利", example: "ショートカットキーはとても便利だ。/ 快捷键非常方便。" },
-    BuiltinWord { id: "ja-54", word: "丁寧", reading: "ていねい (teinei)", meaning: "na-adj. 细致；礼貌", example: "一つ一つの細部を丁寧に作る。/ 认真细致地打磨每一个细节。" },
-    BuiltinWord { id: "ja-55", word: "静か", reading: "しずか (shizuka)", meaning: "na-adj. 安静", example: "静かな環境で読書をする。/ 在安静的环境里阅读。" },
-    BuiltinWord { id: "ja-56", word: "新鮮", reading: "しんせん (shinsen)", meaning: "na-adj. 新鲜", example: "毎朝新鮮な果物を食べる。/ 每天早上吃新鲜水果。" },
-    BuiltinWord { id: "ja-57", word: "懐かしい", reading: "なつかしい (natsukashii)", meaning: "i-adj. 令人怀念的", example: "懐かしい曲を聴いて思い出す。/ 听到怀念的歌而回想起来。" },
-    BuiltinWord { id: "ja-58", word: "嬉しい", reading: "うれしい (ureshii)", meaning: "i-adj. 高兴；开心", example: "褒められてとても嬉しい。/ 被表扬了好开心。" },
-    BuiltinWord { id: "ja-59", word: "楽しい", reading: "たのしい (tanoshii)", meaning: "i-adj. 快乐；有趣", example: "ハンバーガーと過ごす楽しい時間。/ 和小汉堡共度的快乐时光。" },
-    BuiltinWord { id: "ja-60", word: "素晴らしい", reading: "すばらしい (subarashii)", meaning: "i-adj. 极好；出色", example: "素晴らしいアイデアが浮かんだ。/ 灵光一现想到了绝妙的点子。" },
+const FALLBACK_JA: &[FallbackWord] = &[
+    FallbackWord { id: "ja-n5-00001", w: "習慣", p: "", k: "しゅうかん", ro: "shuukan", m: "n. 习惯", e: "毎日単語を覚える習慣をつける。" },
+    FallbackWord { id: "ja-n5-00002", w: "集中", p: "", k: "しゅうちゅう", ro: "shuuchuu", m: "n./v. 集中；专注", e: "仕事に集中する。" },
+    FallbackWord { id: "ja-n5-00003", w: "休憩", p: "", k: "きゅうけい", ro: "kyuukei", m: "n./v. 休息；歇息", e: "少し休憩しましょう。" },
+    FallbackWord { id: "ja-n5-00004", w: "確認", p: "", k: "かくにん", ro: "kakunin", m: "n./v. 确认；核实", e: "設定内容をもう一度確認する。" },
+    FallbackWord { id: "ja-n5-00005", w: "天気", p: "", k: "てんき", ro: "tenki", m: "n. 天气", e: "今日はいい天気ですね。" },
+    FallbackWord { id: "ja-n5-00006", w: "約束", p: "", k: "やくそく", ro: "yakusoku", m: "n./v. 约定；承诺", e: "友達との約束を守る。" },
 ];
+
+fn book_meta_defs(lang: &str) -> &'static [(&'static str, &'static str, &'static str)] {
+    // (book_id, display_name, resource_key_and_id_prefix)
+    if lang == "ja" {
+        &[
+            ("kana", "五十音", "ja_kana"),
+            ("n5", "N5", "ja_n5"),
+            ("n4", "N4", "ja_n4"),
+            ("n3", "N3", "ja_n3"),
+            ("n2", "N2", "ja_n2"),
+            ("n1", "N1", "ja_n1"),
+            ("custom", "自建", "custom_ja"),
+            ("mistakes", "错词", "mistakes_ja"),
+        ]
+    } else {
+        &[
+            ("cet", "四六级", "en_cet"),
+            ("ielts", "雅思考研", "en_ielts"),
+            ("tech", "科研/程序", "en_tech"),
+            ("custom", "自建", "custom_en"),
+            ("mistakes", "错词", "mistakes_en"),
+        ]
+    }
+}
+
+fn id_prefix_for_book(lang: &str, book: &str) -> Option<&'static str> {
+    match (lang, book) {
+        ("en", "cet") => Some("en-cet-"),
+        ("en", "ielts") => Some("en-ielts-"),
+        ("en", "tech") => Some("en-tech-"),
+        ("ja", "kana") => Some("ja-kana-"),
+        ("ja", "n5") => Some("ja-n5-"),
+        ("ja", "n4") => Some("ja-n4-"),
+        ("ja", "n3") => Some("ja-n3-"),
+        ("ja", "n2") => Some("ja-n2-"),
+        ("ja", "n1") => Some("ja-n1-"),
+        _ => None,
+    }
+}
+
+fn book_from_entry_id(id: &str) -> (&'static str, &'static str) {
+    if id.starts_with("en-cet-") {
+        ("en", "cet")
+    } else if id.starts_with("en-ielts-") {
+        ("en", "ielts")
+    } else if id.starts_with("en-tech-") {
+        ("en", "tech")
+    } else if id.starts_with("ja-kana-") {
+        ("ja", "kana")
+    } else if id.starts_with("ja-n5-") {
+        ("ja", "n5")
+    } else if id.starts_with("ja-n4-") {
+        ("ja", "n4")
+    } else if id.starts_with("ja-n3-") {
+        ("ja", "n3")
+    } else if id.starts_with("ja-n2-") {
+        ("ja", "n2")
+    } else if id.starts_with("ja-n1-") {
+        ("ja", "n1")
+    } else if id.starts_with("custom-ja-") {
+        ("ja", "custom")
+    } else {
+        ("en", "custom")
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WordCardsSettings {
     pub lang: String,
+    pub en_book: String,
+    pub ja_book: String,
     pub mode: String,
+    pub quiz_type: String,
+    pub hide_furigana: bool,
+    pub voice_accent: String,
     pub daily_goal: u32,
     pub show_in_capsule: bool,
     pub capsule_rotate_secs: u32,
@@ -170,8 +165,13 @@ impl Default for WordCardsSettings {
     fn default() -> Self {
         Self {
             lang: "en".to_string(),
+            en_book: "cet".to_string(),
+            ja_book: "n5".to_string(),
             mode: "flashcard".to_string(),
-            daily_goal: 15,
+            quiz_type: "meaning".to_string(),
+            hide_furigana: false,
+            voice_accent: "us".to_string(),
+            daily_goal: 20,
             show_in_capsule: true,
             capsule_rotate_secs: 30,
         }
@@ -181,46 +181,86 @@ impl Default for WordCardsSettings {
 impl WordCardsSettings {
     pub fn from_json(v: &serde_json::Value) -> Self {
         let mut s: Self = serde_json::from_value(v.clone()).unwrap_or_default();
+        if let Some(book) = v.get("book").and_then(|x| x.as_str()) {
+            if s.lang == "ja" {
+                s.ja_book = book.to_string();
+            } else {
+                s.en_book = book.to_string();
+            }
+        }
         s.sanitize();
         s
+    }
+
+    pub fn active_book(&self) -> &str {
+        if self.lang == "ja" {
+            &self.ja_book
+        } else {
+            &self.en_book
+        }
+    }
+
+    pub fn set_active_book(&mut self, book: &str) {
+        if self.lang == "ja" {
+            self.ja_book = book.to_string();
+        } else {
+            self.en_book = book.to_string();
+        }
+        self.sanitize();
     }
 
     pub fn sanitize(&mut self) {
         if !matches!(self.lang.as_str(), "en" | "ja") {
             self.lang = "en".to_string();
         }
-        if !matches!(self.mode.as_str(), "flashcard" | "quiz" | "review") {
+        if !matches!(
+            self.en_book.as_str(),
+            "cet" | "ielts" | "tech" | "custom" | "mistakes"
+        ) {
+            self.en_book = "cet".to_string();
+        }
+        if !matches!(
+            self.ja_book.as_str(),
+            "kana" | "n5" | "n4" | "n3" | "n2" | "n1" | "custom" | "mistakes"
+        ) {
+            self.ja_book = "n5".to_string();
+        }
+        if !matches!(self.mode.as_str(), "flashcard" | "quiz" | "spell") {
             self.mode = "flashcard".to_string();
         }
-        self.daily_goal = self.daily_goal.clamp(5, 100);
+        if !matches!(self.quiz_type.as_str(), "meaning" | "reading") {
+            self.quiz_type = "meaning".to_string();
+        }
+        if !matches!(self.voice_accent.as_str(), "us" | "uk") {
+            self.voice_accent = "us".to_string();
+        }
+        self.daily_goal = self.daily_goal.clamp(5, 200);
         if self.capsule_rotate_secs > 0 {
             self.capsule_rotate_secs = self.capsule_rotate_secs.clamp(10, 300);
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct SrsRecord {
+    lv: u8,
+    due_sec: u64,
+    err: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct CustomWordEntry {
     id: String,
     lang: String,
     word: String,
-    reading: String,
+    phonetic: String,
+    kana: String,
+    romaji: String,
     meaning: String,
     example: String,
-}
-
-impl Default for CustomWordEntry {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            lang: "en".to_string(),
-            word: String::new(),
-            reading: String::new(),
-            meaning: String::new(),
-            example: String::new(),
-        }
-    }
+    example_cn: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -228,16 +268,80 @@ impl Default for CustomWordEntry {
 struct WordCardsPersisted {
     learned_day_key: String,
     learned_today: u32,
-    mastered_ids: Vec<String>,
-    wrong_counts: HashMap<String, u32>,
+    streak_days: u32,
+    last_streak_day: String,
+    srs: HashMap<String, SrsRecord>,
+    mistakes_en: Vec<String>,
+    mistakes_ja: Vec<String>,
     custom_words: Vec<CustomWordEntry>,
+    current_word_by_book: HashMap<String, String>,
+}
+
+fn kata_to_hira_char(c: char) -> char {
+    let code = c as u32;
+    if (0x30A1..=0x30F6).contains(&code) {
+        char::from_u32(code - 0x60).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+fn normalize_kana(input: &str) -> String {
+    input
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '・' && *c != '～' && *c != '〜')
+        .map(kata_to_hira_char)
+        .collect()
+}
+
+fn normalize_romaji(input: &str) -> String {
+    let mut s = String::with_capacity(input.len());
+    for ch in input.trim().to_lowercase().chars() {
+        let mapped = match ch {
+            'ā' => 'a',
+            'ī' => 'i',
+            'ū' => 'u',
+            'ē' => 'e',
+            'ō' => 'o',
+            ' ' | '-' | '\'' | '_' | '・' => continue,
+            other => other,
+        };
+        s.push(mapped);
+    }
+    // Accept common Kunrei-shiki / Hepburn equivalences
+    s = s
+        .replace("sya", "sha")
+        .replace("syu", "shu")
+        .replace("syo", "sho")
+        .replace("tya", "cha")
+        .replace("tyu", "chu")
+        .replace("tyo", "cho")
+        .replace("zya", "ja")
+        .replace("zyu", "ju")
+        .replace("zyo", "jo")
+        .replace("jya", "ja")
+        .replace("jyu", "ju")
+        .replace("jyo", "jo")
+        .replace("shi", "si")
+        .replace("chi", "ti")
+        .replace("tsu", "tu")
+        .replace("fu", "hu")
+        .replace("ji", "zi")
+        .replace("nn", "n");
+    s
 }
 
 struct WordCardsInner {
     state_path: Option<PathBuf>,
+    resource_dir: Mutex<Option<PathBuf>>,
+    wordbooks_cache: Mutex<HashMap<String, Arc<Vec<WordBookEntry>>>>,
+    manifest_counts: Mutex<Option<HashMap<String, u32>>>,
     settings: Mutex<WordCardsSettings>,
     persisted: Mutex<WordCardsPersisted>,
-    cursor: Mutex<usize>,
+    current_word_id: Mutex<Option<String>>,
+    history: Mutex<Vec<String>>,
+    spell_hint_count: Mutex<u32>,
     notify: Notify,
 }
 
@@ -263,6 +367,25 @@ impl WordCardsInner {
         loaded
     }
 
+    fn book_word_key(lang: &str, book: &str) -> String {
+        format!("{}:{}", lang, book)
+    }
+
+    fn save_current_word_for_book(&self, lang: &str, book: &str, word_id: Option<&str>) {
+        if let Ok(mut p) = self.persisted.lock() {
+            let key = Self::book_word_key(lang, book);
+            match word_id {
+                Some(id) => {
+                    p.current_word_by_book.insert(key, id.to_string());
+                }
+                None => {
+                    p.current_word_by_book.remove(&key);
+                }
+            }
+            self.save_persisted(&p);
+        }
+    }
+
     fn save_persisted(&self, p_data: &WordCardsPersisted) {
         let Some(path) = &self.state_path else {
             return;
@@ -270,7 +393,7 @@ impl WordCardsInner {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(p_data) {
+        if let Ok(json) = serde_json::to_string(p_data) {
             let tmp = path.with_extension("json.tmp");
             if std::fs::write(&tmp, &json).is_ok() {
                 let _ = std::fs::rename(&tmp, path);
@@ -278,168 +401,590 @@ impl WordCardsInner {
         }
     }
 
-    fn pool_for_lang(&self, lang: &str, p_data: &WordCardsPersisted) -> Vec<WordCardItemDto> {
-        let mastered_set: HashSet<&str> = p_data.mastered_ids.iter().map(|s| s.as_str()).collect();
-        let builtins = if lang == "ja" { JA_WORDS } else { EN_WORDS };
-        let mut items: Vec<WordCardItemDto> = builtins
-            .iter()
-            .map(|b| WordCardItemDto {
-                id: b.id.to_string(),
-                lang: lang.to_string(),
-                word: b.word.to_string(),
-                reading: b.reading.to_string(),
-                meaning: b.meaning.to_string(),
-                example: b.example.to_string(),
-                custom: false,
-                mastered: mastered_set.contains(b.id),
-                wrong_count: *p_data.wrong_counts.get(b.id).unwrap_or(&0),
-            })
-            .collect();
-
-        for c in &p_data.custom_words {
-            if c.lang == lang {
-                items.push(WordCardItemDto {
-                    id: c.id.clone(),
-                    lang: c.lang.clone(),
-                    word: c.word.clone(),
-                    reading: c.reading.clone(),
-                    meaning: c.meaning.clone(),
-                    example: c.example.clone(),
-                    custom: true,
-                    mastered: mastered_set.contains(c.id.as_str()),
-                    wrong_count: *p_data.wrong_counts.get(&c.id).unwrap_or(&0),
-                });
+    fn resolve_wordbook_file(&self, file_name: &str) -> Option<PathBuf> {
+        if let Ok(guard) = self.resource_dir.lock() {
+            if let Some(dir) = guard.as_ref() {
+                let cand1 = dir.join("resources").join("wordbooks").join(file_name);
+                if cand1.is_file() {
+                    return Some(cand1);
+                }
+                let cand2 = dir.join("wordbooks").join(file_name);
+                if cand2.is_file() {
+                    return Some(cand2);
+                }
             }
         }
-        items
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/desktop/src-tauri/resources/wordbooks")
+            .join(file_name);
+        if dev.is_file() {
+            return Some(dev);
+        }
+        None
     }
 
-    fn deck_indices(items: &[WordCardItemDto], mode: &str) -> Vec<usize> {
-        if mode == "review" {
-            let wrong: Vec<usize> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, it)| it.wrong_count > 0)
-                .map(|(i, _)| i)
-                .collect();
-            if !wrong.is_empty() {
-                return wrong;
+    fn ensure_manifest(&self) -> HashMap<String, u32> {
+        if let Ok(guard) = self.manifest_counts.lock() {
+            if let Some(map) = guard.as_ref() {
+                return map.clone();
             }
         }
-        let unmastered: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| !it.mastered)
-            .map(|(i, _)| i)
-            .collect();
-        if !unmastered.is_empty() {
-            unmastered
-        } else {
-            (0..items.len()).collect()
+        let mut loaded = HashMap::new();
+        if let Some(path) = self.resolve_wordbook_file("manifest.json") {
+            if let Ok(raw) = std::fs::read_to_string(path) {
+                if let Ok(map) = serde_json::from_str::<HashMap<String, u32>>(&raw) {
+                    loaded = map;
+                }
+            }
         }
+        if let Ok(mut guard) = self.manifest_counts.lock() {
+            *guard = Some(loaded.clone());
+        }
+        loaded
+    }
+
+    fn load_book_entries(&self, resource_key: &str) -> Arc<Vec<WordBookEntry>> {
+        if let Ok(guard) = self.wordbooks_cache.lock() {
+            if let Some(cached) = guard.get(resource_key) {
+                return cached.clone();
+            }
+        }
+        let file_name = format!("{}.json", resource_key);
+        let parsed: Vec<WordBookEntry> = if let Some(path) = self.resolve_wordbook_file(&file_name) {
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Vec<WordBookEntry>>(&raw).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let final_vec = if parsed.is_empty() {
+            let src = if resource_key.starts_with("ja_") {
+                FALLBACK_JA
+            } else {
+                FALLBACK_EN
+            };
+            src.iter()
+                .map(|b| WordBookEntry {
+                    id: b.id.to_string(),
+                    w: b.w.to_string(),
+                    p: b.p.to_string(),
+                    k: b.k.to_string(),
+                    ro: b.ro.to_string(),
+                    m: b.m.to_string(),
+                    e: b.e.to_string(),
+                    ec: String::new(),
+                })
+                .collect()
+        } else {
+            parsed
+        };
+
+        let arc = Arc::new(final_vec);
+        if let Ok(mut guard) = self.wordbooks_cache.lock() {
+            guard.insert(resource_key.to_string(), arc.clone());
+        }
+        arc
+    }
+
+    fn clear_wordbook_cache(&self) {
+        if let Ok(mut guard) = self.wordbooks_cache.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.manifest_counts.lock() {
+            *guard = None;
+        }
+    }
+
+    fn entry_to_dto(
+        entry: &WordBookEntry,
+        lang: &str,
+        book: &str,
+        custom: bool,
+        p_data: &WordCardsPersisted,
+        now: u64,
+    ) -> WordCardItemDto {
+        let rec = p_data.srs.get(&entry.id);
+        let level = rec.map(|r| r.lv).unwrap_or(0);
+        let due_sec = rec.map(|r| r.due_sec).unwrap_or(0);
+        let err_count = rec.map(|r| r.err).unwrap_or(0);
+        let is_due = due_sec > 0 && due_sec <= now;
+        WordCardItemDto {
+            id: entry.id.clone(),
+            lang: lang.to_string(),
+            book: book.to_string(),
+            word: entry.w.clone(),
+            phonetic: entry.p.clone(),
+            kana: entry.k.clone(),
+            romaji: entry.ro.clone(),
+            meaning: entry.m.clone(),
+            example: entry.e.clone(),
+            example_cn: entry.ec.clone(),
+            custom,
+            level,
+            is_due,
+            err_count,
+        }
+    }
+
+    fn custom_to_dto(c: &CustomWordEntry, p_data: &WordCardsPersisted, now: u64) -> WordCardItemDto {
+        let rec = p_data.srs.get(&c.id);
+        let level = rec.map(|r| r.lv).unwrap_or(0);
+        let due_sec = rec.map(|r| r.due_sec).unwrap_or(0);
+        let err_count = rec.map(|r| r.err).unwrap_or(0);
+        WordCardItemDto {
+            id: c.id.clone(),
+            lang: c.lang.clone(),
+            book: "custom".to_string(),
+            word: c.word.clone(),
+            phonetic: c.phonetic.clone(),
+            kana: c.kana.clone(),
+            romaji: c.romaji.clone(),
+            meaning: c.meaning.clone(),
+            example: c.example.clone(),
+            example_cn: c.example_cn.clone(),
+            custom: true,
+            level,
+            is_due: due_sec > 0 && due_sec <= now,
+            err_count,
+        }
+    }
+
+    fn find_item_by_id(
+        &self,
+        id: &str,
+        p_data: &WordCardsPersisted,
+        now: u64,
+    ) -> Option<WordCardItemDto> {
+        if id.starts_with("custom-") {
+            return p_data
+                .custom_words
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| Self::custom_to_dto(c, p_data, now));
+        }
+        let (lang, book) = book_from_entry_id(id);
+        let resource_key = format!("{}_{}", lang, book);
+        let entries = self.load_book_entries(&resource_key);
+        entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| Self::entry_to_dto(e, lang, book, false, p_data, now))
+    }
+
+    fn pool_for_selection(
+        &self,
+        lang: &str,
+        book: &str,
+        p_data: &WordCardsPersisted,
+        now: u64,
+    ) -> Vec<WordCardItemDto> {
+        match book {
+            "custom" => p_data
+                .custom_words
+                .iter()
+                .filter(|c| c.lang == lang)
+                .map(|c| Self::custom_to_dto(c, p_data, now))
+                .collect(),
+            "mistakes" => {
+                let ids = if lang == "ja" {
+                    &p_data.mistakes_ja
+                } else {
+                    &p_data.mistakes_en
+                };
+                ids.iter()
+                    .filter_map(|id| self.find_item_by_id(id, p_data, now))
+                    .collect()
+            }
+            _ => {
+                let resource_key = format!("{}_{}", lang, book);
+                let entries = self.load_book_entries(&resource_key);
+                entries
+                    .iter()
+                    .map(|e| Self::entry_to_dto(e, lang, book, false, p_data, now))
+                    .collect()
+            }
+        }
+    }
+
+    fn pick_next_word(
+        pool: &[WordCardItemDto],
+        p_data: &WordCardsPersisted,
+        exclude_id: Option<&str>,
+        now: u64,
+    ) -> Option<WordCardItemDto> {
+        if pool.is_empty() {
+            return None;
+        }
+        let allow_exclude = pool.len() > 1;
+        let is_allowed = |item: &WordCardItemDto| -> bool {
+            !allow_exclude || exclude_id != Some(item.id.as_str())
+        };
+
+        // 1. Most overdue due word (due_sec > 0 && due_sec <= now)
+        let mut best_overdue: Option<(u64, &WordCardItemDto)> = None;
+        // 2. First unseen word (lv == 0 && due_sec == 0)
+        let mut first_unseen: Option<&WordCardItemDto> = None;
+        // 3. Soonest upcoming word
+        let mut best_upcoming: Option<(u64, &WordCardItemDto)> = None;
+
+        for item in pool {
+            if !is_allowed(item) {
+                continue;
+            }
+            let rec = p_data.srs.get(&item.id);
+            let lv = rec.map(|r| r.lv).unwrap_or(0);
+            let due = rec.map(|r| r.due_sec).unwrap_or(0);
+
+            if due > 0 && due <= now {
+                if best_overdue.map(|(d, _)| due < d).unwrap_or(true) {
+                    best_overdue = Some((due, item));
+                }
+            } else if lv == 0 && due == 0 {
+                if first_unseen.is_none() {
+                    first_unseen = Some(item);
+                }
+            } else if best_upcoming.map(|(d, _)| due < d).unwrap_or(true) {
+                best_upcoming = Some((due, item));
+            }
+        }
+
+        best_overdue
+            .map(|(_, item)| item.clone())
+            .or_else(|| first_unseen.cloned())
+            .or_else(|| best_upcoming.map(|(_, item)| item.clone()))
+            .or_else(|| pool.first().cloned())
     }
 
     fn build_quiz_options(
-        items: &[WordCardItemDto],
-        current_idx: usize,
+        &self,
+        lang: &str,
+        book: &str,
+        quiz_type: &str,
+        pool: &[WordCardItemDto],
+        target: &WordCardItemDto,
     ) -> Vec<WordCardsQuizOptionDto> {
-        let Some(target) = items.get(current_idx) else {
-            return Vec::new();
+        let option_text = |item: &WordCardItemDto| -> (String, String) {
+            if lang == "ja" && quiz_type == "reading" {
+                if book == "kana" || item.kana.is_empty() {
+                    (item.romaji.clone(), String::new())
+                } else {
+                    (item.kana.clone(), item.romaji.clone())
+                }
+            } else {
+                (item.meaning.clone(), String::new())
+            }
         };
+
+        let (target_label, target_sub) = option_text(target);
         let mut opts = vec![WordCardsQuizOptionDto {
             id: target.id.clone(),
-            meaning: target.meaning.clone(),
+            label: target_label.clone(),
+            sublabel: target_sub,
         }];
-        let total = items.len();
+
+        // Supplement distractors from main deck if custom/mistakes deck has < 4 words
+        let fallback_arc;
+        let source: &[WordCardItemDto] = if pool.len() >= 4 {
+            pool
+        } else {
+            let rk = if lang == "ja" { "ja_n5" } else { "en_cet" };
+            let entries = self.load_book_entries(rk);
+            let p_empty = WordCardsPersisted::default();
+            fallback_arc = entries
+                .iter()
+                .take(40)
+                .map(|e| Self::entry_to_dto(e, lang, if lang == "ja" { "n5" } else { "cet" }, false, &p_empty, 0))
+                .collect::<Vec<_>>();
+            &fallback_arc
+        };
+
+        let total = source.len();
         if total > 1 {
-            // Deterministic pseudo-shuffle based on target id & total length
             let seed = target
                 .id
                 .bytes()
                 .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
             let step = (seed % (total - 1)).max(1);
-            let mut probe = (current_idx + step) % total;
+            let mut probe = seed % total;
             let mut attempts = 0;
+            let mut used_labels = HashSet::new();
+            used_labels.insert(target_label);
+
             while opts.len() < 4 && attempts < total * 2 {
-                let cand = &items[probe];
-                if cand.id != target.id && !opts.iter().any(|o| o.id == cand.id) {
-                    opts.push(WordCardsQuizOptionDto {
-                        id: cand.id.clone(),
-                        meaning: cand.meaning.clone(),
-                    });
+                let cand = &source[probe];
+                if cand.id != target.id {
+                    let (lbl, sub) = option_text(cand);
+                    if !lbl.is_empty() && used_labels.insert(lbl.clone()) {
+                        opts.push(WordCardsQuizOptionDto {
+                            id: cand.id.clone(),
+                            label: lbl,
+                            sublabel: sub,
+                        });
+                    }
                 }
-                probe = (probe + step.max(1)) % total;
-                if probe == current_idx {
-                    probe = (probe + 1) % total;
-                }
+                probe = (probe + step) % total;
                 attempts += 1;
             }
-            // Rotate options deterministically so correct answer isn't always first
+
             let rot = seed % opts.len();
             opts.rotate_left(rot);
         }
         opts
     }
 
+    fn update_streak_on_learn(p: &mut WordCardsPersisted, daily_goal: u32) {
+        let today = today_key();
+        if p.learned_day_key != today {
+            p.learned_day_key = today.clone();
+            p.learned_today = 0;
+        }
+        p.learned_today = p.learned_today.saturating_add(1);
+        if p.learned_today >= daily_goal && p.last_streak_day != today {
+            if p.last_streak_day == yesterday_key() {
+                p.streak_days = p.streak_days.saturating_add(1);
+            } else {
+                p.streak_days = 1;
+            }
+            p.last_streak_day = today;
+        }
+    }
+
+    fn record_know(p: &mut WordCardsPersisted, id: &str, daily_goal: u32, now: u64) {
+        let rec = p.srs.entry(id.to_string()).or_default();
+        rec.lv = (rec.lv + 1).min(7);
+        rec.due_sec = now + SRS_INTERVALS[rec.lv as usize];
+        let new_lv = rec.lv;
+        if new_lv >= 2 {
+            p.mistakes_en.retain(|x| x != id);
+            p.mistakes_ja.retain(|x| x != id);
+        }
+        Self::update_streak_on_learn(p, daily_goal);
+    }
+
+    fn record_fuzzy(p: &mut WordCardsPersisted, id: &str, daily_goal: u32, now: u64) {
+        let rec = p.srs.entry(id.to_string()).or_default();
+        rec.lv = rec.lv.clamp(1, 2);
+        rec.due_sec = now + 300;
+        Self::update_streak_on_learn(p, daily_goal);
+    }
+
+    fn record_forgot(p: &mut WordCardsPersisted, id: &str, lang: &str, now: u64) {
+        let rec = p.srs.entry(id.to_string()).or_default();
+        rec.lv = 0;
+        rec.due_sec = now + 120;
+        rec.err = rec.err.saturating_add(1);
+
+        let list = if lang == "ja" {
+            &mut p.mistakes_ja
+        } else {
+            &mut p.mistakes_en
+        };
+        list.retain(|x| x != id);
+        list.insert(0, id.to_string());
+        if list.len() > MAX_MISTAKES_PER_LANG {
+            list.truncate(MAX_MISTAKES_PER_LANG);
+        }
+    }
+
+    fn build_available_books(
+        &self,
+        lang: &str,
+        active_book: &str,
+        active_pool: &[WordCardItemDto],
+        p_data: &WordCardsPersisted,
+        now: u64,
+    ) -> Vec<WordBookMetaDto> {
+        let manifest = self.ensure_manifest();
+        let mut out = Vec::new();
+        for &(book_id, name, res_key) in book_meta_defs(lang) {
+            if book_id == "custom" {
+                let custom_list: Vec<&CustomWordEntry> =
+                    p_data.custom_words.iter().filter(|c| c.lang == lang).collect();
+                let due = custom_list
+                    .iter()
+                    .filter(|c| {
+                        p_data
+                            .srs
+                            .get(&c.id)
+                            .map(|r| r.due_sec > 0 && r.due_sec <= now)
+                            .unwrap_or(false)
+                    })
+                    .count() as u32;
+                out.push(WordBookMetaDto {
+                    id: book_id.to_string(),
+                    name: name.to_string(),
+                    total: custom_list.len() as u32,
+                    due,
+                });
+            } else if book_id == "mistakes" {
+                let mistakes = if lang == "ja" {
+                    &p_data.mistakes_ja
+                } else {
+                    &p_data.mistakes_en
+                };
+                out.push(WordBookMetaDto {
+                    id: book_id.to_string(),
+                    name: name.to_string(),
+                    total: mistakes.len() as u32,
+                    due: mistakes.len() as u32,
+                });
+            } else if book_id == active_book {
+                let due = active_pool.iter().filter(|i| i.is_due).count() as u32;
+                out.push(WordBookMetaDto {
+                    id: book_id.to_string(),
+                    name: name.to_string(),
+                    total: active_pool.len() as u32,
+                    due,
+                });
+            } else {
+                let total = manifest.get(res_key).copied().unwrap_or_else(|| {
+                    if let Ok(cache) = self.wordbooks_cache.lock() {
+                        cache.get(res_key).map(|v| v.len() as u32).unwrap_or(0)
+                    } else {
+                        0
+                    }
+                });
+                let prefix = id_prefix_for_book(lang, book_id).unwrap_or("");
+                let due = p_data
+                    .srs
+                    .iter()
+                    .filter(|(k, r)| k.starts_with(prefix) && r.due_sec > 0 && r.due_sec <= now)
+                    .count() as u32;
+                out.push(WordBookMetaDto {
+                    id: book_id.to_string(),
+                    name: name.to_string(),
+                    total,
+                    due,
+                });
+            }
+        }
+        out
+    }
+
     fn build_payload(&self) -> WordCardsPayload {
+        let now = now_sec();
         let s = self
             .settings
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        let mut p_data = self
+        let book = s.active_book().to_string();
+
+        let p_data = self
             .persisted
             .lock()
             .map(|mut g| {
-                if g.learned_day_key != today_key() {
-                    g.learned_day_key = today_key();
+                let today = today_key();
+                if g.learned_day_key != today {
+                    g.learned_day_key = today;
                     g.learned_today = 0;
                 }
                 g.clone()
             })
             .unwrap_or_default();
 
-        let items = self.pool_for_lang(&s.lang, &p_data);
-        let deck = Self::deck_indices(&items, &s.mode);
-        let current_idx = if deck.is_empty() {
-            None
-        } else {
-            let mut cur = self.cursor.lock().map(|g| *g).unwrap_or(0);
-            cur %= deck.len();
-            if let Ok(mut g) = self.cursor.lock() {
-                *g = cur;
+        let pool = self.pool_for_selection(&s.lang, &book, &p_data, now);
+        let current = {
+            let cur_id = self.current_word_id.lock().ok().and_then(|g| g.clone());
+            let persisted_id = p_data
+                .current_word_by_book
+                .get(&Self::book_word_key(&s.lang, &book))
+                .cloned();
+            let found = cur_id
+                .or(persisted_id)
+                .and_then(|cid| pool.iter().find(|i| i.id == cid).cloned());
+            let selected = found.or_else(|| Self::pick_next_word(&pool, &p_data, None, now));
+            if let Ok(mut g) = self.current_word_id.lock() {
+                *g = selected.as_ref().map(|x| x.id.clone());
             }
-            Some(deck[cur])
+            selected
         };
 
-        let current = current_idx.and_then(|idx| items.get(idx).cloned());
         let quiz_options = if s.mode == "quiz" {
-            current_idx
-                .map(|idx| Self::build_quiz_options(&items, idx))
+            current
+                .as_ref()
+                .map(|cur| self.build_quiz_options(&s.lang, &book, &s.quiz_type, &pool, cur))
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
 
-        let mastered_count = items.iter().filter(|i| i.mastered).count() as u32;
-        let wrong_count = items.iter().filter(|i| i.wrong_count > 0).count() as u32;
-        let custom_words = items.iter().filter(|i| i.custom).cloned().collect();
-        let _ = &mut p_data;
+        let mastered_count = pool.iter().filter(|i| i.level >= 4).count() as u32;
+        let due_count = pool.iter().filter(|i| i.is_due).count() as u32;
+        let mistake_count = if s.lang == "ja" {
+            p_data.mistakes_ja.len() as u32
+        } else {
+            p_data.mistakes_en.len() as u32
+        };
+        let available_books =
+            self.build_available_books(&s.lang, &book, &pool, &p_data, now);
+        let custom_words = p_data
+            .custom_words
+            .iter()
+            .filter(|c| c.lang == s.lang)
+            .map(|c| Self::custom_to_dto(c, &p_data, now))
+            .collect();
+        let spell_hint_count = self.spell_hint_count.lock().map(|g| *g).unwrap_or(0);
 
         WordCardsPayload {
             lang: s.lang,
+            book,
             mode: s.mode,
+            quiz_type: s.quiz_type,
+            hide_furigana: s.hide_furigana,
+            voice_accent: s.voice_accent,
             daily_goal: s.daily_goal,
             learned_today: p_data.learned_today,
-            total_words: items.len() as u32,
+            total_words: pool.len() as u32,
             mastered_count,
-            wrong_count,
+            due_count,
+            mistake_count,
+            streak_days: p_data.streak_days,
+            spell_hint_count,
             show_in_capsule: s.show_in_capsule,
             capsule_rotate_secs: s.capsule_rotate_secs,
+            available_books,
             current,
             quiz_options,
             custom_words,
             updated_at_ms: now_ms(),
+        }
+    }
+
+    fn advance_to_next(&self, exclude_id: Option<&str>) {
+        let now = now_sec();
+        let s = self
+            .settings
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let book = s.active_book().to_string();
+        let p_data = self
+            .persisted
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let pool = self.pool_for_selection(&s.lang, &book, &p_data, now);
+        if let Some(prev_id) = exclude_id {
+            if let Ok(mut hist) = self.history.lock() {
+                if hist.last().map(|x| x.as_str()) != Some(prev_id) {
+                    hist.push(prev_id.to_string());
+                    if hist.len() > 50 {
+                        hist.remove(0);
+                    }
+                }
+            }
+        }
+        let next_item = Self::pick_next_word(&pool, &p_data, exclude_id, now);
+        let next_id = next_item.as_ref().map(|x| x.id.clone());
+        if let Ok(mut cur) = self.current_word_id.lock() {
+            *cur = next_id.clone();
+        }
+        self.save_current_word_for_book(&s.lang, &book, next_id.as_deref());
+        if let Ok(mut hint) = self.spell_hint_count.lock() {
+            *hint = 0;
         }
     }
 
@@ -456,17 +1001,43 @@ pub struct WordCardsModule {
 
 impl WordCardsModule {
     pub fn new(storage_dir: Option<PathBuf>) -> Self {
-        let state_path = storage_dir.map(|d| d.join("word_cards_state.json"));
+        let state_path = storage_dir.map(|d| d.join("word_cards_v2.json"));
         let persisted = WordCardsInner::load_persisted(state_path.as_ref());
         Self {
             inner: Arc::new(WordCardsInner {
                 state_path,
+                resource_dir: Mutex::new(None),
+                wordbooks_cache: Mutex::new(HashMap::new()),
+                manifest_counts: Mutex::new(None),
                 settings: Mutex::new(WordCardsSettings::default()),
                 persisted: Mutex::new(persisted),
-                cursor: Mutex::new(0),
+                current_word_id: Mutex::new(None),
+                history: Mutex::new(Vec::new()),
+                spell_hint_count: Mutex::new(0),
                 notify: Notify::new(),
             }),
         }
+    }
+
+    pub fn set_resource_dir(&self, dir: PathBuf) {
+        if let Ok(mut guard) = self.inner.resource_dir.lock() {
+            *guard = Some(dir);
+        }
+    }
+
+    fn resolve_target_id(&self, payload: &serde_json::Value) -> Option<String> {
+        payload
+            .get("id")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                self.inner
+                    .current_word_id
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+            })
+            .or_else(|| self.inner.build_payload().current.map(|c| c.id))
     }
 
     pub fn apply_action(
@@ -476,6 +1047,7 @@ impl WordCardsModule {
         payload: serde_json::Value,
     ) -> Result<(bool, serde_json::Value), String> {
         let mut settings_changed = false;
+        let mut extra_correct: Option<bool> = None;
 
         match action {
             "set_settings" => {
@@ -486,12 +1058,32 @@ impl WordCardsModule {
                         .lock()
                         .map_err(|_| "word-cards lock poisoned".to_string())?;
                     let prev_lang = guard.lang.clone();
+                    let prev_book = guard.active_book().to_string();
                     let prev_mode = guard.mode.clone();
+
                     if let Some(v) = payload.get("lang").and_then(|x| x.as_str()) {
                         guard.lang = v.to_string();
                     }
+                    if let Some(v) = payload.get("en_book").and_then(|x| x.as_str()) {
+                        guard.en_book = v.to_string();
+                    }
+                    if let Some(v) = payload.get("ja_book").and_then(|x| x.as_str()) {
+                        guard.ja_book = v.to_string();
+                    }
+                    if let Some(v) = payload.get("book").and_then(|x| x.as_str()) {
+                        guard.set_active_book(v);
+                    }
                     if let Some(v) = payload.get("mode").and_then(|x| x.as_str()) {
                         guard.mode = v.to_string();
+                    }
+                    if let Some(v) = payload.get("quiz_type").and_then(|x| x.as_str()) {
+                        guard.quiz_type = v.to_string();
+                    }
+                    if let Some(v) = payload.get("hide_furigana").and_then(|x| x.as_bool()) {
+                        guard.hide_furigana = v;
+                    }
+                    if let Some(v) = payload.get("voice_accent").and_then(|x| x.as_str()) {
+                        guard.voice_accent = v.to_string();
                     }
                     if let Some(v) = payload.get("daily_goal").and_then(|x| x.as_u64()) {
                         guard.daily_goal = v as u32;
@@ -503,9 +1095,20 @@ impl WordCardsModule {
                         guard.capsule_rotate_secs = v as u32;
                     }
                     guard.sanitize();
-                    if guard.lang != prev_lang || guard.mode != prev_mode {
-                        if let Ok(mut c) = self.inner.cursor.lock() {
-                            *c = 0;
+
+                    if guard.lang != prev_lang || guard.active_book() != prev_book {
+                        if let Ok(mut c) = self.inner.current_word_id.lock() {
+                            *c = None;
+                        }
+                        if let Ok(mut h) = self.inner.history.lock() {
+                            h.clear();
+                        }
+                        if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
+                            *hint = 0;
+                        }
+                    } else if guard.mode != prev_mode {
+                        if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
+                            *hint = 0;
                         }
                     }
                     guard.clone()
@@ -517,68 +1120,77 @@ impl WordCardsModule {
                 return Ok((settings_changed, val));
             }
             "next" => {
-                if let Ok(mut c) = self.inner.cursor.lock() {
-                    *c = c.wrapping_add(1);
-                }
+                let cur = self
+                    .inner
+                    .current_word_id
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                self.inner.advance_to_next(cur.as_deref());
             }
             "prev" => {
-                let s = self
-                    .inner
-                    .settings
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let p_data = self
-                    .inner
-                    .persisted
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let items = self.inner.pool_for_lang(&s.lang, &p_data);
-                let deck = WordCardsInner::deck_indices(&items, &s.mode);
-                if !deck.is_empty() {
-                    if let Ok(mut c) = self.inner.cursor.lock() {
-                        *c = if *c == 0 { deck.len() - 1 } else { *c - 1 };
+                let prev_id = self.inner.history.lock().ok().and_then(|mut h| h.pop());
+                if let Some(pid) = prev_id {
+                    if let Ok(mut cur) = self.inner.current_word_id.lock() {
+                        *cur = Some(pid.clone());
+                    }
+                    if let Ok(s) = self.inner.settings.lock() {
+                        let lang = s.lang.clone();
+                        let book = s.active_book().to_string();
+                        drop(s);
+                        self.inner.save_current_word_for_book(&lang, &book, Some(&pid));
+                    }
+                    if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
+                        *hint = 0;
                     }
                 }
             }
             "know" => {
-                let current_id = payload
-                    .get("id")
-                    .and_then(|x| x.as_str())
-                    .map(|s| s.to_string())
-                    .or_else(|| self.inner.build_payload().current.map(|c| c.id));
-                if let Some(id) = current_id {
+                if let Some(id) = self.resolve_target_id(&payload) {
+                    let goal = self
+                        .inner
+                        .settings
+                        .lock()
+                        .map(|g| g.daily_goal)
+                        .unwrap_or(20);
+                    let now = now_sec();
                     if let Ok(mut p) = self.inner.persisted.lock() {
-                        if p.learned_day_key != today_key() {
-                            p.learned_day_key = today_key();
-                            p.learned_today = 0;
-                        }
-                        if !p.mastered_ids.contains(&id) {
-                            p.mastered_ids.push(id.clone());
-                        }
-                        p.wrong_counts.remove(&id);
-                        p.learned_today = p.learned_today.saturating_add(1);
+                        WordCardsInner::record_know(&mut p, &id, goal, now);
                         self.inner.save_persisted(&p);
                     }
+                    self.inner.advance_to_next(Some(&id));
+                }
+            }
+            "fuzzy" => {
+                if let Some(id) = self.resolve_target_id(&payload) {
+                    let goal = self
+                        .inner
+                        .settings
+                        .lock()
+                        .map(|g| g.daily_goal)
+                        .unwrap_or(20);
+                    let now = now_sec();
+                    if let Ok(mut p) = self.inner.persisted.lock() {
+                        WordCardsInner::record_fuzzy(&mut p, &id, goal, now);
+                        self.inner.save_persisted(&p);
+                    }
+                    self.inner.advance_to_next(Some(&id));
                 }
             }
             "forgot" => {
-                let current_id = payload
-                    .get("id")
-                    .and_then(|x| x.as_str())
-                    .map(|s| s.to_string())
-                    .or_else(|| self.inner.build_payload().current.map(|c| c.id));
-                if let Some(id) = current_id {
+                if let Some(id) = self.resolve_target_id(&payload) {
+                    let lang = self
+                        .inner
+                        .settings
+                        .lock()
+                        .map(|g| g.lang.clone())
+                        .unwrap_or_else(|_| "en".to_string());
+                    let now = now_sec();
                     if let Ok(mut p) = self.inner.persisted.lock() {
-                        p.mastered_ids.retain(|x| x != &id);
-                        let cnt = p.wrong_counts.entry(id).or_insert(0);
-                        *cnt = cnt.saturating_add(1);
+                        WordCardsInner::record_forgot(&mut p, &id, &lang, now);
                         self.inner.save_persisted(&p);
                     }
-                    if let Ok(mut c) = self.inner.cursor.lock() {
-                        *c = c.wrapping_add(1);
-                    }
+                    self.inner.advance_to_next(Some(&id));
                 }
             }
             "quiz_answer" => {
@@ -587,33 +1199,94 @@ impl WordCardsModule {
                     .and_then(|x| x.as_str())
                     .unwrap_or_default()
                     .to_string();
-                let current_id = payload
-                    .get("id")
-                    .and_then(|x| x.as_str())
-                    .map(|s| s.to_string())
-                    .or_else(|| self.inner.build_payload().current.map(|c| c.id));
-                if let Some(target_id) = current_id {
+                if let Some(target_id) = self.resolve_target_id(&payload) {
                     let correct = chosen == target_id;
+                    extra_correct = Some(correct);
+                    let (lang, goal) = self
+                        .inner
+                        .settings
+                        .lock()
+                        .map(|g| (g.lang.clone(), g.daily_goal))
+                        .unwrap_or_else(|_| ("en".to_string(), 20));
+                    let now = now_sec();
                     if let Ok(mut p) = self.inner.persisted.lock() {
-                        if p.learned_day_key != today_key() {
-                            p.learned_day_key = today_key();
-                            p.learned_today = 0;
-                        }
                         if correct {
-                            if !p.mastered_ids.contains(&target_id) {
-                                p.mastered_ids.push(target_id.clone());
-                            }
-                            p.wrong_counts.remove(&target_id);
-                            p.learned_today = p.learned_today.saturating_add(1);
+                            WordCardsInner::record_know(&mut p, &target_id, goal, now);
                         } else {
-                            p.mastered_ids.retain(|x| x != &target_id);
-                            let cnt = p.wrong_counts.entry(target_id).or_insert(0);
-                            *cnt = cnt.saturating_add(1);
-                            if let Ok(mut c) = self.inner.cursor.lock() {
-                                *c = c.wrapping_add(1);
-                            }
+                            // Record mistake without advancing so user can retry immediately
+                            WordCardsInner::record_forgot(&mut p, &target_id, &lang, now);
                         }
                         self.inner.save_persisted(&p);
+                    }
+                    if correct {
+                        self.inner.advance_to_next(Some(&target_id));
+                    }
+                }
+            }
+            "spell_hint" => {
+                let p_cur = self.inner.build_payload().current;
+                let max_len = p_cur
+                    .as_ref()
+                    .map(|c| {
+                        let target = if c.lang == "ja" {
+                            if !c.kana.is_empty() {
+                                &c.kana
+                            } else {
+                                &c.romaji
+                            }
+                        } else {
+                            &c.word
+                        };
+                        target.chars().count().max(1) as u32
+                    })
+                    .unwrap_or(12);
+                if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
+                    *hint = (*hint + 1).min(max_len);
+                }
+            }
+            "submit_spell" => {
+                let input = payload
+                    .get("input")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let current_payload = self.inner.build_payload();
+                if let Some(cur) = current_payload.current {
+                    let target_id = cur.id.clone();
+                    let correct = if cur.lang == "ja" {
+                        let in_kana = normalize_kana(&input);
+                        let w_kana = normalize_kana(&cur.word);
+                        let k_kana = normalize_kana(&cur.kana);
+                        let in_ro = normalize_romaji(&input);
+                        let t_ro = normalize_romaji(&cur.romaji);
+                        (!in_kana.is_empty() && (in_kana == w_kana || (!k_kana.is_empty() && in_kana == k_kana)))
+                            || (!in_ro.is_empty() && !t_ro.is_empty() && in_ro == t_ro)
+                    } else {
+                        !input.is_empty()
+                            && input.eq_ignore_ascii_case(cur.word.trim())
+                    };
+                    extra_correct = Some(correct);
+
+                    let (lang, goal) = self
+                        .inner
+                        .settings
+                        .lock()
+                        .map(|g| (g.lang.clone(), g.daily_goal))
+                        .unwrap_or_else(|_| ("en".to_string(), 20));
+                    let now = now_sec();
+                    if let Ok(mut p) = self.inner.persisted.lock() {
+                        if correct {
+                            WordCardsInner::record_know(&mut p, &target_id, goal, now);
+                        } else {
+                            WordCardsInner::record_forgot(&mut p, &target_id, &lang, now);
+                        }
+                        self.inner.save_persisted(&p);
+                    }
+                    if correct {
+                        self.inner.advance_to_next(Some(&target_id));
+                    } else if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
+                        *hint = (*hint + 1).min(16);
                     }
                 }
             }
@@ -624,8 +1297,20 @@ impl WordCardsModule {
                     .unwrap_or_default()
                     .trim()
                     .to_string();
-                let reading = payload
-                    .get("reading")
+                let phonetic = payload
+                    .get("phonetic")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let kana = payload
+                    .get("kana")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let romaji = payload
+                    .get("romaji")
                     .and_then(|x| x.as_str())
                     .unwrap_or_default()
                     .trim()
@@ -642,12 +1327,19 @@ impl WordCardsModule {
                     .unwrap_or_default()
                     .trim()
                     .to_string();
+                let example_cn = payload
+                    .get("example_cn")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
                 let lang = payload
                     .get("lang")
                     .and_then(|x| x.as_str())
                     .map(|s| if s == "ja" { "ja" } else { "en" })
                     .unwrap_or("en")
                     .to_string();
+
                 if word.is_empty() || meaning.is_empty() {
                     return Err("单词和释义不能为空".to_string());
                 }
@@ -659,9 +1351,12 @@ impl WordCardsModule {
                             id,
                             lang,
                             word,
-                            reading,
+                            phonetic,
+                            kana,
+                            romaji,
                             meaning,
                             example,
+                            example_cn,
                         },
                     );
                     self.inner.save_persisted(&p);
@@ -674,8 +1369,9 @@ impl WordCardsModule {
                     .unwrap_or_default();
                 if let Ok(mut p) = self.inner.persisted.lock() {
                     p.custom_words.retain(|c| c.id != id);
-                    p.mastered_ids.retain(|x| x != id);
-                    p.wrong_counts.remove(id);
+                    p.srs.remove(id);
+                    p.mistakes_en.retain(|x| x != id);
+                    p.mistakes_ja.retain(|x| x != id);
                     self.inner.save_persisted(&p);
                 }
             }
@@ -689,21 +1385,41 @@ impl WordCardsModule {
                 if let Ok(mut p) = self.inner.persisted.lock() {
                     let prefix = if lang == "ja" { "ja-" } else { "en-" };
                     let custom_prefix = format!("custom-{}-", lang);
-                    p.mastered_ids
-                        .retain(|id| !id.starts_with(prefix) && !id.starts_with(&custom_prefix));
-                    p.wrong_counts
+                    let book_prefix = format!("{}:", lang);
+                    p.srs
                         .retain(|id, _| !id.starts_with(prefix) && !id.starts_with(&custom_prefix));
+                    p.current_word_by_book
+                        .retain(|k, _| !k.starts_with(&book_prefix));
+                    if lang == "ja" {
+                        p.mistakes_ja.clear();
+                    } else {
+                        p.mistakes_en.clear();
+                    }
                     self.inner.save_persisted(&p);
                 }
-                if let Ok(mut c) = self.inner.cursor.lock() {
-                    *c = 0;
+                if let Ok(mut cur) = self.inner.current_word_id.lock() {
+                    *cur = None;
+                }
+                if let Ok(mut h) = self.inner.history.lock() {
+                    h.clear();
+                }
+                if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
+                    *hint = 0;
                 }
             }
             other => return Err(format!("unknown word-cards action: {}", other)),
         }
 
         self.inner.emit(ctx);
-        let val = serde_json::to_value(self.inner.build_payload()).map_err(|e| e.to_string())?;
+        let built = self.inner.build_payload();
+        let val = if let Some(correct) = extra_correct {
+            serde_json::json!({
+                "correct": correct,
+                "payload": built,
+            })
+        } else {
+            serde_json::to_value(built).map_err(|e| e.to_string())?
+        };
         Ok((settings_changed, val))
     }
 
@@ -722,14 +1438,14 @@ impl Module for WordCardsModule {
         ModuleManifest {
             id: "word-cards".to_string(),
             name: "随手背词".to_string(),
-            description: "内置英/日双语词库，支持闪卡记忆、四选一测验、错词复习与胶囊常驻".to_string(),
+            description: "全量英/日分级词库（四六级/雅思/科研/五十音/JLPT N5–N1），支持艾宾浩斯复习、假名注音与拼写听写".to_string(),
             category: ModuleCategory::Productivity,
             icon: "book".to_string(),
             default_enabled: false,
             requires_permissions: vec![],
             phase: "Phase 2".to_string(),
             coming_soon: false,
-            overhead_hint: "本地词库 · 零网络".to_string(),
+            overhead_hint: "按需加载 · 关闭零占用".to_string(),
         }
     }
 
@@ -763,14 +1479,14 @@ impl Module for WordCardsModule {
                         _ = cancel.cancelled() => break,
                         _ = inner.notify.notified() => {}
                         _ = tokio::time::sleep(Duration::from_secs(secs as u64)) => {
-                            if let Ok(mut c) = inner.cursor.lock() {
-                                *c = c.wrapping_add(1);
-                            }
+                            let cur = inner.current_word_id.lock().ok().and_then(|g| g.clone());
+                            inner.advance_to_next(cur.as_deref());
                             inner.emit(&ctx);
                         }
                     }
                 }
             }
+            inner.clear_wordbook_cache();
         })
     }
 }
@@ -787,72 +1503,238 @@ mod tests {
     }
 
     #[test]
-    fn word_cards_en_ja_switch_know_forgot_quiz_and_custom() {
+    fn srs_three_tiers_and_mistakes_book() {
         let reg = ModuleRegistry::new(Arc::new(DummySink));
         let ctx = reg.context();
         let mod_wc = WordCardsModule::new(None);
 
         let p0 = mod_wc.inner.build_payload();
         assert_eq!(p0.lang, "en");
-        assert!(p0.total_words >= 60);
-        let first_en = p0.current.clone().unwrap();
+        assert_eq!(p0.book, "cet");
+        assert!(!p0.available_books.is_empty());
+        let first = p0.current.clone().unwrap();
 
-        // Mark forgot -> increments wrong_count
+        // Forgot -> lv = 0, added to mistakes
         mod_wc
-            .apply_action(&ctx, "forgot", serde_json::json!({ "id": first_en.id }))
+            .apply_action(&ctx, "forgot", serde_json::json!({ "id": first.id }))
             .unwrap();
-        let p_after_forgot = mod_wc.inner.build_payload();
-        assert_eq!(p_after_forgot.wrong_count, 1);
+        let p_forgot = mod_wc.inner.build_payload();
+        assert_eq!(p_forgot.mistake_count, 1);
 
-        // Switch to review mode -> sees the wrong word
+        // Fuzzy -> lv = 1, still in mistakes until lv >= 2
         mod_wc
-            .apply_action(&ctx, "set_settings", serde_json::json!({ "mode": "review" }))
+            .apply_action(&ctx, "fuzzy", serde_json::json!({ "id": first.id }))
             .unwrap();
-        let p_rev = mod_wc.inner.build_payload();
-        assert_eq!(p_rev.current.as_ref().unwrap().id, first_en.id);
+        {
+            let p = mod_wc.inner.persisted.lock().unwrap();
+            assert_eq!(p.srs.get(&first.id).unwrap().lv, 1);
+        }
 
-        // Mark know -> mastered + clears wrong_count
+        // Know once -> lv = 2 -> removed from mistakes
         mod_wc
-            .apply_action(&ctx, "know", serde_json::json!({ "id": first_en.id }))
+            .apply_action(&ctx, "know", serde_json::json!({ "id": first.id }))
             .unwrap();
-        let p_known = mod_wc.inner.build_payload();
-        assert_eq!(p_known.mastered_count, 1);
-        assert_eq!(p_known.wrong_count, 0);
-        assert_eq!(p_known.learned_today, 1);
+        let p_know2 = mod_wc.inner.build_payload();
+        assert_eq!(p_know2.mistake_count, 0);
 
-        // Switch to Japanese + quiz mode
+        // Know twice more -> lv = 4 -> mastered
+        mod_wc
+            .apply_action(&ctx, "know", serde_json::json!({ "id": first.id }))
+            .unwrap();
+        mod_wc
+            .apply_action(&ctx, "know", serde_json::json!({ "id": first.id }))
+            .unwrap();
+        let p_master = mod_wc.inner.build_payload();
+        assert_eq!(p_master.mastered_count, 1);
+    }
+
+    #[test]
+    fn due_word_priority_picks_most_overdue_first() {
+        let reg = ModuleRegistry::new(Arc::new(DummySink));
+        let ctx = reg.context();
+        let mod_wc = WordCardsModule::new(None);
+
+        let p0 = mod_wc.inner.build_payload();
+        let first_id = p0.current.clone().unwrap().id;
+        mod_wc
+            .apply_action(&ctx, "next", serde_json::json!({}))
+            .unwrap();
+        let second_id = mod_wc.inner.build_payload().current.unwrap().id;
+        assert_ne!(first_id, second_id);
+
+        // Make first_id overdue in the past
+        {
+            let mut p = mod_wc.inner.persisted.lock().unwrap();
+            p.srs.insert(
+                first_id.clone(),
+                SrsRecord {
+                    lv: 1,
+                    due_sec: now_sec().saturating_sub(60),
+                    err: 1,
+                },
+            );
+        }
+        mod_wc
+            .apply_action(&ctx, "next", serde_json::json!({}))
+            .unwrap();
+        let picked = mod_wc.inner.build_payload().current.unwrap();
+        assert_eq!(picked.id, first_id);
+        assert!(picked.is_due);
+    }
+
+    #[test]
+    fn quiz_wrong_stays_for_retry_and_ja_reading_quiz() {
+        let reg = ModuleRegistry::new(Arc::new(DummySink));
+        let ctx = reg.context();
+        let mod_wc = WordCardsModule::new(None);
+
         mod_wc
             .apply_action(
                 &ctx,
                 "set_settings",
-                serde_json::json!({ "lang": "ja", "mode": "quiz" }),
+                serde_json::json!({ "lang": "ja", "book": "n5", "mode": "quiz", "quiz_type": "reading" }),
             )
             .unwrap();
         let p_ja = mod_wc.inner.build_payload();
         assert_eq!(p_ja.lang, "ja");
-        assert!(p_ja.total_words >= 60);
+        assert_eq!(p_ja.quiz_type, "reading");
         assert_eq!(p_ja.quiz_options.len(), 4);
+        let target = p_ja.current.clone().unwrap();
+        let wrong_opt = p_ja
+            .quiz_options
+            .iter()
+            .find(|o| o.id != target.id)
+            .unwrap()
+            .id
+            .clone();
 
-        // Add & delete custom Japanese word
+        // Wrong answer records mistake and keeps same target word
+        let (_, res_wrong) = mod_wc
+            .apply_action(
+                &ctx,
+                "quiz_answer",
+                serde_json::json!({ "id": target.id, "chosen_id": wrong_opt }),
+            )
+            .unwrap();
+        assert_eq!(res_wrong.get("correct").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            mod_wc.inner.build_payload().current.as_ref().unwrap().id,
+            target.id
+        );
+        assert_eq!(mod_wc.inner.build_payload().mistake_count, 1);
+
+        // Correct answer advances
+        let (_, res_ok) = mod_wc
+            .apply_action(
+                &ctx,
+                "quiz_answer",
+                serde_json::json!({ "id": target.id, "chosen_id": target.id }),
+            )
+            .unwrap();
+        assert_eq!(res_ok.get("correct").and_then(|v| v.as_bool()), Some(true));
+        assert_ne!(
+            mod_wc.inner.build_payload().current.as_ref().unwrap().id,
+            target.id
+        );
+    }
+
+    #[test]
+    fn spell_check_en_and_ja_romaji_with_hints() {
+        let reg = ModuleRegistry::new(Arc::new(DummySink));
+        let ctx = reg.context();
+        let mod_wc = WordCardsModule::new(None);
+
+        mod_wc
+            .apply_action(&ctx, "set_settings", serde_json::json!({ "mode": "spell" }))
+            .unwrap();
+        let cur_en = mod_wc.inner.build_payload().current.unwrap();
+
+        // Hint increases counter
+        mod_wc
+            .apply_action(&ctx, "spell_hint", serde_json::json!({}))
+            .unwrap();
+        assert_eq!(mod_wc.inner.build_payload().spell_hint_count, 1);
+
+        // Wrong spell stays and increments hint
+        let (_, res_bad) = mod_wc
+            .apply_action(
+                &ctx,
+                "submit_spell",
+                serde_json::json!({ "input": "wrong_xyz" }),
+            )
+            .unwrap();
+        assert_eq!(res_bad.get("correct").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(mod_wc.inner.build_payload().spell_hint_count, 2);
+
+        // Case-insensitive exact match succeeds and advances
+        let (_, res_ok) = mod_wc
+            .apply_action(
+                &ctx,
+                "submit_spell",
+                serde_json::json!({ "input": cur_en.word.to_uppercase() }),
+            )
+            .unwrap();
+        assert_eq!(res_ok.get("correct").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(mod_wc.inner.build_payload().spell_hint_count, 0);
+
+        // Japanese romaji & kana spelling
         mod_wc
             .apply_action(
                 &ctx,
-                "add_custom",
-                serde_json::json!({
-                    "lang": "ja",
-                    "word": "ハンバーガー",
-                    "reading": "hanbāgā",
-                    "meaning": "汉堡包",
-                    "example": "ハンバーガーが大好きです。"
-                }),
+                "set_settings",
+                serde_json::json!({ "lang": "ja", "book": "n5", "mode": "spell" }),
             )
             .unwrap();
-        let p_custom = mod_wc.inner.build_payload();
-        assert_eq!(p_custom.custom_words.len(), 1);
-        let cid = p_custom.custom_words[0].id.clone();
-        mod_wc
-            .apply_action(&ctx, "delete_custom", serde_json::json!({ "id": cid }))
+        let cur_ja = mod_wc.inner.build_payload().current.unwrap();
+        let (_, res_ja) = mod_wc
+            .apply_action(
+                &ctx,
+                "submit_spell",
+                serde_json::json!({ "input": cur_ja.romaji }),
+            )
             .unwrap();
-        assert!(mod_wc.inner.build_payload().custom_words.is_empty());
+        assert_eq!(res_ja.get("correct").and_then(|v| v.as_bool()), Some(true));
+    }
+
+    #[test]
+    fn persists_progress_and_current_word_across_restart() {
+        let reg = ModuleRegistry::new(Arc::new(DummySink));
+        let ctx = reg.context();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hanbao_wc_restart_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        let expected_id: String;
+        let first_id: String;
+        {
+            let mod_wc = WordCardsModule::new(Some(tmp_dir.clone()));
+            let p0 = mod_wc.inner.build_payload();
+            first_id = p0.current.clone().unwrap().id;
+            mod_wc
+                .apply_action(&ctx, "know", serde_json::json!({ "id": first_id }))
+                .unwrap();
+            let p1 = mod_wc.inner.build_payload();
+            assert_eq!(p1.learned_today, 1);
+            expected_id = p1.current.clone().unwrap().id;
+            assert_ne!(expected_id, first_id);
+        }
+
+        // Simulate app restart with a fresh WordCardsModule reading the same storage dir
+        let restarted = WordCardsModule::new(Some(tmp_dir.clone()));
+        let restored = restarted.inner.build_payload();
+        assert_eq!(restored.learned_today, 1);
+        assert_eq!(
+            restored.current.as_ref().map(|c| c.id.as_str()),
+            Some(expected_id.as_str())
+        );
+        {
+            let p = restarted.inner.persisted.lock().unwrap();
+            assert_eq!(p.srs.get(&first_id).map(|r| r.lv), Some(1));
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

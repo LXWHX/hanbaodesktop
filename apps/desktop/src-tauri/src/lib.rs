@@ -218,6 +218,10 @@ pub fn run() {
             let _ = app_state.build_pet_menu_window_sync(&handle);
             let _ = app_state.build_taskbar_battery_window_sync(&handle);
 
+            if let Ok(res_dir) = app.path().resource_dir() {
+                app_state.word_cards_mod.set_resource_dir(res_dir);
+            }
+
             // Start enabled modules inside Tauri's Tokio runtime
             {
                 let modules_cfg = app_state
@@ -304,9 +308,9 @@ pub fn run() {
                     let mut gx = last_sent.0;
                     let mut gy = last_sent.1;
                     if (docked || coexist) && island_hwnd != 0 {
-                        if let Ok((l, t, r, b)) = get_window_physical_rect(island_hwnd) {
-                            let cx = (l + r) as f64 * 0.5;
-                            let cy = (t + b) as f64 * 0.5;
+                        if let Ok((l, t, w, h)) = get_window_physical_rect(island_hwnd) {
+                            let cx = l as f64 + w as f64 * 0.5;
+                            let cy = t as f64 + h as f64 * 0.5;
                             gx = (((px as f64 - cx) / 360.0).clamp(-1.0, 1.0)) as f32;
                             gy = (((py as f64 - cy) / 240.0).clamp(-1.0, 1.0)) as f32;
                         }
@@ -323,9 +327,9 @@ pub fn run() {
                         {
                             hanbao_platform::update_pet_orbit_click_through(pet_hwnd, px, py);
                         }
-                        if let Ok((l, t, r, b)) = get_window_physical_rect(pet_hwnd) {
-                            let cx = (l + r) as f64 * 0.5;
-                            let cy = (t + b) as f64 * 0.5;
+                        if let Ok((l, t, w, h)) = get_window_physical_rect(pet_hwnd) {
+                            let cx = l as f64 + w as f64 * 0.5;
+                            let cy = t as f64 + h as f64 * 0.5;
                             pet_gx = (((px as f64 - cx) / 420.0).clamp(-1.0, 1.0)) as f32;
                             pet_gy = (((py as f64 - cy) / 320.0).clamp(-1.0, 1.0)) as f32;
                         }

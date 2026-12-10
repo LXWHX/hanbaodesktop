@@ -27,7 +27,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, QUNS_RUNNING_D3D_FULL_SCREEN,
+    DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, QUNS_BUSY,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongPtrW,
@@ -491,18 +492,81 @@ pub struct ForegroundWindowInfo {
     pub is_fullscreen_game: bool,
 }
 
+pub fn is_borderless_fullscreen_style(style: u32) -> bool {
+    (style & WS_CAPTION.0) == 0 && (style & WS_THICKFRAME.0) == 0
+}
+
 pub fn game_window_hint(class_name: &str, process_name: &str) -> Option<bool> {
     let exe = process_name.trim().to_ascii_lowercase();
     if is_browser_process(&exe)
         || matches!(
             exe.as_str(),
+            // Media players
             "vlc.exe"
                 | "mpv.exe"
                 | "potplayermini64.exe"
+                | "potplayermini.exe"
+                | "mpc-hc64.exe"
+                | "mpc-be64.exe"
+                | "wmplayer.exe"
+                | "microsoft.media.player.exe"
+                | "bilibili.exe"
+                | "iqiyi.exe"
+                | "qqlive.exe"
+                // Presentation & documents
                 | "powerpnt.exe"
+                | "wps.exe"
+                | "wpp.exe"
+                | "acrobat.exe"
+                | "foxitpdfreader.exe"
+                | "sumatrapdf.exe"
+                // Editors, IDEs, terminals & creative suites
                 | "unrealeditor.exe"
                 | "ue4editor.exe"
                 | "unity.exe"
+                | "code.exe"
+                | "cursor.exe"
+                | "windsurf.exe"
+                | "devenv.exe"
+                | "idea64.exe"
+                | "pycharm64.exe"
+                | "clion64.exe"
+                | "webstorm64.exe"
+                | "goland64.exe"
+                | "rider64.exe"
+                | "windowsterminal.exe"
+                | "wt.exe"
+                | "alacritty.exe"
+                | "wezterm-gui.exe"
+                | "powershell.exe"
+                | "cmd.exe"
+                | "obsidian.exe"
+                | "notion.exe"
+                | "typora.exe"
+                | "figma.exe"
+                | "photoshop.exe"
+                | "blender.exe"
+                // Remote desktop & VMs
+                | "mstsc.exe"
+                | "vmware.exe"
+                | "virtualbox.exe"
+                | "virtualboxvm.exe"
+                | "parsec.exe"
+                | "moonlight.exe"
+                | "sunshine.exe"
+                | "todesk.exe"
+                | "sunloginclient.exe"
+                | "anydesk.exe"
+                | "rustdesk.exe"
+                // Shell & system overlays
+                | "explorer.exe"
+                | "searchhost.exe"
+                | "shellexperiencehost.exe"
+                | "startmenuexperiencehost.exe"
+                | "lockapp.exe"
+                | "applicationframehost.exe"
+                | "screenclippinghost.exe"
+                | "snippingtool.exe"
         )
     {
         return Some(false);
@@ -518,8 +582,26 @@ pub fn game_window_hint(class_name: &str, process_name: &str) -> Option<bool> {
             | "Valve001"
             | "D3DWindow"
             | "RiotWindowClass"
+            | "GxWindowClass"
+            | "GxWindowClassD3d"
+            | "Direct3DWindowClass"
+            | "LWJGL"
+            | "Frostbite"
+            | "REDengine"
+            | "REEngine"
+            | "Anvil"
+            | "TGameWindow"
+            | "D3D11Window"
+            | "D3D12Window"
+            | "GameWindow"
+            | "EngineWindow"
+            | "grcWindow"
+            | "Respawn001"
+            | "WutheringWaves"
     );
-    let game_exe = exe.ends_with("-win64-shipping.exe") || exe.ends_with("-wingdk-shipping.exe");
+    let game_exe = exe.ends_with("-win64-shipping.exe")
+        || exe.ends_with("-wingdk-shipping.exe")
+        || exe.ends_with("-win32-shipping.exe");
     if game_class || game_exe {
         Some(true)
     } else {
@@ -633,10 +715,19 @@ pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
         let (monitor_rect, is_fullscreen) = if GetMonitorInfoW(hmon, &mut mon_info).as_bool() {
             let m = mon_info.rcMonitor;
             let mon_rect = (m.left, m.top, m.right, m.bottom);
-            let fs = rect.0 <= m.left + 2
-                && rect.1 <= m.top + 2
-                && rect.2 >= m.right - 2
-                && rect.3 >= m.bottom - 2;
+            let covers = |r: (i32, i32, i32, i32)| {
+                r.0 <= m.left + 4
+                    && r.1 <= m.top + 4
+                    && r.2 >= m.right - 4
+                    && r.3 >= m.bottom - 4
+            };
+            let mut fs = covers(rect);
+            if !fs {
+                let mut raw_rect = RECT::default();
+                if GetWindowRect(hwnd, &mut raw_rect).is_ok() {
+                    fs = covers((raw_rect.left, raw_rect.top, raw_rect.right, raw_rect.bottom));
+                }
+            }
             (mon_rect, fs)
         } else {
             ((0, 0, 0, 0), false)
@@ -645,8 +736,12 @@ pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
         let is_fullscreen_game = if is_fullscreen {
             match game_window_hint(&class_name, &process_name) {
                 Some(is_game) => is_game,
-                None => SHQueryUserNotificationState()
-                    .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN),
+                None => {
+                    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                    SHQueryUserNotificationState().is_ok_and(|state| {
+                        state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY
+                    }) || is_borderless_fullscreen_style(style)
+                }
             }
         } else {
             false
@@ -784,10 +879,22 @@ mod tests {
             game_window_hint("CustomWindow", "DeltaForceClient-Win64-Shipping.exe"),
             Some(true)
         );
+        assert_eq!(game_window_hint("GxWindowClassD3d", "Wow.exe"), Some(true));
         assert_eq!(game_window_hint("UnrealWindow", "UnrealEditor.exe"), Some(false));
         assert_eq!(game_window_hint("Chrome_WidgetWin_1", "msedge.exe"), Some(false));
         assert_eq!(game_window_hint("QtWindow", "vlc.exe"), Some(false));
+        assert_eq!(game_window_hint("Chrome_WidgetWin_1", "Code.exe"), Some(false));
+        assert_eq!(game_window_hint("TscShellContainerClass", "mstsc.exe"), Some(false));
         assert_eq!(game_window_hint("CustomWindow", "Viewer.exe"), None);
+    }
+
+    #[test]
+    fn borderless_fullscreen_style_detects_captionless_windows() {
+        assert!(is_borderless_fullscreen_style(WS_POPUP.0));
+        assert!(is_borderless_fullscreen_style(0));
+        assert!(!is_borderless_fullscreen_style(WS_CAPTION.0));
+        assert!(!is_borderless_fullscreen_style(WS_THICKFRAME.0));
+        assert!(!is_borderless_fullscreen_style(WS_POPUP.0 | WS_THICKFRAME.0));
     }
 
     #[test]

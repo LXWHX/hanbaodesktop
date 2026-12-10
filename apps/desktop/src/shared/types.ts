@@ -600,33 +600,54 @@ export interface InputStatusPayload {
   updated_at_ms: number;
 }
 
+export interface WordBookMetaDto {
+  id: string;
+  name: string;
+  total: number;
+  due: number;
+}
+
 export interface WordCardItemDto {
   id: string;
   lang: "en" | "ja";
+  book: string;
   word: string;
-  reading: string;
+  phonetic: string;
+  kana: string;
+  romaji: string;
   meaning: string;
   example: string;
+  example_cn: string;
   custom: boolean;
-  mastered: boolean;
-  wrong_count: number;
+  level: number;
+  is_due: boolean;
+  err_count: number;
 }
 
 export interface WordCardsQuizOptionDto {
   id: string;
-  meaning: string;
+  label: string;
+  sublabel: string;
 }
 
 export interface WordCardsPayload {
   lang: "en" | "ja";
-  mode: "flashcard" | "quiz" | "review";
+  book: string;
+  mode: "flashcard" | "quiz" | "spell";
+  quiz_type: "meaning" | "reading";
+  hide_furigana: boolean;
+  voice_accent: "us" | "uk";
   daily_goal: number;
   learned_today: number;
   total_words: number;
   mastered_count: number;
-  wrong_count: number;
+  due_count: number;
+  mistake_count: number;
+  streak_days: number;
+  spell_hint_count: number;
   show_in_capsule: boolean;
   capsule_rotate_secs: number;
+  available_books: WordBookMetaDto[];
   current?: WordCardItemDto | null;
   quiz_options: WordCardsQuizOptionDto[];
   custom_words: WordCardItemDto[];

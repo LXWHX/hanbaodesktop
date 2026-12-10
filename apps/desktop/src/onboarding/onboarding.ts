@@ -3966,14 +3966,38 @@ function renderSettingsMain() {
   if (activeSection === "word-cards") {
     const mod = modMap.get("word-cards");
     if (!mod) return;
-    const saved = (snapshot.config.modules["word-cards"]?.settings ?? {}) as Partial<WordCardsPayload>;
+    const saved = (snapshot.config.modules["word-cards"]?.settings ?? {}) as Record<string, unknown>;
     const wc = snapshot.module_data["word-cards"] as WordCardsPayload | undefined;
-    const lang = saved.lang ?? wc?.lang ?? "en";
-    const mode = saved.mode ?? wc?.mode ?? "flashcard";
-    const dailyGoal = Number(saved.daily_goal ?? wc?.daily_goal ?? 15);
-    const showInCap = saved.show_in_capsule ?? wc?.show_in_capsule ?? true;
+    const lang = (String(saved.lang ?? wc?.lang ?? "en") === "ja" ? "ja" : "en") as "en" | "ja";
+    const enBook = String(saved.en_book ?? (wc?.lang === "en" ? wc.book : "cet") ?? "cet");
+    const jaBook = String(saved.ja_book ?? (wc?.lang === "ja" ? wc.book : "n5") ?? "n5");
+    const activeBook = lang === "ja" ? jaBook : enBook;
+    const mode = String(saved.mode ?? wc?.mode ?? "flashcard");
+    const voiceAccent = String(saved.voice_accent ?? wc?.voice_accent ?? "us");
+    const hideFurigana = Boolean(saved.hide_furigana ?? wc?.hide_furigana ?? false);
+    const dailyGoal = Number(saved.daily_goal ?? wc?.daily_goal ?? 20);
+    const showInCap = saved.show_in_capsule !== undefined ? Boolean(saved.show_in_capsule) : (wc?.show_in_capsule ?? true);
     const rotateSecs = Number(saved.capsule_rotate_secs ?? wc?.capsule_rotate_secs ?? 30);
     const customWords = wc?.custom_words ?? [];
+
+    const enBookOpts = [
+      ["cet", "四六级 (CET4/6 全量)"],
+      ["ielts", "雅思 / 考研 (全量)"],
+      ["tech", "科研 / 程序员高频"],
+      ["custom", "自建生词本"],
+      ["mistakes", "错词攻坚本"],
+    ];
+    const jaBookOpts = [
+      ["kana", "五十音 (含清/浊/拗音+易混对比)"],
+      ["n5", "JLPT N5 (全量)"],
+      ["n4", "JLPT N4 (全量)"],
+      ["n3", "JLPT N3 (全量)"],
+      ["n2", "JLPT N2 (全量)"],
+      ["n1", "JLPT N1 (全量)"],
+      ["custom", "自建生词本"],
+      ["mistakes", "错词攻坚本"],
+    ];
+    const bookOpts = lang === "ja" ? jaBookOpts : enBookOpts;
 
     const commitWcSettings = (patch: Record<string, unknown>, rerender = true) => {
       const curMod = snapshot!.config.modules["word-cards"] ?? { enabled: mod.enabled, settings: {} };
@@ -3986,17 +4010,17 @@ function renderSettingsMain() {
     settingsMain.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between">
         <h2 class="sec-page-title">随手背词</h2>
-        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">英/日双语 · 自动保存</span>
+        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">全量分级词库 · SRS 遗忘曲线</span>
       </div>
       ${renderFeatureHeaderCard(mod, "book")}
       ${mod.enabled ? "" : renderModuleDisabledHint("随手背词")}
 
-      <div class="sec-label">词库与学习偏好</div>
+      <div class="sec-label">词书与学习偏好</div>
       <div class="sec-card">
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">学习语种</div>
-            <div class="sec-row-desc">内置 60 个高频英文词汇与 60 个高频日文（假名+罗马音）词汇，可随时切换</div>
+            <div class="sec-row-title">当前学习语种</div>
+            <div class="sec-row-desc">英语（四六级/雅思考研/科研）与日语（五十音/N5–N1）按需加载，关闭零内存占用</div>
           </div>
           <div class="theme-seg">
             <button type="button" class="theme-seg-btn${lang === "en" ? " is-active" : ""}" data-wc-set-lang="en">英文词库</button>
@@ -4005,21 +4029,52 @@ function renderSettingsMain() {
         </div>
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">练习模式</div>
-            <div class="sec-row-desc">支持闪卡翻面记忆、四选一测验以及专门强化已标「不熟」词条的错词复习</div>
+            <div class="sec-row-title">默认词书（${lang === "ja" ? "日文" : "英文"}）</div>
+            <div class="sec-row-desc">切换当前语种默认学习的词书；错词本在标记「不认识」或答错时自动收录</div>
+          </div>
+          <select id="wc-book-sel" class="ctrl-select">
+            ${bookOpts
+              .map(
+                ([id, label]) =>
+                  `<option value="${id}" ${activeBook === id ? "selected" : ""}>${label}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">默认练习模式</div>
+            <div class="sec-row-desc">闪卡三档自评、四选一测验（支持错选重试）或拼写听写（日语支持罗马音直转假名）</div>
           </div>
           <div class="theme-seg">
             <button type="button" class="theme-seg-btn${mode === "flashcard" ? " is-active" : ""}" data-wc-set-mode="flashcard">闪卡</button>
             <button type="button" class="theme-seg-btn${mode === "quiz" ? " is-active" : ""}" data-wc-set-mode="quiz">四选一</button>
-            <button type="button" class="theme-seg-btn${mode === "review" ? " is-active" : ""}" data-wc-set-mode="review">错词复习</button>
+            <button type="button" class="theme-seg-btn${mode === "spell" ? " is-active" : ""}" data-wc-set-mode="spell">拼写</button>
           </div>
         </div>
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">每日学习目标</div>
-            <div class="sec-row-desc">每日计划掌握词条数（5 - 100）</div>
+            <div class="sec-row-title">英语朗读口音</div>
+            <div class="sec-row-desc">优先调用高清语音并支持本地 Web Speech 自动离线回退</div>
           </div>
-          <input id="wc-goal-inp" type="number" min="5" max="100" class="np-input" style="width:90px;text-align:right" value="${dailyGoal}" />
+          <div class="theme-seg">
+            <button type="button" class="theme-seg-btn${voiceAccent === "us" ? " is-active" : ""}" data-wc-accent="us">美音 US</button>
+            <button type="button" class="theme-seg-btn${voiceAccent === "uk" ? " is-active" : ""}" data-wc-accent="uk">英音 UK</button>
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">日语默认隐藏假名（盲测读音）</div>
+            <div class="sec-row-desc">开启后卡片正面仅展示汉字，点击翻面后显示假名与罗马音</div>
+          </div>
+          ${switchHtml("wc-hide-kana", hideFurigana, hideFurigana ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">每日学习目标</div>
+            <div class="sec-row-desc">每日计划学习词条数（5 - 200），达标计入连续打卡天数</div>
+          </div>
+          <input id="wc-goal-inp" type="number" min="5" max="200" class="np-input" style="width:90px;text-align:right" value="${dailyGoal}" />
         </div>
         <div class="sec-row">
           <div>
@@ -4031,7 +4086,7 @@ function renderSettingsMain() {
         <div class="sec-row">
           <div>
             <div class="sec-row-title">胶囊自动轮换间隔</div>
-            <div class="sec-row-desc">每隔指定时间自动切换到下一个生词</div>
+            <div class="sec-row-desc">每隔指定时间自动切换到下一个待复习或新词</div>
           </div>
           <select id="wc-rot-sel" class="ctrl-select">
             <option value="0" ${rotateSecs === 0 ? "selected" : ""}>手动切换</option>
@@ -4045,14 +4100,22 @@ function renderSettingsMain() {
 
       <div class="sec-label" style="display:flex;align-items:center;justify-content:space-between">
         <span>自建生词本（当前语种：${lang === "ja" ? "日文" : "英文"}）</span>
-        <button id="wc-reset-prog" class="np-btn mini">重置当前语种进度</button>
+        <button id="wc-reset-prog" class="np-btn mini">重置当前语种 SRS 进度</button>
       </div>
       <div class="sec-card">
         <div class="sec-row" style="flex-direction:column;align-items:stretch;gap:8px">
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
-            <input id="wc-add-word" class="np-input" placeholder="${lang === "ja" ? "日文单词（如 桜）" : "英文单词（如 serendipity）"}" />
-            <input id="wc-add-read" class="np-input" placeholder="${lang === "ja" ? "读音（如 さくら / sakura）" : "音标（可选）"}" />
-          </div>
+          ${
+            lang === "ja"
+              ? `<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">
+                   <input id="wc-add-word" class="np-input" placeholder="日文原形/汉字（如 桜）" />
+                   <input id="wc-add-kana" class="np-input" placeholder="假名读音（如 さくら）" />
+                   <input id="wc-add-romaji" class="np-input" placeholder="罗马音（可选，如 sakura）" />
+                 </div>`
+              : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+                   <input id="wc-add-word" class="np-input" placeholder="英文单词（如 serendipity）" />
+                   <input id="wc-add-phonetic" class="np-input" placeholder="音标（可选，如 /ˌserənˈdɪpəti/）" />
+                 </div>`
+          }
           <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:6px">
             <input id="wc-add-mean" class="np-input" placeholder="中文释义（必填）" />
             <input id="wc-add-ex" class="np-input" placeholder="例句（可选）" />
@@ -4066,7 +4129,7 @@ function renderSettingsMain() {
                   (w) => `
                   <div class="sec-row">
                     <div>
-                      <div class="sec-row-title">${escapeHtml(w.word)} <span class="np-mono muted" style="font-size:11px">${escapeHtml(w.reading)}</span></div>
+                      <div class="sec-row-title">${escapeHtml(w.word)} <span class="np-mono muted" style="font-size:11px">${escapeHtml(w.lang === "ja" ? [w.kana, w.romaji].filter(Boolean).join(" · ") : w.phonetic)}</span></div>
                       <div class="sec-row-desc">${escapeHtml(w.meaning)}</div>
                     </div>
                     <button class="np-btn mini" data-wc-del="${escapeHtml(w.id)}">删除</button>
@@ -4086,14 +4149,29 @@ function renderSettingsMain() {
         if (l) commitWcSettings({ lang: l });
       });
     });
+    settingsMain.querySelector<HTMLSelectElement>("#wc-book-sel")?.addEventListener("change", (e) => {
+      const b = (e.target as HTMLSelectElement).value;
+      if (b) {
+        commitWcSettings(lang === "ja" ? { ja_book: b, book: b } : { en_book: b, book: b });
+      }
+    });
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-wc-set-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const m = btn.dataset.wcSetMode;
         if (m) commitWcSettings({ mode: m });
       });
     });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-wc-accent]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const a = btn.dataset.wcAccent;
+        if (a) commitWcSettings({ voice_accent: a });
+      });
+    });
+    settingsMain.querySelector("#wc-hide-kana")?.addEventListener("click", () => {
+      commitWcSettings({ hide_furigana: !hideFurigana });
+    });
     settingsMain.querySelector<HTMLInputElement>("#wc-goal-inp")?.addEventListener("change", (e) => {
-      const val = Math.max(5, Math.min(100, Number((e.target as HTMLInputElement).value) || 15));
+      const val = Math.max(5, Math.min(200, Number((e.target as HTMLInputElement).value) || 20));
       commitWcSettings({ daily_goal: val });
     });
     settingsMain.querySelector("#wc-cap-show")?.addEventListener("click", () => {
@@ -4104,11 +4182,13 @@ function renderSettingsMain() {
     });
     settingsMain.querySelector("#wc-reset-prog")?.addEventListener("click", () => {
       void invoke("word_cards_action", { action: "reset_progress" });
-      showToast("已重置当前语种进度");
+      showToast("已重置当前语种 SRS 进度");
     });
     settingsMain.querySelector("#wc-add-btn")?.addEventListener("click", () => {
       const word = (settingsMain.querySelector<HTMLInputElement>("#wc-add-word")?.value ?? "").trim();
-      const reading = (settingsMain.querySelector<HTMLInputElement>("#wc-add-read")?.value ?? "").trim();
+      const phonetic = (settingsMain.querySelector<HTMLInputElement>("#wc-add-phonetic")?.value ?? "").trim();
+      const kana = (settingsMain.querySelector<HTMLInputElement>("#wc-add-kana")?.value ?? "").trim();
+      const romaji = (settingsMain.querySelector<HTMLInputElement>("#wc-add-romaji")?.value ?? "").trim();
       const meaning = (settingsMain.querySelector<HTMLInputElement>("#wc-add-mean")?.value ?? "").trim();
       const example = (settingsMain.querySelector<HTMLInputElement>("#wc-add-ex")?.value ?? "").trim();
       if (!word || !meaning) {
@@ -4117,7 +4197,7 @@ function renderSettingsMain() {
       }
       void invoke("word_cards_action", {
         action: "add_custom",
-        payload: { lang, word, reading, meaning, example },
+        payload: { lang, word, phonetic, kana, romaji, meaning, example },
       });
     });
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-wc-del]").forEach((btn) => {
@@ -4428,8 +4508,15 @@ async function main() {
   const initialStep = Number(query.get("step") || "0") || undefined;
   const initialSection = query.get("section") || undefined;
 
+  const pendingEvents: AppEvent[] = [];
   const channel = new Channel<AppEvent>();
-  channel.onmessage = handleEvent;
+  channel.onmessage = (ev) => {
+    if (!snapshot) {
+      pendingEvents.push(ev);
+      return;
+    }
+    handleEvent(ev);
+  };
 
   snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
   applyBurgerTheme(snapshot.config.pet.palette);
@@ -4438,6 +4525,12 @@ async function main() {
   renderRoot();
   if (isWizardMode()) {
     setWizardStep(currentStep);
+  }
+  if (pendingEvents.length > 0) {
+    const queued = pendingEvents.splice(0, pendingEvents.length);
+    for (const ev of queued) {
+      handleEvent(ev);
+    }
   }
 }
 

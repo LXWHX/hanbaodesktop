@@ -542,11 +542,24 @@ async function main() {
   });
   window.addEventListener("contextmenu", (e) => e.preventDefault());
 
+  const pendingEvents: AppEvent[] = [];
   const channel = new Channel<AppEvent>();
-  channel.onmessage = handleEvent;
+  channel.onmessage = (ev) => {
+    if (!state) {
+      pendingEvents.push(ev);
+      return;
+    }
+    handleEvent(ev);
+  };
   state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
   applyBurgerTheme(state.config.pet.palette);
   render(false, false);
+  if (pendingEvents.length > 0) {
+    const queued = pendingEvents.splice(0, pendingEvents.length);
+    for (const ev of queued) {
+      handleEvent(ev);
+    }
+  }
 }
 
 main().catch((err) => {

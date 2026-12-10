@@ -28,6 +28,7 @@ pub struct HidDeviceInfo {
     pub vendor_id: u16,
     pub product_id: u16,
     pub version_number: u16,
+    pub interface_number: Option<i32>,
     pub usage_page: u16,
     pub usage: u16,
     pub input_report_len: usize,
@@ -67,6 +68,20 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 fn utf16_z_to_string(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+pub fn parse_hid_interface_number(path: &str) -> Option<i32> {
+    let lower = path.to_ascii_lowercase();
+    let idx = lower.find("&mi_")?;
+    let rest = &lower[idx + 4..];
+    let hex_part: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    if hex_part.is_empty() {
+        return None;
+    }
+    i32::from_str_radix(&hex_part, 16).ok()
 }
 
 pub fn is_bluetooth_hid_path(path: &str) -> bool {
@@ -211,6 +226,7 @@ fn query_hid_metadata(path: &str) -> Option<HidDeviceInfo> {
         vendor_id: attrs.VendorID,
         product_id: attrs.ProductID,
         version_number: attrs.VersionNumber,
+        interface_number: parse_hid_interface_number(path),
         usage_page: caps.UsagePage,
         usage: caps.Usage,
         input_report_len: caps.InputReportByteLength as usize,

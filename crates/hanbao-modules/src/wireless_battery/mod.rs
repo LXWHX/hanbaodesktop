@@ -1,6 +1,8 @@
 pub mod hid_win32;
 pub mod provider_bluetooth;
+pub mod provider_compx_atk;
 pub mod provider_logitech;
+pub mod provider_mchose;
 pub mod provider_playstation;
 pub mod provider_razer;
 pub mod provider_xinput;
@@ -14,7 +16,9 @@ use hanbao_core::{
 use hanbao_storage::HistoryDb;
 use hid_win32::enumerate_hid_devices;
 use provider_bluetooth::probe_bluetooth_and_pnp;
+use provider_compx_atk::CompxAtkProvider;
 use provider_logitech::LogitechProvider;
+use provider_mchose::MchoseProvider;
 use provider_playstation::probe_playstation;
 use provider_razer::probe_razer;
 use provider_xinput::probe_xinput;
@@ -139,6 +143,8 @@ pub fn deduplicate_samples(raw: Vec<RawBatterySample>) -> Vec<RawBatterySample> 
 
 fn probe_all_batteries(
     logi: &mut LogitechProvider,
+    mchose: &mut MchoseProvider,
+    compx_atk: &mut CompxAtkProvider,
     abort: &AtomicBool,
 ) -> Vec<RawBatterySample> {
     let _com = ComApartment::new();
@@ -146,6 +152,12 @@ fn probe_all_batteries(
 
     let mut all = Vec::new();
     all.extend(logi.probe(&hid_devices, abort));
+    if !abort.load(Ordering::Relaxed) {
+        all.extend(mchose.probe(&hid_devices, abort));
+    }
+    if !abort.load(Ordering::Relaxed) {
+        all.extend(compx_atk.probe(&hid_devices, abort));
+    }
     if !abort.load(Ordering::Relaxed) {
         all.extend(probe_razer(&hid_devices, abort));
     }
@@ -221,7 +233,7 @@ impl Module for WirelessBatteryModule {
         ModuleManifest {
             id: "wireless-battery".to_string(),
             name: "无线设备电量".to_string(),
-            description: "监听蓝牙/BLE/PnP、罗技 HID++、雷蛇与游戏手柄外设及系统电池电量".to_string(),
+            description: "监听蓝牙/BLE/PnP、罗技 HID++、雷蛇、迈从/ATK/CompX 与游戏手柄外设及系统电池电量".to_string(),
             category: ModuleCategory::System,
             icon: "battery".to_string(),
             default_enabled: false,
@@ -248,7 +260,11 @@ impl Module for WirelessBatteryModule {
 
         Box::pin(async move {
             let abort_flag = Arc::new(AtomicBool::new(false));
-            let logi_state = Arc::new(std::sync::Mutex::new(LogitechProvider::new()));
+            let providers_state = Arc::new(std::sync::Mutex::new((
+                LogitechProvider::new(),
+                MchoseProvider::new(),
+                CompxAtkProvider::new(),
+            )));
             let mut prev_sys_charging: Option<bool> = None;
             let mut prev_sys_full = false;
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
@@ -272,11 +288,12 @@ impl Module for WirelessBatteryModule {
                 }
 
                 let abort_clone = abort_flag.clone();
-                let logi_clone = logi_state.clone();
+                let providers_clone = providers_state.clone();
                 let res = tokio::task::spawn_blocking(move || {
-                    let mut guard = logi_clone.lock().ok();
-                    if let Some(ref mut logi) = guard {
-                        probe_all_batteries(logi, &abort_clone)
+                    let mut guard = providers_clone.lock().ok();
+                    if let Some(ref mut p) = guard {
+                        let (logi, mchose, compx_atk) = &mut **p;
+                        probe_all_batteries(logi, mchose, compx_atk, &abort_clone)
                     } else {
                         Vec::new()
                     }

@@ -3,7 +3,9 @@ import { aiAccentColor, aiProviderIcon, getAiProviderMeta } from "../shared/ai-i
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { icon, type IconName } from "../shared/icons";
 import { DEFAULT_PERF_CUSTOM_METRICS, renderPerfBarHtml } from "../shared/perf-resident";
+import { renderJapaneseWordHtml, romajiToHiragana } from "../shared/romaji";
 import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
+import { speakWordText } from "../shared/tts";
 import {
   type AiQuotaAccountDto,
   type AiQuotaPayload,
@@ -118,8 +120,12 @@ let confirmClearClipsUntil = 0;
 let aiDetailExpanded = false;
 let bentoHeroId: string | null = null;
 let wordCardRevealed = false;
-let wordQuizPickedId: string | null = null;
 let wordQuizWordId: string | null = null;
+let wordQuizWrongIds = new Set<string>();
+let wordQuizCorrectPicked = false;
+let wordSpellInput = "";
+let wordSpellFeedback: "idle" | "wrong" | "correct" = "idle";
+let wordSpellComposing = false;
 let wordComboCount = 0;
 let wordMascotReaction: "idle" | "happy" | "encourage" | "curious" = "idle";
 let wordMascotTimer: number | null = null;
@@ -4169,19 +4175,6 @@ function renderLivePayCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
   });
 }
 
-function speakWordText(text: string, lang: "en" | "ja") {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = lang === "ja" ? "ja-JP" : "en-US";
-    utter.rate = 0.94;
-    window.speechSynthesis.speak(utter);
-  } catch {
-    // ignore speech errors
-  }
-}
-
 function triggerWordMascot(
   card: HTMLElement,
   reaction: "happy" | "encourage" | "curious"
@@ -4211,6 +4204,16 @@ function triggerWordMascot(
   }, 1150);
 }
 
+function buildSpellMask(target: string, hintCount: number): string {
+  const chars = Array.from(target.trim());
+  return chars
+    .map((ch, idx) => {
+      if (ch === " " || ch === "-" || ch === "'" || ch === "/") return ch;
+      return idx < hintCount ? ch : "_";
+    })
+    .join(" ");
+}
+
 function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
   const wc = getModuleData<WordCardsPayload>(mod);
   if (!wc) {
@@ -4220,25 +4223,41 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   }
 
   const cur = wc.current;
-  if (cur && cur.id !== wordQuizWordId) {
+  const wordChanged = Boolean(cur && cur.id !== wordQuizWordId);
+  if (wordChanged && cur) {
     wordQuizWordId = cur.id;
-    wordQuizPickedId = null;
+    wordQuizWrongIds = new Set<string>();
+    wordQuizCorrectPicked = false;
     wordCardRevealed = false;
+    wordSpellInput = "";
+    wordSpellFeedback = "idle";
   }
 
   if (!fullPage) {
+    const subTag = cur ? `${wc.lang === "ja" ? "JP" : "EN"} · ${wc.learned_today}/${wc.daily_goal}` : "空";
+    const wordSub = cur
+      ? wc.lang === "ja" && cur.kana && cur.kana !== cur.word && !wc.hide_furigana
+        ? `${cur.word} (${cur.kana})`
+        : cur.word
+      : "";
     card.innerHTML = `
-      ${compactTitleBar(mod, "book", "随手背词", `<span class="np-tag">${wc.lang === "ja" ? "JP" : "EN"} · ${wc.learned_today}/${wc.daily_goal}</span>`)}
+      ${compactTitleBar(mod, "book", "随手背词", `<span class="np-tag">${subTag}</span>`)}
       ${
         cur
-          ? `<div style="font-size:13px;font-weight:800;color:var(--np-ink-strong)">${escapeHtml(cur.word)}</div>
+          ? `<div style="font-size:13px;font-weight:800;color:var(--np-ink-strong)">${escapeHtml(wordSub)}</div>
              <div class="muted" style="font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(cur.meaning)}</div>`
-          : `<div class="muted">暂无词条</div>`
+          : `<div class="muted">当前词书暂无词条</div>`
       }
     `;
     bindCompactExpand(card);
     return;
   }
+
+  // Preserve spell input focus & caret across background updates
+  const prevSpellEl = card.querySelector<HTMLInputElement>("#wc-spell-input");
+  const hadSpellFocus = Boolean(prevSpellEl && document.activeElement === prevSpellEl);
+  const prevSelStart = prevSpellEl?.selectionStart ?? wordSpellInput.length;
+  const prevSelEnd = prevSpellEl?.selectionEnd ?? wordSpellInput.length;
 
   const goalPct = wc.daily_goal > 0 ? Math.min(100, Math.round((wc.learned_today / wc.daily_goal) * 100)) : 0;
   const mascotExpr: MiniMascotExpr =
@@ -4250,13 +4269,20 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
           ? "wink"
           : "awake";
 
+  const langSeg = `
+    <div class="theme-seg">
+      <button type="button" class="theme-seg-btn${wc.lang === "en" ? " is-active" : ""}" data-wc-lang="en">EN</button>
+      <button type="button" class="theme-seg-btn${wc.lang === "ja" ? " is-active" : ""}" data-wc-lang="ja">JP</button>
+    </div>
+  `;
+
   const modeSeg = `
     <div class="theme-seg">
       ${(
         [
           ["flashcard", "闪卡"],
           ["quiz", "四选一"],
-          ["review", `错词(${wc.wrong_count})`],
+          ["spell", "拼写"],
         ] as const
       )
         .map(
@@ -4267,95 +4293,240 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     </div>
   `;
 
-  const langSeg = `
-    <div class="theme-seg">
-      <button type="button" class="theme-seg-btn${wc.lang === "en" ? " is-active" : ""}" data-wc-lang="en">英文</button>
-      <button type="button" class="theme-seg-btn${wc.lang === "ja" ? " is-active" : ""}" data-wc-lang="ja">日文</button>
-    </div>
-  `;
+  const quizTypeToggle =
+    wc.lang === "ja" && wc.mode === "quiz"
+      ? `<div class="theme-seg">
+           <button type="button" class="theme-seg-btn${wc.quiz_type === "meaning" ? " is-active" : ""}" data-wc-qtype="meaning">选义</button>
+           <button type="button" class="theme-seg-btn${wc.quiz_type === "reading" ? " is-active" : ""}" data-wc-qtype="reading">选音</button>
+         </div>`
+      : "";
 
-  const wordStatusTag = cur
-    ? cur.mastered
-      ? `<span class="np-tag is-live">已掌握</span>`
-      : cur.wrong_count > 0
-        ? `<span class="np-tag" style="color:var(--np-warn);border-color:var(--np-warn)">错词×${cur.wrong_count}</span>`
-        : cur.custom
-          ? `<span class="np-tag">生词本</span>`
+  const accentBadge = wc.lang === "en" ? (wc.voice_accent === "uk" ? "UK" : "US") : "";
+
+  const statusTag = cur
+    ? cur.is_due
+      ? `<span class="np-tag" style="color:var(--np-warn);border-color:var(--np-warn-border)">到期复习</span>`
+      : cur.level >= 4
+        ? `<span class="np-tag is-live">Lv.${cur.level}</span>`
+        : cur.level > 0
+          ? `<span class="np-tag">Lv.${cur.level}</span>`
           : `<span class="np-tag">新词</span>`
     : "";
 
-  let bodyHtml = `<div class="wc-flashbox" style="cursor:default;align-items:center"><span class="muted">暂无词条 · 点击右上角「生词本」添加或切换词库</span></div>`;
+  const masteryDots = cur
+    ? `<span class="wc-dots" title="熟练度 Lv.${cur.level}/7">${[1, 2, 3, 4]
+        .map((step) => `<span class="wc-dot${cur.level >= step ? " is-on" : ""}"></span>`)
+        .join("")}</span>`
+    : "";
+
+  const blindToggleBtn =
+    wc.lang === "ja" && wc.book !== "kana"
+      ? `<button type="button" id="btn-wc-blind" class="wc-blind-btn${wc.hide_furigana ? " is-active" : ""}" title="切换隐藏假名盲测读音">${wc.hide_furigana ? "显假名" : "隐假名"}</button>`
+      : "";
+
+  const speakWordValue = (item: NonNullable<typeof cur>): string => {
+    if (item.lang === "ja") {
+      if (item.book === "kana" && item.kana) {
+        return item.kana.split("/")[0].trim();
+      }
+      return item.kana || item.word;
+    }
+    return item.word;
+  };
+
+  const renderWordTitle = (item: NonNullable<typeof cur>, forceShowFurigana = false): string => {
+    if (item.lang === "ja") {
+      return renderJapaneseWordHtml(
+        item.word,
+        item.kana,
+        forceShowFurigana ? false : wc.hide_furigana,
+        escapeHtml
+      );
+    }
+    return escapeHtml(item.word);
+  };
+
+  let bodyHtml = `<div class="wc-flashbox" style="cursor:default;align-items:center;justify-content:center"><span class="muted">当前词书暂无词条 · 可切换词书或点击右上角「词本」添加</span></div>`;
+  let footerHtml = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
+      <button id="btn-wc-prev" class="np-btn mini">上一个</button>
+      <button id="btn-wc-next" class="np-btn mini">换一词</button>
+    </div>
+  `;
+
   if (cur) {
     if (wc.mode === "quiz" && wc.quiz_options.length > 0) {
+      const letters = ["A", "B", "C", "D"];
       const optsHtml = wc.quiz_options
-        .map((opt) => {
+        .map((opt, idx) => {
+          const isWrong = wordQuizWrongIds.has(opt.id);
+          const isCorrect = wordQuizCorrectPicked && opt.id === cur.id;
           let cls = "wc-quiz-opt";
-          if (wordQuizPickedId !== null) {
-            if (opt.id === cur.id) cls += " is-correct";
-            else if (opt.id === wordQuizPickedId) cls += " is-wrong";
-          }
-          return `<button type="button" class="${cls}" data-wc-opt="${escapeHtml(opt.id)}">${escapeHtml(opt.meaning)}</button>`;
+          if (isCorrect) cls += " is-correct";
+          else if (isWrong) cls += " is-wrong";
+          return `
+            <button type="button" class="${cls}" data-wc-opt="${escapeHtml(opt.id)}" ${isWrong || wordQuizCorrectPicked ? "disabled" : ""}>
+              <span class="wc-quiz-badge">${letters[idx] ?? idx + 1}</span>
+              <span class="wc-quiz-opt-text">
+                <span>${escapeHtml(opt.label)}</span>
+                ${opt.sublabel ? `<span class="np-mono muted" style="font-size:9px">${escapeHtml(opt.sublabel)}</span>` : ""}
+              </span>
+            </button>
+          `;
         })
         .join("");
+
+      const promptHideKana = wc.lang === "ja" && (wc.quiz_type === "reading" || wc.hide_furigana);
+      const readingSub =
+        wc.lang === "ja"
+          ? wc.quiz_type === "reading" && !wordQuizCorrectPicked
+            ? ""
+            : cur.romaji
+          : cur.phonetic;
+
       bodyHtml = `
-        <div class="wc-flashbox" style="cursor:default;flex:0 0 auto;padding:8px 11px">
+        <div class="wc-flashbox" style="cursor:default;flex:0 0 auto">
           <div class="wc-word-top">
-            <div style="display:flex;align-items:baseline;gap:8px;min-width:0">
-              <span class="wc-word" style="font-size:18px">${escapeHtml(cur.word)}</span>
-              <span class="wc-reading">${escapeHtml(cur.reading)}</span>
-            </div>
-            <div style="display:inline-flex;align-items:center;gap:5px">
-              ${wordStatusTag}
-              <button type="button" id="btn-wc-speak" class="wc-tts-btn" title="朗读发音">${icon("volume", 12)}</button>
-            </div>
+            <div class="wc-meta-left"></div>
+            <button type="button" id="btn-wc-speak" class="wc-tts-btn" title="朗读发音">${icon("volume", 11)}${accentBadge ? `<span>${accentBadge}</span>` : ""}</button>
           </div>
-          ${wordQuizPickedId !== null ? `<div class="wc-example">${escapeHtml(cur.example)}</div>` : `<div class="muted" style="font-size:10px">请选择最匹配的中文释义：</div>`}
+          <div class="wc-word-line">
+            <span class="wc-word">${wc.lang === "ja" ? renderJapaneseWordHtml(cur.word, cur.kana, promptHideKana && !wordQuizCorrectPicked, escapeHtml) : escapeHtml(cur.word)}</span>
+            ${readingSub ? `<span class="wc-reading">${escapeHtml(readingSub)}</span>` : ""}
+          </div>
+          ${
+            wordQuizCorrectPicked
+              ? `<div class="wc-meaning" style="font-size:13px">${escapeHtml(cur.meaning)}</div>`
+              : ""
+          }
         </div>
         <div class="wc-quiz-grid">${optsHtml}</div>
       `;
-    } else {
+      footerHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
+          <div style="display:flex;gap:4px">
+            <button id="btn-wc-prev" class="np-btn mini">上一个</button>
+            <button id="btn-wc-next" class="np-btn mini">跳过</button>
+          </div>
+          <button id="btn-wc-forgot" class="np-btn mini">加入错词本</button>
+        </div>
+      `;
+    } else if (wc.mode === "spell") {
+      const spellTarget =
+        wc.lang === "ja" ? cur.kana || cur.romaji || cur.word : cur.word;
+      const mask = buildSpellMask(spellTarget, wc.spell_hint_count);
+      const hintLine =
+        wc.lang === "ja"
+          ? cur.word !== cur.kana && cur.kana
+            ? `${cur.word} · ${Array.from(spellTarget).length} 假名`
+            : `${Array.from(spellTarget).length} 假名（支持罗马音直输）`
+          : `${cur.phonetic ? `${cur.phonetic} · ` : ""}${cur.word.length} 字母`;
+      const inputCls = `wc-spell-input${wordSpellFeedback === "wrong" ? " is-wrong" : wordSpellFeedback === "correct" ? " is-correct" : ""}`;
+
       bodyHtml = `
-        <div id="wc-flash-toggle" class="wc-flashbox" title="点击翻面显示/隐藏释义与例句">
+        <div class="wc-flashbox" style="cursor:default;justify-content:center;gap:12px">
           <div class="wc-word-top">
-            <div style="display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap">
-              <span class="wc-word">${escapeHtml(cur.word)}</span>
-              <span class="wc-reading">${escapeHtml(cur.reading)}</span>
-            </div>
+            <div class="wc-meta-left"></div>
+            <button type="button" id="btn-wc-speak" class="wc-tts-btn" title="听音默写">${icon("volume", 11)}${accentBadge ? `<span>${accentBadge}</span>` : ""}</button>
+          </div>
+          <div class="wc-meaning" style="font-size:16px">${escapeHtml(cur.meaning)}</div>
+          <div class="muted" style="font-size:11px">${escapeHtml(hintLine)}</div>
+          <div class="wc-spell-mask">${escapeHtml(mask)}</div>
+          <div class="wc-spell-row">
+            <input id="wc-spell-input" class="${inputCls}" autocomplete="off" spellcheck="false" value="${escapeHtml(wordSpellInput)}" placeholder="${wc.lang === "ja" ? "输入假名或罗马音，回车确认" : "输入英文单词，回车确认"}" />
+            <button type="button" id="btn-wc-spell-submit" class="np-btn mini is-primary">确认</button>
+          </div>
+        </div>
+      `;
+      footerHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
+          <div style="display:flex;gap:4px">
+            <button id="btn-wc-prev" class="np-btn mini">上一个</button>
+            <button id="btn-wc-hint" class="np-btn mini">提示字母</button>
+          </div>
+          <button id="btn-wc-skip-spell" class="np-btn mini">不会跳过</button>
+        </div>
+      `;
+    } else {
+      // Flashcard mode
+      const subReading =
+        wc.lang === "ja"
+          ? wc.hide_furigana && !wordCardRevealed
+            ? ""
+            : cur.romaji
+          : cur.phonetic;
+      const revealSubKana =
+        wc.lang === "ja" && wordCardRevealed && cur.kana && cur.kana !== cur.word
+          ? `<span class="np-mono muted" style="font-size:10.5px">${escapeHtml(cur.kana)} ${cur.romaji ? `(${escapeHtml(cur.romaji)})` : ""}</span>`
+          : "";
+
+      bodyHtml = `
+        <div id="wc-flash-toggle" class="wc-flashbox" title="点击翻面或按空格键显示/隐藏释义">
+          <div class="wc-word-top">
+            <div class="wc-meta-left"></div>
             <div style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
-              ${wordStatusTag}
-              <button type="button" id="btn-wc-speak" class="wc-tts-btn" title="朗读单词">${icon("volume", 12)}</button>
+              ${blindToggleBtn}
+              <button type="button" id="btn-wc-speak" class="wc-tts-btn" title="朗读发音">${icon("volume", 11)}${accentBadge ? `<span>${accentBadge}</span>` : ""}</button>
             </div>
           </div>
-          ${
-            wordCardRevealed
-              ? `<div class="wc-reveal">
-                   <div class="wc-meaning">${escapeHtml(cur.meaning)}</div>
-                   <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px">
-                     <div class="wc-example">${escapeHtml(cur.example)}</div>
-                     <button type="button" id="btn-wc-speak-ex" class="wc-tts-btn" style="width:20px;height:20px" title="朗读例句">${icon("volume", 10)}</button>
-                   </div>
-                 </div>`
-              : `<div class="muted" style="font-size:10.5px;margin-top:4px">点击卡片翻面查看释义与例句 · 也可点击右侧喇叭听发音</div>`
-          }
+          <div class="wc-word-stage">
+            <div class="wc-word-line">
+              <span class="wc-word">${renderWordTitle(cur, wordCardRevealed)}</span>
+              ${subReading ? `<span class="wc-reading">${escapeHtml(subReading)}</span>` : ""}
+            </div>
+            ${
+              wordCardRevealed
+                ? `<div class="wc-reveal">
+                     ${revealSubKana}
+                     <div class="wc-meaning">${escapeHtml(cur.meaning)}</div>
+                     ${
+                       cur.example
+                         ? `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px">
+                              <div class="wc-example">${escapeHtml(cur.example)}${cur.example_cn ? `<br/>${escapeHtml(cur.example_cn)}` : ""}</div>
+                              <button type="button" id="btn-wc-speak-ex" class="wc-tts-btn" style="width:20px;height:20px;min-width:20px" title="朗读例句">${icon("volume", 10)}</button>
+                            </div>`
+                         : ""
+                     }
+                   </div>`
+                : `<div class="muted" style="font-size:10px;margin-top:4px">点击卡片或按空格翻面 · 1/2/3 快速自评</div>`
+            }
+          </div>
+        </div>
+      `;
+      footerHtml = `
+        <div class="wc-srs-bar">
+          <button id="btn-wc-forgot" class="wc-srs-btn wc-btn-forgot" title="快捷键 1">不认识<span class="wc-srs-sub">2m</span></button>
+          <button id="btn-wc-fuzzy" class="wc-srs-btn wc-btn-fuzzy" title="快捷键 2">模糊<span class="wc-srs-sub">5m</span></button>
+          <button id="btn-wc-know" class="wc-srs-btn wc-btn-know" title="快捷键 3">认识 ✓</button>
+          <button id="btn-wc-next" class="np-btn mini" title="换一词">换词</button>
         </div>
       `;
     }
   }
 
   card.innerHTML = `
-    <div class="wc-wrap">
+    <div class="wc-wrap is-${wc.mode}">
       <div class="card-title">
-        <span class="card-title-left">${icon("book", 13)}<span>随手背词</span>${wordComboCount >= 2 ? `<span class="wc-combo-badge">连对 ×${wordComboCount}</span>` : ""}</span>
+        <span class="card-title-left">
+          ${icon("book", 13)}
+          <span>随手背词</span>
+          ${wordComboCount >= 2 ? `<span class="wc-combo-badge">连对 ×${wordComboCount}</span>` : ""}
+        </span>
         <div class="wc-header-right">
+          <span class="wc-meta-left">${statusTag}${masteryDots}</span>
           <button type="button" id="btn-wc-mascot" class="wc-pet-btn is-${wordMascotReaction}" title="点我打个招呼">
             ${buildMiniMascotSvg(mascotExpr, { sparkle: wc.learned_today >= wc.daily_goal || wordMascotReaction === "happy" })}
           </button>
           ${langSeg}
+          <button id="btn-wc-cfg" class="np-btn mini">词本</button>
         </div>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-        ${modeSeg}
-        <button id="btn-wc-cfg" class="np-btn mini">生词本</button>
+      <div class="wc-controls-row">
+        <div style="display:inline-flex;align-items:center;gap:5px">
+          ${modeSeg}
+          ${quizTypeToggle}
+        </div>
+        <span class="np-mono muted" style="font-size:9.5px">${wc.mode === "quiz" ? `今日 ${wc.learned_today}/${wc.daily_goal} · ` : ""}待复习 ${wc.due_count} · 连续 ${wc.streak_days}天</span>
       </div>
       <div class="wc-goal-row">
         <span class="np-mono">今日 ${wc.learned_today}/${wc.daily_goal}</span>
@@ -4363,40 +4534,13 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
         <span class="np-mono">掌握 ${wc.mastered_count}/${wc.total_words}</span>
       </div>
       ${bodyHtml}
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
-        <div style="display:flex;gap:4px">
-          <button id="btn-wc-prev" class="np-btn mini">上一个</button>
-          <button id="btn-wc-next" class="np-btn mini">下一个</button>
-        </div>
-        ${
-          cur
-            ? `<div style="display:flex;gap:4px">
-                 <button id="btn-wc-forgot" class="np-btn mini">不熟</button>
-                 <button id="btn-wc-know" class="np-btn mini is-primary">认识 ✓</button>
-               </div>`
-            : ""
-        }
-      </div>
+      ${footerHtml}
     </div>
   `;
 
+  // Bind common header & controls
   card.querySelector("#btn-wc-mascot")?.addEventListener("click", () => {
     triggerWordMascot(card, "happy");
-  });
-
-  card.querySelector("#btn-wc-speak")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (!cur) return;
-    triggerWordMascot(card, "curious");
-    speakWordText(cur.word, wc.lang);
-  });
-
-  card.querySelector("#btn-wc-speak-ex")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (!cur) return;
-    const exText = cur.example.split("/")[0]?.trim() || cur.example;
-    triggerWordMascot(card, "curious");
-    speakWordText(exText, wc.lang);
   });
 
   card.querySelectorAll<HTMLButtonElement>("[data-wc-lang]").forEach((btn) => {
@@ -4404,8 +4548,25 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       const lang = btn.dataset.wcLang;
       if (!lang || lang === wc.lang) return;
       wordCardRevealed = false;
-      wordQuizPickedId = null;
+      wordQuizWrongIds.clear();
+      wordQuizCorrectPicked = false;
+      wordSpellInput = "";
+      wordSpellFeedback = "idle";
+      void invoke("set_island_input_active", { active: false });
       void invoke("word_cards_action", { action: "set_settings", payload: { lang } });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-wc-book]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const book = btn.dataset.wcBook;
+      if (!book || book === wc.book) return;
+      wordCardRevealed = false;
+      wordQuizWrongIds.clear();
+      wordQuizCorrectPicked = false;
+      wordSpellInput = "";
+      wordSpellFeedback = "idle";
+      void invoke("word_cards_action", { action: "set_settings", payload: { book } });
     });
   });
 
@@ -4414,9 +4575,48 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       const mode = btn.dataset.wcMode;
       if (!mode || mode === wc.mode) return;
       wordCardRevealed = false;
-      wordQuizPickedId = null;
+      wordQuizWrongIds.clear();
+      wordQuizCorrectPicked = false;
+      wordSpellInput = "";
+      wordSpellFeedback = "idle";
+      if (mode !== "spell") {
+        void invoke("set_island_input_active", { active: false });
+      }
       void invoke("word_cards_action", { action: "set_settings", payload: { mode } });
     });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-wc-qtype]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const qtype = btn.dataset.wcQtype;
+      if (!qtype || qtype === wc.quiz_type) return;
+      wordQuizWrongIds.clear();
+      wordQuizCorrectPicked = false;
+      void invoke("word_cards_action", { action: "set_settings", payload: { quiz_type: qtype } });
+    });
+  });
+
+  card.querySelector("#btn-wc-blind")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    void invoke("word_cards_action", {
+      action: "set_settings",
+      payload: { hide_furigana: !wc.hide_furigana },
+    });
+  });
+
+  card.querySelector("#btn-wc-speak")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!cur) return;
+    triggerWordMascot(card, "curious");
+    speakWordText(speakWordValue(cur), wc.lang, wc.voice_accent);
+  });
+
+  card.querySelector("#btn-wc-speak-ex")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!cur || !cur.example) return;
+    const exText = cur.example.split("/")[0]?.trim() || cur.example;
+    triggerWordMascot(card, "curious");
+    speakWordText(exText, wc.lang, wc.voice_accent);
   });
 
   card.querySelector("#wc-flash-toggle")?.addEventListener("click", () => {
@@ -4429,49 +4629,177 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
 
   card.querySelectorAll<HTMLButtonElement>("[data-wc-opt]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!cur || wordQuizPickedId !== null) return;
+      if (!cur || wordQuizCorrectPicked) return;
       const chosenId = btn.dataset.wcOpt ?? "";
-      wordQuizPickedId = chosenId;
+      if (!chosenId || wordQuizWrongIds.has(chosenId)) return;
       const correct = chosenId === cur.id;
       if (correct) {
+        wordQuizCorrectPicked = true;
         wordComboCount += 1;
         wordMascotReaction = "happy";
+        renderWordCardsCard(card, mod, fullPage);
+        window.setTimeout(() => {
+          void invoke("word_cards_action", {
+            action: "quiz_answer",
+            payload: { id: cur.id, chosen_id: chosenId },
+          });
+        }, 460);
       } else {
+        wordQuizWrongIds.add(chosenId);
         wordComboCount = 0;
         wordMascotReaction = "encourage";
-      }
-      renderWordCardsCard(card, mod, fullPage);
-      window.setTimeout(() => {
+        renderWordCardsCard(card, mod, fullPage);
         void invoke("word_cards_action", {
           action: "quiz_answer",
           payload: { id: cur.id, chosen_id: chosenId },
         });
-      }, 560);
+      }
     });
+  });
+
+  // Spell input wiring (respecting Win32 No-Activate focus invariant + IME composition)
+  const spellInputEl = card.querySelector<HTMLInputElement>("#wc-spell-input");
+  if (spellInputEl) {
+    if (hadSpellFocus && !wordChanged) {
+      spellInputEl.focus();
+      try {
+        spellInputEl.setSelectionRange(prevSelStart, prevSelEnd);
+      } catch {
+        // ignore
+      }
+    }
+    spellInputEl.addEventListener("focus", () => {
+      void invoke("set_island_input_active", { active: true });
+    });
+    spellInputEl.addEventListener("blur", () => {
+      window.setTimeout(() => {
+        if (!hasActiveTextInput()) {
+          void invoke("set_island_input_active", { active: false });
+        }
+      }, 0);
+    });
+    spellInputEl.addEventListener("compositionstart", () => {
+      wordSpellComposing = true;
+    });
+    spellInputEl.addEventListener("compositionend", () => {
+      wordSpellComposing = false;
+      if (wc.lang === "ja") {
+        const converted = romajiToHiragana(spellInputEl.value);
+        if (converted !== spellInputEl.value) {
+          spellInputEl.value = converted;
+        }
+      }
+      wordSpellInput = spellInputEl.value;
+      wordSpellFeedback = "idle";
+    });
+    spellInputEl.addEventListener("input", () => {
+      if (!wordSpellComposing && wc.lang === "ja") {
+        const pos = spellInputEl.selectionStart ?? spellInputEl.value.length;
+        const converted = romajiToHiragana(spellInputEl.value);
+        if (converted !== spellInputEl.value) {
+          const delta = spellInputEl.value.length - converted.length;
+          spellInputEl.value = converted;
+          const nextPos = Math.max(0, pos - delta);
+          try {
+            spellInputEl.setSelectionRange(nextPos, nextPos);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      wordSpellInput = spellInputEl.value;
+      wordSpellFeedback = "idle";
+      spellInputEl.classList.remove("is-wrong", "is-correct");
+    });
+
+    const submitSpell = async () => {
+      if (!cur) return;
+      const val = spellInputEl.value.trim();
+      if (!val) return;
+      try {
+        const res = (await invoke("word_cards_action", {
+          action: "submit_spell",
+          payload: { id: cur.id, input: val },
+        })) as { correct?: boolean };
+        if (res?.correct) {
+          wordSpellFeedback = "correct";
+          wordSpellInput = "";
+          wordComboCount += 1;
+          triggerWordMascot(card, "happy");
+        } else {
+          wordSpellFeedback = "wrong";
+          wordComboCount = 0;
+          triggerWordMascot(card, "encourage");
+          spellInputEl.classList.remove("is-wrong");
+          void spellInputEl.offsetWidth;
+          spellInputEl.classList.add("is-wrong");
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    spellInputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !wordSpellComposing) {
+        e.preventDefault();
+        void submitSpell();
+      }
+    });
+    card.querySelector("#btn-wc-spell-submit")?.addEventListener("click", () => {
+      void submitSpell();
+    });
+  }
+
+  card.querySelector("#btn-wc-hint")?.addEventListener("click", () => {
+    void invoke("word_cards_action", { action: "spell_hint" });
+  });
+  card.querySelector("#btn-wc-skip-spell")?.addEventListener("click", () => {
+    if (!cur) return;
+    wordSpellInput = "";
+    wordSpellFeedback = "idle";
+    wordComboCount = 0;
+    triggerWordMascot(card, "encourage");
+    void invoke("word_cards_action", { action: "forgot", payload: { id: cur.id } });
   });
 
   card.querySelector("#btn-wc-prev")?.addEventListener("click", () => {
     wordCardRevealed = false;
-    wordQuizPickedId = null;
+    wordQuizWrongIds.clear();
+    wordQuizCorrectPicked = false;
+    wordSpellInput = "";
+    wordSpellFeedback = "idle";
     void invoke("word_cards_action", { action: "prev" });
   });
   card.querySelector("#btn-wc-next")?.addEventListener("click", () => {
     wordCardRevealed = false;
-    wordQuizPickedId = null;
+    wordQuizWrongIds.clear();
+    wordQuizCorrectPicked = false;
+    wordSpellInput = "";
+    wordSpellFeedback = "idle";
     void invoke("word_cards_action", { action: "next" });
   });
   card.querySelector("#btn-wc-forgot")?.addEventListener("click", () => {
     if (!cur) return;
     wordCardRevealed = false;
-    wordQuizPickedId = null;
+    wordQuizWrongIds.clear();
+    wordQuizCorrectPicked = false;
     wordComboCount = 0;
     triggerWordMascot(card, "encourage");
     void invoke("word_cards_action", { action: "forgot", payload: { id: cur.id } });
   });
+  card.querySelector("#btn-wc-fuzzy")?.addEventListener("click", () => {
+    if (!cur) return;
+    wordCardRevealed = false;
+    wordQuizWrongIds.clear();
+    wordQuizCorrectPicked = false;
+    triggerWordMascot(card, "curious");
+    void invoke("word_cards_action", { action: "fuzzy", payload: { id: cur.id } });
+  });
   card.querySelector("#btn-wc-know")?.addEventListener("click", () => {
     if (!cur) return;
     wordCardRevealed = false;
-    wordQuizPickedId = null;
+    wordQuizWrongIds.clear();
+    wordQuizCorrectPicked = false;
     wordComboCount += 1;
     triggerWordMascot(card, "happy");
     void invoke("word_cards_action", { action: "know", payload: { id: cur.id } });
@@ -4831,7 +5159,7 @@ let sentWindowVertH = CAPSULE_VERT.h;
 let pendingWindowShrink = false;
 let startupSnapUntil = 0;
 const PANEL_SIZE = { w: 480, h: 252 };
-const CANVAS_OPEN = { w: 800, h: 404 };
+const CANVAS_OPEN = { w: 800, h: 422 };
 const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   sysinfo: 368,
   weather: 320,
@@ -4841,7 +5169,7 @@ const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   "health-reminder": 252,
   "ai-quota": 286,
   "live-pay": 296,
-  "word-cards": 320,
+  "word-cards": 410,
 };
 const SWELL_RATIO = { along: 1.09, thick: 1.22 };
 const SPRING_OPEN_W = { k: 330, zeta: 0.70 };
@@ -5197,9 +5525,12 @@ function currentPanelSize(): { w: number; h: number } {
     case "stack":
       return { w: 472, h: Math.min(CANVAS_OPEN.h - 12, 356 + bottomGripH) };
     case "tabs":
-      return { w: 492, h: Math.min(CANVAS_OPEN.h - 12, moduleH + 18 + bottomGripH) };
+      return { w: focusId === "word-cards" ? 560 : 492, h: Math.min(CANVAS_OPEN.h - 12, moduleH + 18 + bottomGripH) };
     default:
-      return { w: PANEL_SIZE.w, h: Math.min(CANVAS_OPEN.h - 12, moduleH + bottomGripH) };
+      return {
+        w: focusId === "word-cards" ? 560 : PANEL_SIZE.w,
+        h: Math.min(CANVAS_OPEN.h - 12, moduleH + bottomGripH),
+      };
   }
 }
 
@@ -5557,6 +5888,10 @@ function beginCollapseMorph(anchorX?: number, anchorY?: number) {
   }
 
   weatherPickerOpen = false;
+  if (hasActiveTextInput()) {
+    (document.activeElement as HTMLElement | null)?.blur();
+  }
+  void invoke("set_island_input_active", { active: false });
   morphPhase = "collapsing";
   morphEl.classList.remove("is-hover-intent");
   shell.dataset.open = "false";
@@ -6308,26 +6643,71 @@ async function main() {
         renderCards("weather");
         return;
       }
+      if (hasActiveTextInput()) {
+        (document.activeElement as HTMLElement | null)?.blur();
+        void invoke("set_island_input_active", { active: false });
+      }
       pinnedOpen = false;
       updateHeaderButtonIcons();
       void invoke("collapse_island");
-    } else if (
-      isSingleLike &&
-      (morphPhase === "open" || morphPhase === "opening") &&
-      !hasActiveTextInput()
-    ) {
-      if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        turnPager(-1);
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        turnPager(1);
+    } else if ((morphPhase === "open" || morphPhase === "opening") && !hasActiveTextInput()) {
+      const wcCard = document.querySelector<HTMLElement>('.card[data-module-id="word-cards"]');
+      const wcActive =
+        wcCard &&
+        wcCard.offsetParent !== null &&
+        (!isSingleLike || activePageModuleId === "word-cards");
+      if (wcActive) {
+        if (e.key === " ") {
+          const flash = wcCard.querySelector<HTMLElement>("#wc-flash-toggle");
+          if (flash) {
+            e.preventDefault();
+            flash.click();
+            return;
+          }
+        } else if (e.key === "1") {
+          const b = wcCard.querySelector<HTMLButtonElement>("#btn-wc-forgot");
+          if (b) {
+            e.preventDefault();
+            b.click();
+            return;
+          }
+        } else if (e.key === "2") {
+          const b = wcCard.querySelector<HTMLButtonElement>("#btn-wc-fuzzy");
+          if (b) {
+            e.preventDefault();
+            b.click();
+            return;
+          }
+        } else if (e.key === "3") {
+          const b = wcCard.querySelector<HTMLButtonElement>("#btn-wc-know");
+          if (b) {
+            e.preventDefault();
+            b.click();
+            return;
+          }
+        }
+      }
+      if (isSingleLike) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          turnPager(-1);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          turnPager(1);
+        }
       }
     }
   });
 
+  const pendingEvents: AppEvent[] = [];
   const channel = new Channel<AppEvent>();
-  channel.onmessage = handleEvent;
+  channel.onmessage = (ev) => {
+    if (!state) {
+      pendingEvents.push(ev);
+      return;
+    }
+    handleEvent(ev);
+  };
 
   state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
   autoAvoiding = Boolean(state.auto_avoiding);
@@ -6350,6 +6730,12 @@ async function main() {
   }
   renderCards();
   setOpenImmediate(state.island_open);
+  if (pendingEvents.length > 0) {
+    const queued = pendingEvents.splice(0, pendingEvents.length);
+    for (const ev of queued) {
+      handleEvent(ev);
+    }
+  }
   if (morphPhase === "collapsed") {
     syncDynamicCapsuleSize(true);
     window.requestAnimationFrame(() => {

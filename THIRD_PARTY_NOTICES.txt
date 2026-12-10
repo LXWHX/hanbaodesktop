@@ -36,8 +36,9 @@ SOFTWARE.
 
 ================================================================================
 2. HaloBattery (https://github.com/HeyOkay/HaloBattery)
-   Used as design reference for wireless device battery monitoring architecture
-   and provider modeling (Phase 1+ roadmap).
+   Used as design reference for wireless device battery monitoring architecture,
+   provider modeling, and ported MIT HID battery protocol providers (MCHOSE,
+   CompX/Pulsar/Lamzu/Hitscan/Scyrox, and ATK/VXE/VGN).
    License: MIT License
 
 MIT License
@@ -65,3 +66,88 @@ SOFTWARE.
 ================================================================================
 3. burger-motion (Single Source of Truth for Burger SVG Character Animation)
    Embedded/referenced from E:\个人网站\personal_icon\burger-motion.
+
+================================================================================
+4. ECDICT (https://github.com/skywind3000/ECDICT)
+   Used as the English lexicon source (CET-4/6, IELTS/Postgraduate, and
+   technical/CS phonetics & Chinese glosses) in bundled wordbooks.
+   License: MIT License
+
+MIT License
+
+Copyright (c) 2025 Linwei
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+5. open-anki-jlpt-decks (https://github.com/jamsinclair/open-anki-jlpt-decks)
+   Used for JLPT N5-N1 Japanese vocabulary lists and glosses, incorporating
+   level data originally compiled from tanos.co.uk by Jonathan Waller
+   (licensed under Creative Commons Attribution / CC BY).
+   License: MIT License
+
+MIT License
+
+Copyright (c) 2020 Jamie Sinclair
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+6. JLPT_Vocabulary (https://github.com/Bluskyo/JLPT_Vocabulary)
+   Referenced for JLPT N5-N1 vocabulary verification (data originally from
+   https://www.tanos.co.uk/jlpt/ under Creative Commons BY by Jonathan Waller).
+   License: MIT License
+
+MIT License
+
+Copyright (c) 2026 Bluskyo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

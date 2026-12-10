@@ -523,35 +523,76 @@ pub struct InputStatusPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WordBookMetaDto {
+    pub id: String,
+    pub name: String,
+    pub total: u32,
+    pub due: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WordCardItemDto {
     pub id: String,
     pub lang: String,
+    #[serde(default)]
+    pub book: String,
     pub word: String,
-    pub reading: String,
+    #[serde(default)]
+    pub phonetic: String,
+    #[serde(default)]
+    pub kana: String,
+    #[serde(default)]
+    pub romaji: String,
     pub meaning: String,
+    #[serde(default)]
     pub example: String,
+    #[serde(default)]
+    pub example_cn: String,
     pub custom: bool,
-    pub mastered: bool,
-    pub wrong_count: u32,
+    #[serde(default)]
+    pub level: u8,
+    #[serde(default)]
+    pub is_due: bool,
+    #[serde(default)]
+    pub err_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WordCardsQuizOptionDto {
     pub id: String,
-    pub meaning: String,
+    pub label: String,
+    #[serde(default)]
+    pub sublabel: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WordCardsPayload {
     pub lang: String,
+    #[serde(default)]
+    pub book: String,
     pub mode: String,
+    #[serde(default)]
+    pub quiz_type: String,
+    #[serde(default)]
+    pub hide_furigana: bool,
+    #[serde(default)]
+    pub voice_accent: String,
     pub daily_goal: u32,
     pub learned_today: u32,
     pub total_words: u32,
     pub mastered_count: u32,
-    pub wrong_count: u32,
+    #[serde(default)]
+    pub due_count: u32,
+    #[serde(default)]
+    pub mistake_count: u32,
+    #[serde(default)]
+    pub streak_days: u32,
+    #[serde(default)]
+    pub spell_hint_count: u32,
     pub show_in_capsule: bool,
     pub capsule_rotate_secs: u32,
+    #[serde(default)]
+    pub available_books: Vec<WordBookMetaDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<WordCardItemDto>,
     #[serde(default)]

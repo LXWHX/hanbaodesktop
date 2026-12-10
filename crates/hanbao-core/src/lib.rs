@@ -20,6 +20,7 @@ pub use events::{
     LivePayPayload, ModuleCategory, ModuleManifest, ModuleStatus, OnboardingProgress, PetForm,
     PomodoroFocusPayload, ProcMetricDto, ShelfEntryDto, SysinfoPayload, UpdateStateKind,
     UpdateStatusDto, WeatherDayDto, WeatherHourDto, WeatherPayload, WirelessBatteryDevice,
-    WirelessBatteryPayload, WordCardItemDto, WordCardsPayload, WordCardsQuizOptionDto,
+    WirelessBatteryPayload, WordBookMetaDto, WordCardItemDto, WordCardsPayload,
+    WordCardsQuizOptionDto,
 };
 pub use pet_map::{CooldownTracker, PetMapperInput, PetSignalCoordinator, PetStateMapper};

@@ -258,10 +258,23 @@ if (typeof ResizeObserver !== "undefined") {
 }
 
 async function bootstrap() {
+  const pendingEvents: AppEvent[] = [];
   const ch = new Channel<AppEvent>();
-  ch.onmessage = handleEvent;
+  ch.onmessage = (ev) => {
+    if (!snapshot) {
+      pendingEvents.push(ev);
+      return;
+    }
+    handleEvent(ev);
+  };
   snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: ch });
   render();
+  if (pendingEvents.length > 0) {
+    const queued = pendingEvents.splice(0, pendingEvents.length);
+    for (const ev of queued) {
+      handleEvent(ev);
+    }
+  }
 }
 
 void bootstrap();

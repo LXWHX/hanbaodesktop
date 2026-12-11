@@ -100,6 +100,24 @@
       background: var(--np-warn);
     }
 
+    .pet-bubble.is-alert {
+      animation: petBubbleAlertPulse 1.8s ease-in-out infinite;
+    }
+
+    .pet-bubble.is-done {
+      border-color: var(--np-ok, #22c55e);
+      color: var(--np-ok, #22c55e);
+    }
+
+    .pet-bubble.is-done .dot {
+      background: var(--np-ok, #22c55e);
+    }
+
+    @keyframes petBubbleAlertPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.68; }
+    }
+
     .pet-approval-bubble {
       display: flex;
       flex-direction: column;

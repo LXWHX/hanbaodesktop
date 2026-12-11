@@ -1454,6 +1454,22 @@
       font-weight: 700;
     }
 
+    .capsule-chip.is-alert {
+      color: var(--np-warn);
+      font-weight: 700;
+      animation: capAgentAlertPulse 1.8s ease-in-out infinite;
+    }
+
+    .capsule-chip.is-done {
+      color: var(--np-ok, #22c55e);
+      font-weight: 700;
+    }
+
+    @keyframes capAgentAlertPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.62; }
+    }
+
     .capsule-chip.is-wide {
       max-width: none;
     }
@@ -2422,9 +2438,66 @@
     }
 
     .ai-win-lbl {
+      display: flex;
+      align-items: center;
+      gap: 5px;
       font-size: 11px;
       font-weight: 700;
       color: var(--np-ink-strong);
+      min-width: 0;
+    }
+
+    .ai-pace-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 4px;
+      height: 14px;
+      border-radius: 3px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+      border: 1px solid transparent;
+    }
+
+    .ai-pace-tag.is-fast {
+      color: #b91c1c;
+      background: rgba(220, 38, 38, 0.11);
+      border-color: rgba(220, 38, 38, 0.34);
+    }
+
+    :root[data-np-theme="console"] .ai-pace-tag.is-fast,
+    html.np-console .ai-pace-tag.is-fast {
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(248, 113, 113, 0.42);
+    }
+
+    .ai-pace-tag.is-warn {
+      color: var(--np-warn);
+      background: var(--np-warn-soft);
+      border-color: var(--np-warn-border);
+    }
+
+    .ai-pace-tag.is-normal {
+      color: var(--np-ink-subtle);
+      background: var(--np-bg-well);
+      border-color: var(--np-border);
+    }
+
+    .ai-pace-tag.is-ample {
+      color: #15803d;
+      background: rgba(22, 163, 74, 0.11);
+      border-color: rgba(22, 163, 74, 0.34);
+    }
+
+    :root[data-np-theme="console"] .ai-pace-tag.is-ample,
+    html.np-console .ai-pace-tag.is-ample {
+      color: #86efac;
+      background: rgba(34, 197, 94, 0.16);
+      border-color: rgba(74, 222, 128, 0.4);
     }
 
     .ai-win-reset {

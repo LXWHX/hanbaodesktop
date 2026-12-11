@@ -1,6 +1,6 @@
 use crate::pet_window::PlatformError;
 use hanbao_core::DockEdge;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::{debug, warn};
@@ -15,32 +15,36 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, VK_CONTROL, VK_F1, VK_F10, VK_F11, VK_F12,
-    VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
-    VK_XBUTTON1, VK_XBUTTON2,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetActiveWindow, VK_CONTROL, VK_F1, VK_F10,
+    VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_LBUTTON,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::Shell::{
     DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass, QUNS_BUSY,
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SendMessageW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA,
-    MA_NOACTIVATE, SIZE_RESTORED, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SHOWWINDOW, WM_SIZE,
-    WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
-    WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE,
+    HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, SIZE_RESTORED, STYLESTRUCT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCPAINT, WM_SHOWWINDOW, WM_SIZE, WM_STYLECHANGING, WS_BORDER, WS_CAPTION,
+    WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const ISLAND_SUBCLASS_ID: usize = 0x4842_4953; // "HBIS"
@@ -846,6 +850,348 @@ pub fn rects_overlap(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32), margin: i
     a.0 < b.2 + margin && a.2 > b.0 - margin && a.1 < b.3 + margin && a.3 > b.1 - margin
 }
 
+#[derive(Debug, Clone)]
+struct VisibleAppWindow {
+    hwnd: u64,
+    pid: u32,
+    title: String,
+    proc_name: String,
+}
+
+fn enumerate_visible_app_windows() -> Vec<VisibleAppWindow> {
+    struct EnumCtx {
+        self_pid: u32,
+        items: Vec<VisibleAppWindow>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumCtx);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        if is_shell_window_class(hwnd) {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == ctx.self_pid {
+            return BOOL(1);
+        }
+        let mut title_buf = [0u16; 512];
+        let title_len = GetWindowTextW(hwnd, &mut title_buf);
+        if title_len <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..title_len as usize])
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            return BOOL(1);
+        }
+        let Some(proc_name) = process_name_from_pid(pid) else {
+            return BOOL(1);
+        };
+        if proc_name.eq_ignore_ascii_case("explorer.exe") {
+            return BOOL(1);
+        }
+        ctx.items.push(VisibleAppWindow {
+            hwnd: hwnd.0 as usize as u64,
+            pid,
+            title,
+            proc_name,
+        });
+        BOOL(1)
+    }
+
+    let mut ctx = EnumCtx {
+        self_pid: unsafe { GetCurrentProcessId() },
+        items: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut EnumCtx as isize));
+    }
+    ctx.items
+}
+
+fn ancestor_pids(start_pid: u32) -> Vec<u32> {
+    if start_pid == 0 {
+        return Vec::new();
+    }
+    let snapshot = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
+        Ok(handle) => handle,
+        Err(_) => return vec![start_pid],
+    };
+
+    let mut parents: HashMap<u32, u32> = HashMap::new();
+    unsafe {
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+
+    let mut chain = Vec::new();
+    let mut visited = HashSet::new();
+    let mut cur = start_pid;
+    for _ in 0..24 {
+        if cur == 0 || !visited.insert(cur) {
+            break;
+        }
+        chain.push(cur);
+        match parents.get(&cur).copied() {
+            Some(parent) if parent != 0 && parent != cur => cur = parent,
+            _ => break,
+        }
+    }
+    chain
+}
+
+fn cwd_basename_lower(cwd: &str) -> Option<String> {
+    let trimmed = cwd.trim().trim_end_matches(['\\', '/']);
+    let base = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|s| s.chars().count() >= 2)?;
+    Some(base.to_ascii_lowercase())
+}
+
+fn score_window_match(
+    title: &str,
+    proc_name: &str,
+    cwd_hint: Option<&str>,
+    title_hint: Option<&str>,
+    agent_hint: Option<&str>,
+) -> i32 {
+    let lower_title = title.to_ascii_lowercase();
+    let lower_proc = proc_name.to_ascii_lowercase();
+    let mut score = 0i32;
+
+    let cwd_base = cwd_hint.and_then(cwd_basename_lower);
+    if let Some(ref base) = cwd_base {
+        if lower_title.contains(base.as_str()) {
+            score += 60;
+        }
+    }
+
+    if let Some(th) = title_hint
+        .map(str::trim)
+        .filter(|s| s.chars().count() >= 2)
+    {
+        let th_lower = th.to_ascii_lowercase();
+        if cwd_base.as_deref() != Some(th_lower.as_str()) && lower_title.contains(th_lower.as_str()) {
+            score += 40;
+        }
+    }
+
+    if let Some(agent) = agent_hint.map(str::trim) {
+        let dedicated_match = match agent.to_ascii_lowercase().as_str() {
+            "cursor" => lower_proc == "cursor.exe",
+            "trae" => matches!(lower_proc.as_str(), "trae.exe" | "trae cn.exe"),
+            "workbuddy" => lower_proc == "workbuddy.exe",
+            _ => false,
+        };
+        if dedicated_match {
+            score += 50;
+        }
+    }
+
+    let has_agent_kw = [
+        "agy",
+        "antigravity",
+        "claude",
+        "codex",
+        "opencode",
+        "gemini",
+        "qwen",
+        "codebuddy",
+        "workbuddy",
+        "cursor",
+        "trae",
+        "dsh",
+    ]
+    .iter()
+    .any(|kw| lower_title.contains(kw));
+    if has_agent_kw {
+        score += 30;
+    }
+
+    let known_host = matches!(
+        lower_proc.as_str(),
+        "windowsterminal.exe"
+            | "pwsh.exe"
+            | "powershell.exe"
+            | "cmd.exe"
+            | "conhost.exe"
+            | "wezterm-gui.exe"
+            | "alacritty.exe"
+            | "mintty.exe"
+            | "warp.exe"
+            | "tabby.exe"
+            | "hyper.exe"
+            | "code.exe"
+            | "code - insiders.exe"
+            | "cursor.exe"
+            | "trae.exe"
+            | "workbuddy.exe"
+            | "antigravity.exe"
+    );
+    if known_host {
+        score += 20;
+    }
+
+    score
+}
+
+fn pick_best_window<'a>(
+    candidates: &[&'a VisibleAppWindow],
+    cwd_hint: Option<&str>,
+    title_hint: Option<&str>,
+    agent_hint: Option<&str>,
+) -> Option<&'a VisibleAppWindow> {
+    let mut best: Option<(&VisibleAppWindow, i32)> = None;
+    for &win in candidates {
+        let score = score_window_match(&win.title, &win.proc_name, cwd_hint, title_hint, agent_hint);
+        match best {
+            None => best = Some((win, score)),
+            Some((_, best_score)) if score > best_score => best = Some((win, score)),
+            _ => {}
+        }
+    }
+    best.map(|(w, _)| w)
+}
+
+/// Resolve the visible top-level window belonging to `caller_pid` or its nearest
+/// ancestor process. Returns `(hwnd, owner_pid)`.
+pub fn find_window_for_caller_pid(
+    caller_pid: u32,
+    cwd_hint: Option<&str>,
+    title_hint: Option<&str>,
+    agent_hint: Option<&str>,
+) -> Option<(u64, u32)> {
+    let ancestors = ancestor_pids(caller_pid);
+    if ancestors.is_empty() {
+        return None;
+    }
+    let windows = enumerate_visible_app_windows();
+    for anc_pid in ancestors {
+        let matches: Vec<&VisibleAppWindow> =
+            windows.iter().filter(|w| w.pid == anc_pid).collect();
+        if matches.len() == 1 {
+            return Some((matches[0].hwnd, matches[0].pid));
+        }
+        if matches.len() > 1 {
+            if let Some(best) = pick_best_window(&matches, cwd_hint, title_hint, agent_hint) {
+                return Some((best.hwnd, best.pid));
+            }
+        }
+    }
+    None
+}
+
+fn bring_window_to_foreground(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        // Only restore minimized windows; calling SW_RESTORE on a maximized
+        // window un-maximizes it.
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+
+        if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+            return true;
+        }
+
+        let cur_tid = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, None);
+
+        let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetActiveWindow(hwnd);
+
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+        true
+    }
+}
+
+/// Bring the terminal/IDE window for an Agent session to the foreground.
+pub fn focus_agent_window(
+    saved_hwnd: Option<u64>,
+    saved_pid: Option<u32>,
+    agent_id: &str,
+    cwd: Option<&str>,
+    title: Option<&str>,
+) -> bool {
+    if let Some(h) = saved_hwnd.filter(|&h| h != 0) {
+        let hwnd = HWND(h as usize as *mut core::ffi::c_void);
+        if unsafe { IsWindow(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() } {
+            return bring_window_to_foreground(hwnd);
+        }
+    }
+
+    let windows = enumerate_visible_app_windows();
+    if let Some(pid) = saved_pid.filter(|&p| p != 0) {
+        let pid_matches: Vec<&VisibleAppWindow> =
+            windows.iter().filter(|w| w.pid == pid).collect();
+        if let Some(best) = pick_best_window(&pid_matches, cwd, title, Some(agent_id)) {
+            let hwnd = HWND(best.hwnd as usize as *mut core::ffi::c_void);
+            return bring_window_to_foreground(hwnd);
+        }
+    }
+
+    let mut best: Option<(&VisibleAppWindow, i32)> = None;
+    for win in &windows {
+        let score = score_window_match(&win.title, &win.proc_name, cwd, title, Some(agent_id));
+        if score >= 30 {
+            match best {
+                None => best = Some((win, score)),
+                Some((_, best_score)) if score > best_score => best = Some((win, score)),
+                _ => {}
+            }
+        }
+    }
+    if let Some((win, _)) = best {
+        let hwnd = HWND(win.hwnd as usize as *mut core::ffi::c_void);
+        return bring_window_to_foreground(hwnd);
+    }
+
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,5 +1269,35 @@ mod tests {
         assert!(!is_point_in_minimal_island_bar(DockEdge::Left, 0, 400, 58, 204, 1.0, 40, 502));
         assert!(is_point_in_minimal_island_bar(DockEdge::Right, 1862, 400, 58, 204, 1.0, 1910, 502));
         assert!(!is_point_in_minimal_island_bar(DockEdge::Right, 1862, 400, 58, 204, 1.0, 1875, 502));
+    }
+
+    #[test]
+    fn score_window_match_prefers_cwd_and_dedicated_agent_host() {
+        let wt_match = score_window_match(
+            "hanbaodesktop — agy",
+            "WindowsTerminal.exe",
+            Some(r"E:\个人网站\hanbaodesktop"),
+            Some("hanbaodesktop"),
+            Some("agy"),
+        );
+        let wt_other = score_window_match(
+            "other-repo — pwsh",
+            "WindowsTerminal.exe",
+            Some(r"E:\个人网站\hanbaodesktop"),
+            Some("hanbaodesktop"),
+            Some("agy"),
+        );
+        assert!(wt_match > wt_other);
+        assert!(wt_match >= 90);
+        assert_eq!(wt_other, 20);
+
+        let cursor_score = score_window_match(
+            "notes.md - Cursor",
+            "Cursor.exe",
+            Some(r"E:\workspace\app"),
+            None,
+            Some("cursor"),
+        );
+        assert!(cursor_score >= 100);
     }
 }

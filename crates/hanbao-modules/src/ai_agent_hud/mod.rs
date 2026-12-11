@@ -36,6 +36,7 @@ struct InnerState {
     server_port: u16,
     server_running: bool,
     sessions: HashMap<String, AgentSessionDto>,
+    session_windows: HashMap<String, (u64, u32)>,
     pending_approvals: Vec<AgentApprovalDto>,
     integrations: Vec<AgentIntegrationStatusDto>,
     total_tools_today: u32,
@@ -195,7 +196,14 @@ impl InnerState {
                     }
                 }
             }
-            AgentPhase::Idle | AgentPhase::WaitingApproval => {}
+            AgentPhase::Idle => {}
+            AgentPhase::WaitingApproval => {
+                if let Some(ref tool_name) = ev.tool_name {
+                    sess.active_tool = Some(tool_name.clone());
+                    sess.active_tool_summary = ev.tool_summary.clone();
+                }
+                transient_mood = Some("notifying");
+            }
         }
 
         // Keep session count bounded, pruning inactive/oldest sessions first
@@ -218,6 +226,7 @@ impl InnerState {
             let drop_count = entries.len().saturating_sub(MAX_SESSIONS);
             for (k, _, _) in entries.into_iter().take(drop_count) {
                 self.sessions.remove(&k);
+                self.session_windows.remove(&k);
             }
         }
 
@@ -239,6 +248,13 @@ fn is_write_tool(name: &str) -> bool {
         || lower.contains("patch")
         || lower.contains("create")
         || lower.contains("apply")
+}
+
+fn is_user_choice_tool(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "ask_question" | "askuserquestion" | "ask_user_question" | "request_user_input"
+    )
 }
 
 fn parse_agent_kind(raw: Option<&str>) -> AgentKind {
@@ -331,6 +347,15 @@ fn extract_tool_summary(raw: &Value) -> String {
     if let Some(q) = input.get("query").or_else(|| input.get("pattern")).and_then(|v| v.as_str()) {
         return truncate_text(q, 80);
     }
+    if let Some(q_text) = input
+        .get("questions")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|q| q.get("question"))
+        .and_then(|v| v.as_str())
+    {
+        return truncate_text(q_text, 80);
+    }
     if let Some(s) = raw.get("summary").and_then(|v| v.as_str()) {
         return truncate_text(s, 80);
     }
@@ -399,11 +424,36 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         || lower_ev == "beforetool"
         || lower_ev == "beforeshellexecution"
     {
-        let p = tool_name
-            .as_deref()
-            .map(classify_tool_phase)
-            .unwrap_or(AgentPhase::ToolRunning);
-        (p, Some("running".to_string()))
+        if tool_name.as_deref().map(is_user_choice_tool).unwrap_or(false) {
+            (AgentPhase::WaitingApproval, Some("waiting".to_string()))
+        } else {
+            let p = tool_name
+                .as_deref()
+                .map(classify_tool_phase)
+                .unwrap_or(AgentPhase::ToolRunning);
+            (p, Some("running".to_string()))
+        }
+    } else if lower_ev.contains("notification") {
+        let notif_hint = [
+            raw.get("notification_type").and_then(|v| v.as_str()),
+            raw.get("type").and_then(|v| v.as_str()),
+            raw.get("message").and_then(|v| v.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+        if notif_hint.contains("permission")
+            || notif_hint.contains("elicitation")
+            || notif_hint.contains("idle_prompt")
+            || notif_hint.contains("question")
+            || notif_hint.contains("choice")
+        {
+            (AgentPhase::WaitingApproval, Some("waiting".to_string()))
+        } else {
+            (AgentPhase::Thinking, None)
+        }
     } else if lower_ev.contains("posttooluse")
         || lower_ev == "post_tool_use"
         || lower_ev == "aftertool"
@@ -415,8 +465,23 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         || lower_ev == "session.idle"
         || lower_ev == "sessionend"
         || lower_ev == "sessionstop"
+        || lower_ev == "afteragent"
     {
-        (AgentPhase::Completed, Some("done".to_string()))
+        let is_stop_error = raw
+            .get("terminationReason")
+            .and_then(|v| v.as_str())
+            .map(|r| r.eq_ignore_ascii_case("ERROR"))
+            .unwrap_or(false)
+            || raw
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        if is_stop_error {
+            (AgentPhase::Error, Some("error".to_string()))
+        } else {
+            (AgentPhase::Completed, Some("done".to_string()))
+        }
     } else if lower_ev.contains("error") || lower_ev.contains("fail") {
         (AgentPhase::Error, Some("error".to_string()))
     } else if lower_ev.contains("userpromptsubmit")
@@ -481,8 +546,25 @@ impl HudBridgeHandler for BridgeRuntime {
         let Some(ev) = normalize_incoming_event(&body) else {
             return;
         };
+        let caller_pid = body
+            .get("caller_pid")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .filter(|&p| p > 0);
+        let resolved_win = caller_pid.and_then(|pid| {
+            hanbao_platform::find_window_for_caller_pid(
+                pid,
+                ev.cwd.as_deref(),
+                ev.title.as_deref(),
+                Some(ev.agent.as_str()),
+            )
+        });
+        let session_id = ev.session_id.clone();
         let transient = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(win) = resolved_win {
+                guard.session_windows.insert(session_id, win);
+            }
             guard.apply_normalized_event(ev)
         };
         self.sync_mood_and_emit(transient);
@@ -498,6 +580,24 @@ impl HudBridgeHandler for BridgeRuntime {
         let cwd_opt = extract_cwd(&body, raw);
         let session_id = resolve_session_id(agent, &body, raw, cwd_opt.as_deref());
         let cwd = cwd_opt.unwrap_or_default();
+        let title_hint = raw
+            .get("title")
+            .or_else(|| body.get("title"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let caller_pid = body
+            .get("caller_pid")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .filter(|&p| p > 0);
+        let resolved_win = caller_pid.and_then(|pid| {
+            hanbao_platform::find_window_for_caller_pid(
+                pid,
+                if cwd.is_empty() { None } else { Some(cwd.as_str()) },
+                title_hint.as_deref(),
+                Some(agent.as_str()),
+            )
+        });
 
         let tool_name = raw
             .get("tool_name")
@@ -534,6 +634,9 @@ impl HudBridgeHandler for BridgeRuntime {
         let (tx, rx) = oneshot::channel();
         let approval_id = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(win) = resolved_win {
+                guard.session_windows.insert(session_id.clone(), win);
+            }
             let id = guard.next_id("apr");
             guard.apply_normalized_event(NormalizedAgentEvent {
                 session_id: session_id.clone(),
@@ -609,6 +712,7 @@ impl AiAgentHudModule {
             server_port: 0,
             server_running: false,
             sessions: HashMap::new(),
+            session_windows: HashMap::new(),
             pending_approvals: Vec::new(),
             integrations,
             total_tools_today: 0,
@@ -854,6 +958,7 @@ impl AiAgentHudModule {
                 if !sid.is_empty() {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.sessions.remove(sid);
+                    guard.session_windows.remove(sid);
                     guard.pending_approvals.retain(|a| a.session_id != sid);
                 }
                 self.emit_and_sync(ctx, None);
@@ -866,10 +971,58 @@ impl AiAgentHudModule {
                 {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.sessions.clear();
+                    guard.session_windows.clear();
                     guard.pending_approvals.clear();
                 }
                 self.emit_and_sync(ctx, None);
                 Ok(json!({ "ok": true }))
+            }
+            "focus_session" => {
+                let sid = payload
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "缺少 session_id".to_string())?;
+                let (saved_win, agent_str, cwd, title) = {
+                    let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let win = guard.session_windows.get(sid).copied();
+                    if let Some(sess) = guard.sessions.get(sid) {
+                        (
+                            win,
+                            sess.agent.as_str().to_string(),
+                            if sess.cwd.is_empty() {
+                                None
+                            } else {
+                                Some(sess.cwd.clone())
+                            },
+                            if sess.title.is_empty() {
+                                None
+                            } else {
+                                Some(sess.title.clone())
+                            },
+                        )
+                    } else if let Some(apr) = guard.pending_approvals.iter().find(|a| a.session_id == sid) {
+                        (
+                            win,
+                            apr.agent.as_str().to_string(),
+                            if apr.cwd.is_empty() {
+                                None
+                            } else {
+                                Some(apr.cwd.clone())
+                            },
+                            None,
+                        )
+                    } else {
+                        (win, String::new(), None, None)
+                    }
+                };
+                let focused = hanbao_platform::focus_agent_window(
+                    saved_win.map(|(h, _)| h),
+                    saved_win.map(|(_, p)| p),
+                    &agent_str,
+                    cwd.as_deref(),
+                    title.as_deref(),
+                );
+                Ok(json!({ "ok": focused }))
             }
             other => Err(format!("未知操作: {other}")),
         }
@@ -881,7 +1034,7 @@ impl Module for AiAgentHudModule {
         ModuleManifest {
             id: "ai-agent-hud".to_string(),
             name: "AI Agent 过程与审批".to_string(),
-            description: "实时联动 Claude Code / Codex / Cursor / WorkBuddy / DeepSeek Harness / agy / OpenCode 等 11 款 Agent 的思考、工具调用与审批气泡"
+            description: "实时联动 Claude Code / OpenCode / agy（已实测）及 Codex / Cursor / WorkBuddy / Trae 等 11 款 Agent（其余实验性）的思考、工具调用与审批气泡"
                 .to_string(),
             category: ModuleCategory::Ai,
             icon: "sparkles".to_string(),
@@ -1005,6 +1158,8 @@ impl Module for AiAgentHudModule {
                             let before_sess = guard.sessions.len();
                             guard.sessions.retain(|_, s| now.saturating_sub(s.updated_at_ms) <= SESSION_PRUNE_MS);
                             if guard.sessions.len() != before_sess {
+                                let remaining: Vec<String> = guard.sessions.keys().cloned().collect();
+                                guard.session_windows.retain(|k, _| remaining.contains(k));
                                 changed = true;
                             }
                         }
@@ -1129,5 +1284,69 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(cwd_only.session_id, "codex:cwd:E:\\repo-c");
+    }
+
+    #[test]
+    fn agy_ask_question_maps_to_waiting_approval_with_question_summary() {
+        let payload = json!({
+            "agent": "agy",
+            "event_name": "PreToolUse",
+            "raw": {
+                "conversationId": "agy-conv-choice",
+                "workspacePaths": ["E:\\个人网站\\hanbaodesktop"],
+                "toolCall": {
+                    "id": "toolu_choice",
+                    "name": "ask_question",
+                    "args": {
+                        "questions": [
+                            {
+                                "question": "请选择要执行的方案",
+                                "options": ["方案 A", "方案 B"]
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+
+        let ev = normalize_incoming_event(&payload).expect("normalized choice event");
+        assert_eq!(ev.phase, AgentPhase::WaitingApproval);
+        assert_eq!(ev.tool_name.as_deref(), Some("ask_question"));
+        assert_eq!(ev.tool_summary.as_deref(), Some("请选择要执行的方案"));
+
+        let mut state = InnerState::default();
+        let transient = state.apply_normalized_event(ev);
+        assert_eq!(transient, Some("notifying"));
+        let sess = state.sessions.get("agy-conv-choice").unwrap();
+        assert_eq!(sess.phase, AgentPhase::WaitingApproval);
+        assert_eq!(sess.active_tool.as_deref(), Some("ask_question"));
+        assert_eq!(sess.active_tool_summary.as_deref(), Some("请选择要执行的方案"));
+    }
+
+    #[test]
+    fn agy_stop_error_maps_to_error_and_normal_stop_maps_to_completed() {
+        let normal_stop = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "Stop",
+            "raw": {
+                "conversationId": "agy-conv-stop-1",
+                "terminationReason": "NO_TOOL_CALL",
+                "error": ""
+            }
+        }))
+        .unwrap();
+        assert_eq!(normal_stop.phase, AgentPhase::Completed);
+
+        let error_stop = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "Stop",
+            "raw": {
+                "conversationId": "agy-conv-stop-2",
+                "terminationReason": "ERROR",
+                "error": "model request failed"
+            }
+        }))
+        .unwrap();
+        assert_eq!(error_stop.phase, AgentPhase::Error);
     }
 }

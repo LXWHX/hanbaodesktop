@@ -6,7 +6,7 @@
 
 **Windows 桌面端「悬浮桌宠 ⇄ 屏幕边缘灵动岛」双形态个人效率助手**
 
-[![Version](https://img.shields.io/badge/version-v1.0.5-0ea5e9?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.6-0ea5e9?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
 [![Tech](https://img.shields.io/badge/stack-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20TypeScript-f97316?style=flat-square)](#项目架构)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-64748b?style=flat-square)](LICENSE)
@@ -105,7 +105,7 @@
 | `sysinfo` | **系统性能监控** | 采集 CPU、GPU（3D / 视频解码 / 复制 / 计算引擎与温度）、内存、显存、磁盘读写、网络上下行与进程排行；提供 6 种性能条样式，高负载时联动汉堡工作姿态。 |
 | `wireless-battery` | **无线外设与本机电量** | 监测本机 ACPI 电池、蓝牙/PnP 设备与多品牌无线游戏外设 HID 电量；支持灵动岛 & 任务栏双常驻显示与续航估算。 |
 | `ai-quota` | **AI 额度监控** | 一站式追踪 14+ AI 编程工具、官方 API/Web 与中转站余额/额度，支持本地凭证自动发现与加密存储。 |
-| `ai-agent-hud` | **AI Agent 过程与审批** | 实时联动 Claude Code / Codex / Cursor / WorkBuddy / CodeBuddy / DeepSeek Harness / agy / OpenCode / Gemini CLI / Qwen Code / Trae 的思考过程、工具调用与桌宠/灵动岛审批气泡，支持一键安装/卸载钩子。 |
+| `ai-agent-hud` | **AI Agent 过程与审批** | 实时联动 11 款编程 Agent 的思考过程与工具调用：**已实测验证 Claude Code / OpenCode / agy**；Codex / Cursor / WorkBuddy / CodeBuddy / DeepSeek Harness / Gemini CLI / Qwen Code / Trae 为**实验性接入**。审批气泡覆盖 Claude Code / Codex / Cursor（Shell 命令）/ WorkBuddy / CodeBuddy / Qwen Code / OpenCode；agy、Gemini CLI、Trae、DeepSeek Harness 当前为状态联动。支持一键安装/卸载钩子。 |
 | `clipboard-shelf` | **剪贴板与暂存架** | 事件监听文本与 PNG 图片剪贴板历史（搜索、置顶、SQLite 持久化），支持拖拽文件到桌宠或灵动岛暂存。 |
 | `weather` | **实时天气与预报** | Open-Meteo / Met Norway / wttr.in 多源自动回退，提供实时天气、逐小时与 7 日预报，支持自定义城市。 |
 | `pomodoro-focus` | **番茄专注** | 专注与休息倒计时，联动汉堡工作与庆祝姿态，内置 SQLite 专注时长统计。 |

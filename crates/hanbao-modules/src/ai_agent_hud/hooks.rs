@@ -36,11 +36,22 @@ pub fn write_hook_bridge_script(storage_dir: &Path) -> Result<PathBuf, String> {
   [switch]$Approval
 )
 $ErrorActionPreference = 'SilentlyContinue'
+try {{ [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{}}
+try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{}}
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 function Exit-Hook([string]$OutText = '') {{
   if ($OutText) {{
     [Console]::Out.Write($OutText)
-  }} elseif ($Agent -eq 'agy' -and -not $Approval) {{
-    [Console]::Out.Write('{{}}')
+  }} elseif ($Agent -eq 'agy') {{
+    if ($Event -eq 'PreToolUse') {{
+      if ($Approval) {{
+        [Console]::Out.Write('{{"decision":"ask"}}')
+      }} else {{
+        [Console]::Out.Write('{{"decision":"allow"}}')
+      }}
+    }} else {{
+      [Console]::Out.Write('{{}}')
+    }}
   }}
   exit 0
 }}
@@ -68,6 +79,7 @@ if ($rawText -and $rawText.Trim().Length -gt 0) {{
 $payloadObj = @{{
   agent = $Agent
   event_name = $Event
+  caller_pid = $PID
   wt_session = $env:WT_SESSION
   term_session = $env:TERM_SESSION_ID
   raw = $rawObj
@@ -292,6 +304,75 @@ fn merge_event_hook_map(
     merge_event_hook_map_with_matcher(root, script_path, agent, &mapped);
 }
 
+/// Gemini CLI hook timeouts are milliseconds, unlike Claude Code/Codex/Qwen/
+/// Trae/CodeBuddy which use seconds. Writing `5` here means a 5 ms timeout and
+/// the hook is killed before PowerShell starts.
+fn merge_gemini_hook_map(
+    root: &mut Map<String, Value>,
+    script_path: &Path,
+    events: &[(&str, bool, u32)],
+) {
+    let hooks_val = root
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !hooks_val.is_object() {
+        *hooks_val = Value::Object(Map::new());
+    }
+    let hooks_obj = hooks_val.as_object_mut().expect("object ensured");
+
+    for &(event_name, is_approval, timeout_secs) in events {
+        let arr_val = hooks_obj
+            .entry(event_name.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if !arr_val.is_array() {
+            *arr_val = Value::Array(Vec::new());
+        }
+        let arr = arr_val.as_array_mut().expect("array ensured");
+        arr.retain(|item| !entry_is_hanbao_hook(item));
+
+        let cmd = make_hook_command(script_path, "gemini_cli", event_name, is_approval);
+        let mut hook_item = Map::new();
+        hook_item.insert("type".to_string(), json!("command"));
+        hook_item.insert(
+            "name".to_string(),
+            json!(format!("hanbao-agent-hud-{event_name}")),
+        );
+        hook_item.insert("command".to_string(), json!(cmd));
+        hook_item.insert("timeout".to_string(), json!(timeout_secs.saturating_mul(1000)));
+
+        let mut wrapper = Map::new();
+        if matches!(event_name, "BeforeTool" | "AfterTool") {
+            wrapper.insert("matcher".to_string(), json!(".*"));
+        }
+        wrapper.insert("hooks".to_string(), Value::Array(vec![Value::Object(hook_item)]));
+        arr.push(Value::Object(wrapper));
+    }
+}
+
+fn merge_trae_hook_map(
+    root: &mut Map<String, Value>,
+    script_path: &Path,
+    events: &[(&str, bool, u32)],
+) {
+    let version = root.entry("version".to_string()).or_insert(json!(1));
+    if version.as_u64() != Some(1) {
+        *version = json!(1);
+    }
+
+    let mapped: Vec<(&str, bool, u32, Option<&str>)> = events
+        .iter()
+        .map(|&(ev, apr, timeout)| {
+            let matcher = if matches!(ev, "PreToolUse" | "PostToolUse" | "Notification") {
+                Some("*")
+            } else {
+                None
+            };
+            (ev, apr, timeout, matcher)
+        })
+        .collect();
+    merge_event_hook_map_with_matcher(root, script_path, "trae", &mapped);
+}
+
 fn strip_hanbao_from_event_hook_map(root: &mut Map<String, Value>) {
     let Some(hooks_obj) = root.get_mut("hooks").and_then(|v| v.as_object_mut()) else {
         return;
@@ -328,8 +409,15 @@ fn claude_settings_path(home: &Path) -> PathBuf {
     home.join(".claude").join("settings.json")
 }
 
+pub(crate) fn codex_home(home: &Path) -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+}
+
 fn codex_hooks_path(home: &Path) -> PathBuf {
-    home.join(".codex").join("hooks.json")
+    codex_home(home).join("hooks.json")
 }
 
 fn agy_hooks_path(home: &Path) -> PathBuf {
@@ -343,22 +431,69 @@ fn opencode_plugin_path(home: &Path) -> PathBuf {
         .join("hanbao-agent-hud.js")
 }
 
-fn workbuddy_dir(home: &Path) -> PathBuf {
+/// OpenCode 2 requires a default plugin definition with `id` and `setup`/`effect`.
+/// A file left by an older Hanbao build only has the V1 named export, so treating
+/// its mere existence as "installed" would hide a broken integration.
+fn opencode_plugin_is_v2(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .map(|text| text.contains("export default") && text.contains("setup(ctx)"))
+        .unwrap_or(false)
+}
+
+pub(crate) fn workbuddy_dir(home: &Path) -> PathBuf {
     let modern = home.join(".workbuddy-ai");
     let legacy = home.join(".workbuddy");
-    if modern.exists() || !legacy.exists() {
-        modern
-    } else {
-        legacy
+    let launch_time = |dir: &Path| {
+        fs::metadata(dir.join("last-launch.json"))
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+
+    match (launch_time(&modern), launch_time(&legacy)) {
+        (Some(modern_time), Some(legacy_time)) => {
+            // Both roots can coexist after an upgrade or downgrade. The root
+            // whose last-launch record is newer is the edition currently used.
+            if legacy_time > modern_time {
+                legacy
+            } else {
+                modern
+            }
+        }
+        (Some(_), None) => modern,
+        (None, Some(_)) => legacy,
+        (None, None) => {
+            if modern.exists() || !legacy.exists() {
+                modern
+            } else {
+                legacy
+            }
+        }
     }
 }
 
-fn workbuddy_hooks_path(home: &Path) -> PathBuf {
-    workbuddy_dir(home).join("hooks.json")
+/// WorkBuddy is a shell around the CodeBuddy engine and injects
+/// `CODEBUDDY_CONFIG_DIR=~/.workbuddy`. Its hooks therefore live in the
+/// Claude-shaped `settings.json`, not the old lowercase `hooks.json` file.
+fn workbuddy_config_dir(home: &Path) -> PathBuf {
+    std::env::var_os("CODEBUDDY_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".workbuddy"))
+}
+
+fn workbuddy_settings_path(home: &Path) -> PathBuf {
+    workbuddy_config_dir(home).join("settings.json")
+}
+
+fn codebuddy_config_dir(home: &Path) -> PathBuf {
+    std::env::var_os("CODEBUDDY_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codebuddy"))
 }
 
 fn codebuddy_settings_path(home: &Path) -> PathBuf {
-    home.join(".codebuddy").join("settings.json")
+    codebuddy_config_dir(home).join("settings.json")
 }
 
 fn dsh_dir_with_env(home: &Path, use_env: bool) -> PathBuf {
@@ -386,8 +521,27 @@ fn qwen_settings_path(home: &Path) -> PathBuf {
     home.join(".qwen").join("settings.json")
 }
 
+/// TRAE CN uses `~/.trae-cn/hooks.json`; the international build uses
+/// `~/.trae/hooks.json`. Prefer whichever directory already exists so an
+/// install writes into the edition the user actually runs.
+fn trae_dir(home: &Path) -> PathBuf {
+    let cn = home.join(".trae-cn");
+    let intl = home.join(".trae");
+    if cn.join("hooks.json").exists() {
+        return cn;
+    }
+    if intl.join("hooks.json").exists() {
+        return intl;
+    }
+    if cn.exists() {
+        cn
+    } else {
+        intl
+    }
+}
+
 fn trae_hooks_path(home: &Path) -> PathBuf {
-    home.join(".trae").join("hooks.json")
+    trae_dir(home).join("hooks.json")
 }
 
 fn build_opencode_plugin_js(storage_dir: &Path) -> String {
@@ -431,69 +585,109 @@ async function postHud(path, body, timeoutMs = 1500) {{
   }}
 }}
 
-export const HanbaoAgentHudPlugin = async ({{ directory }}) => {{
-  return {{
-    "tool.execute.before": async (input, output) => {{
+function sessionId(value, directory) {{
+  return value || directory || "opencode-default";
+}}
+
+export default {{
+  id: "hanbao.agent-hud",
+  async setup(ctx) {{
+    const directory = ctx.location?.directory || "";
+
+    await ctx.tool.hook("execute.before", async (event) => {{
       await postHud("/event", {{
         agent: "opencode",
         event_name: "PreToolUse",
+        caller_pid: process.pid,
         raw: {{
-          session_id: input?.sessionID || directory || "opencode-default",
-          cwd: directory || "",
-          tool_name: input?.tool || "tool",
-          tool_input: output?.args || {{}},
+          session_id: sessionId(event?.sessionID, directory),
+          cwd: directory,
+          tool_name: event?.tool || "tool",
+          tool_input: event?.input ?? {{}},
         }},
       }});
-    }},
-    "tool.execute.after": async (input, output) => {{
+    }});
+
+    await ctx.tool.hook("execute.after", async (event) => {{
+      const output =
+        event?.status === "completed"
+          ? event?.result?.title || ""
+          : event?.error?.message || "";
       await postHud("/event", {{
         agent: "opencode",
         event_name: "PostToolUse",
+        caller_pid: process.pid,
         raw: {{
-          session_id: input?.sessionID || directory || "opencode-default",
-          cwd: directory || "",
-          tool_name: input?.tool || "tool",
-          output: output?.title || "",
+          session_id: sessionId(event?.sessionID, directory),
+          cwd: directory,
+          tool_name: event?.tool || "tool",
+          output,
         }},
       }});
-    }},
-    "permission.ask": async (input, output) => {{
+    }});
+
+    await ctx.permission.hook("evaluate", async (event) => {{
+      // V2 runs this hook for auto-allowed actions too; only mirror V1's
+      // "permission.ask" behavior when OpenCode actually needs a decision.
+      if (event.effect !== "ask") return;
       const decision = await postHud(
         "/approval",
         {{
           agent: "opencode",
           event_name: "PermissionRequest",
+          caller_pid: process.pid,
           raw: {{
-            session_id: input?.sessionID || directory || "opencode-default",
-            cwd: directory || "",
-            tool_name: input?.type || input?.title || "permission",
-            summary: input?.title || input?.pattern || "",
-            detail: JSON.stringify(input?.metadata || input || {{}}),
+            session_id: sessionId(event?.sessionID, directory),
+            cwd: directory,
+            tool_name: event?.action || "permission",
+            summary: (event?.resources || []).join(", "),
+            detail: JSON.stringify(event?.metadata || event || {{}}),
           }},
         }},
         120000
       );
       if (decision && decision.decision === "allow") {{
-        output.status = "allow";
+        event.effect = "allow";
       }} else if (decision && decision.decision === "deny") {{
-        output.status = "deny";
+        event.effect = "deny";
       }}
-    }},
-    event: async ({{ event }}) => {{
-      if (!event?.type) return;
-      if (event.type === "session.idle" || event.type === "session.status") {{
-        await postHud("/event", {{
-          agent: "opencode",
-          event_name: event.type === "session.idle" ? "Stop" : "SessionStatus",
-          raw: {{
-            session_id: event?.properties?.sessionID || directory || "opencode-default",
-            cwd: directory || "",
-            status: event?.properties?.status?.type || event.type,
-          }},
-        }});
+    }});
+
+    const controller = new AbortController();
+    void (async () => {{
+      try {{
+        for await (const event of ctx.event.subscribe({{ signal: controller.signal }})) {{
+          if (!event || !event.type) continue;
+          if (event.type === "session.idle") {{
+            await postHud("/event", {{
+              agent: "opencode",
+              event_name: "Stop",
+              caller_pid: process.pid,
+              raw: {{
+                session_id: sessionId(event.data?.sessionID, directory),
+                cwd: directory,
+              }},
+            }});
+          }} else if (event.type === "session.status") {{
+            await postHud("/event", {{
+              agent: "opencode",
+              event_name: "SessionStatus",
+              caller_pid: process.pid,
+              raw: {{
+                session_id: sessionId(event.data?.sessionID, directory),
+                cwd: directory,
+                status: event.data?.status?.type || event.type,
+              }},
+            }});
+          }}
+        }}
+      }} catch {{
+        // AbortError on plugin unload, or a transient stream failure.
       }}
-    }},
-  }};
+    }})();
+
+    return () => controller.abort();
+  }},
 }};
 "#
     )
@@ -523,7 +717,7 @@ fn detect_integrations_inner(
     let claude_installed = has_hanbao_in_event_hook_map(&claude_path);
 
     let codex_path = codex_hooks_path(home);
-    let codex_detected = home.join(".codex").exists();
+    let codex_detected = codex_home(home).exists();
     let codex_installed = has_hanbao_in_event_hook_map(&codex_path);
 
     let agy_path = agy_hooks_path(home);
@@ -535,15 +729,14 @@ fn detect_integrations_inner(
 
     let oc_path = opencode_plugin_path(home);
     let oc_detected = home.join(".config").join("opencode").exists();
-    let oc_installed = oc_path.exists();
+    let oc_installed = opencode_plugin_is_v2(&oc_path);
 
-    let wb_dir = workbuddy_dir(home);
-    let wb_path = workbuddy_hooks_path(home);
-    let wb_detected = wb_dir.exists();
-    let wb_installed = has_hanbao_in_flat_hook_map(&wb_path);
+    let wb_path = workbuddy_settings_path(home);
+    let wb_detected = workbuddy_config_dir(home).exists() || home.join(".workbuddy-ai").exists();
+    let wb_installed = has_hanbao_in_event_hook_map(&wb_path);
 
     let cb_path = codebuddy_settings_path(home);
-    let cb_detected = home.join(".codebuddy").exists();
+    let cb_detected = codebuddy_config_dir(home).exists();
     let cb_installed = has_hanbao_in_event_hook_map(&cb_path);
 
     let dsh_dir = dsh_dir_with_env(home, use_dsh_env);
@@ -564,7 +757,7 @@ fn detect_integrations_inner(
     let qwen_installed = has_hanbao_in_event_hook_map(&qwen_path);
 
     let trae_path = trae_hooks_path(home);
-    let trae_detected = home.join(".trae").exists();
+    let trae_detected = home.join(".trae").exists() || home.join(".trae-cn").exists();
     let trae_installed = has_hanbao_in_event_hook_map(&trae_path);
 
     let mut list = vec![
@@ -582,7 +775,7 @@ fn detect_integrations_inner(
             detected: codex_detected,
             hook_installed: codex_installed,
             config_path: codex_path.to_string_lossy().to_string(),
-            mode: "Hooks + JSONL 监听".to_string(),
+            mode: "Hooks + JSONL 监听 · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::Agy,
@@ -606,7 +799,7 @@ fn detect_integrations_inner(
             detected: wb_detected,
             hook_installed: wb_installed,
             config_path: wb_path.to_string_lossy().to_string(),
-            mode: "Hooks + 审批 + 会话监听".to_string(),
+            mode: "Hooks + 审批 + 会话监听 · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::Codebuddy,
@@ -614,7 +807,7 @@ fn detect_integrations_inner(
             detected: cb_detected,
             hook_installed: cb_installed,
             config_path: cb_path.to_string_lossy().to_string(),
-            mode: "Hooks + 实时审批".to_string(),
+            mode: "Hooks + 实时审批 · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::DeepseekHarness,
@@ -622,7 +815,7 @@ fn detect_integrations_inner(
             detected: dsh_detected,
             hook_installed: dsh_installed,
             config_path: dsh_path.to_string_lossy().to_string(),
-            mode: "DSH Hooks + 实时审批".to_string(),
+            mode: "Hooks 实时状态（需 Claude 桥） · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::Cursor,
@@ -630,7 +823,7 @@ fn detect_integrations_inner(
             detected: cursor_detected,
             hook_installed: cursor_installed,
             config_path: cursor_path.to_string_lossy().to_string(),
-            mode: "Hooks + 命令审批".to_string(),
+            mode: "Hooks + 命令审批 · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::GeminiCli,
@@ -638,7 +831,7 @@ fn detect_integrations_inner(
             detected: gemini_detected,
             hook_installed: gemini_installed,
             config_path: gemini_path.to_string_lossy().to_string(),
-            mode: "Hooks 实时状态".to_string(),
+            mode: "Hooks 实时状态 · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::QwenCode,
@@ -646,7 +839,7 @@ fn detect_integrations_inner(
             detected: qwen_detected,
             hook_installed: qwen_installed,
             config_path: qwen_path.to_string_lossy().to_string(),
-            mode: "Hooks + 实时审批".to_string(),
+            mode: "Hooks + 实时审批 · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::Trae,
@@ -654,7 +847,7 @@ fn detect_integrations_inner(
             detected: trae_detected,
             hook_installed: trae_installed,
             config_path: trae_path.to_string_lossy().to_string(),
-            mode: "Hooks 实时状态".to_string(),
+            mode: "Hooks 实时状态 · 实验性".to_string(),
         },
     ];
     list.sort_by_key(|item| (!item.hook_installed, !item.detected));
@@ -724,6 +917,31 @@ pub fn refresh_installed_bridge_assets(storage_dir: &Path) {
         return;
     };
     refresh_agy_hook_if_outdated(storage_dir, &home);
+    refresh_opencode_plugin_if_outdated(storage_dir, &home);
+    refresh_workbuddy_hook_if_outdated(storage_dir, &home);
+    refresh_codebuddy_hook_if_outdated(storage_dir, &home);
+    refresh_qwen_hook_if_outdated(storage_dir, &home);
+    refresh_cursor_hook_if_outdated(storage_dir, &home);
+    refresh_gemini_hook_if_outdated(storage_dir, &home);
+    refresh_trae_hook_if_outdated(storage_dir, &home);
+    refresh_dsh_hook_if_outdated(storage_dir, &home, true);
+}
+
+fn refresh_opencode_plugin_if_outdated(storage_dir: &Path, home: &Path) {
+    let path = opencode_plugin_path(home);
+    if !path.exists() {
+        return;
+    }
+
+    let expected = build_opencode_plugin_js(storage_dir);
+    if fs::read_to_string(&path)
+        .map(|text| text == expected)
+        .unwrap_or(false)
+    {
+        return;
+    }
+
+    let _ = atomic_write_bytes(&path, expected.as_bytes());
 }
 
 fn refresh_agy_hook_if_outdated(storage_dir: &Path, home: &Path) {
@@ -742,30 +960,299 @@ fn refresh_agy_hook_if_outdated(storage_dir: &Path, home: &Path) {
         .map(|item| item.get("hooks").is_some())
         .unwrap_or(false);
 
-    let pre_tool_has_approval = hook
-        .get("PreToolUse")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter().any(|group| {
-                group
-                    .get("hooks")
-                    .and_then(|h| h.as_array())
-                    .map(|handlers| {
-                        handlers.iter().any(|h| {
-                            h.get("command")
-                                .and_then(|c| c.as_str())
-                                .map(|c| c.contains("-Approval"))
-                                .unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
+    let pre_tool_valid = match hook.get("PreToolUse").and_then(|v| v.as_array()) {
+        Some(arr) if arr.len() == 1 => {
+            let group = &arr[0];
+            let matcher_ok = group.get("matcher").and_then(|v| v.as_str()) == Some("ask_question");
+            let handlers = group.get("hooks").and_then(|v| v.as_array());
+            let no_approval_flag = handlers
+                .map(|list| {
+                    list.len() == 1
+                        && list[0]
+                            .get("command")
+                            .and_then(|v| v.as_str())
+                            .map(|cmd| cmd.contains(BRIDGE_SCRIPT_NAME) && !cmd.contains("-Approval"))
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            matcher_ok && no_approval_flag
+        }
+        _ => false,
+    };
+    let has_post_tool_use = hook.contains_key("PostToolUse");
 
-    if session_start_wrapped || !pre_tool_has_approval {
+    if session_start_wrapped || !pre_tool_valid || !has_post_tool_use {
         let _ = install_hook_inner(storage_dir, home, "agy", true);
     }
+}
+
+fn cleanup_legacy_workbuddy_flat_hooks(home: &Path) -> bool {
+    let mut removed = false;
+    let mut paths = vec![
+        home.join(".workbuddy").join("hooks.json"),
+        home.join(".workbuddy-ai").join("hooks.json"),
+        workbuddy_config_dir(home).join("hooks.json"),
+    ];
+    paths.sort();
+    paths.dedup();
+    for path in paths {
+        if !path.exists() {
+            continue;
+        }
+        let Ok(mut root) = read_json_object_or_empty(&path) else {
+            continue;
+        };
+        let before = root.clone();
+        strip_hanbao_from_flat_hook_map(&mut root);
+        if root == before {
+            continue;
+        }
+        removed = true;
+        if root.len() <= 1 && root.get("version").is_some() {
+            let _ = fs::remove_file(&path);
+        } else {
+            let _ = write_json_pretty(&path, &root);
+        }
+    }
+    removed
+}
+
+fn nested_hanbao_timeout(hooks: &Map<String, Value>, event: &str) -> Option<u64> {
+    let arr = hooks.get(event)?.as_array()?;
+    for group in arr {
+        let Some(handlers) = group.get("hooks").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for handler in handlers {
+            let is_hanbao = handler
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(|cmd| cmd.contains(BRIDGE_SCRIPT_NAME))
+                .unwrap_or(false);
+            if is_hanbao {
+                return handler.get("timeout").and_then(|v| v.as_u64());
+            }
+        }
+    }
+    None
+}
+
+fn refresh_nested_hook_timeout_if_outdated(
+    storage_dir: &Path,
+    home: &Path,
+    agent: &str,
+    path: &Path,
+    event: &str,
+    expected_timeout: u64,
+) {
+    let Ok(root) = read_json_object_or_empty(path) else {
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    if nested_hanbao_timeout(hooks, event).is_none() {
+        return;
+    }
+    if nested_hanbao_timeout(hooks, event) == Some(expected_timeout) {
+        return;
+    }
+
+    let mut cleaned = root;
+    strip_hanbao_from_event_hook_map(&mut cleaned);
+    let _ = write_json_pretty(path, &cleaned);
+    let _ = install_hook_inner(storage_dir, home, agent, true);
+}
+
+fn refresh_codebuddy_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    refresh_nested_hook_timeout_if_outdated(
+        storage_dir,
+        home,
+        "codebuddy",
+        &codebuddy_settings_path(home),
+        "PermissionRequest",
+        55,
+    );
+}
+
+fn refresh_qwen_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    refresh_nested_hook_timeout_if_outdated(
+        storage_dir,
+        home,
+        "qwen_code",
+        &qwen_settings_path(home),
+        "PermissionRequest",
+        55,
+    );
+}
+
+fn refresh_cursor_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    let path = cursor_hooks_path(home);
+    let Ok(root) = read_json_object_or_empty(&path) else {
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let Some(entries) = hooks.get("beforeShellExecution").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let Some(entry) = entries.iter().find(|item| flat_entry_is_hanbao_hook(item)) else {
+        return;
+    };
+    if entry.get("timeout").and_then(|v| v.as_u64()) == Some(55) {
+        return;
+    }
+
+    let mut cleaned = root;
+    strip_hanbao_from_flat_hook_map(&mut cleaned);
+    let _ = write_json_pretty(&path, &cleaned);
+    let _ = install_hook_inner(storage_dir, home, "cursor", true);
+}
+
+fn refresh_workbuddy_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    let had_legacy = cleanup_legacy_workbuddy_flat_hooks(home);
+    let path = workbuddy_settings_path(home);
+    let Ok(root) = read_json_object_or_empty(&path) else {
+        if had_legacy {
+            let _ = install_hook_inner(storage_dir, home, "workbuddy", true);
+        }
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        if had_legacy {
+            let _ = install_hook_inner(storage_dir, home, "workbuddy", true);
+        }
+        return;
+    };
+
+    let has = |event: &str| {
+        hooks
+            .get(event)
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    };
+    let installed = hooks.values().any(|v| {
+        v.as_array()
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    });
+    if !installed {
+        if had_legacy {
+            let _ = install_hook_inner(storage_dir, home, "workbuddy", true);
+        }
+        return;
+    }
+
+    if has("PreToolUse") && has("PostToolUse") && has("PermissionRequest") && has("Stop") {
+        return;
+    }
+
+    let mut cleaned = root;
+    strip_hanbao_from_event_hook_map(&mut cleaned);
+    let _ = write_json_pretty(&path, &cleaned);
+    let _ = install_hook_inner(storage_dir, home, "workbuddy", true);
+}
+
+fn refresh_gemini_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    let path = gemini_cli_settings_path(home);
+    let Ok(root) = read_json_object_or_empty(&path) else {
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let installed = hooks.values().any(|v| {
+        v.as_array()
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    });
+    if !installed {
+        return;
+    }
+
+    let has_millisecond_timeout = hooks.values().any(|v| {
+        v.as_array()
+            .map(|arr| {
+                arr.iter().any(|group| {
+                    group
+                        .get("hooks")
+                        .and_then(|h| h.as_array())
+                        .map(|handlers| {
+                            handlers.iter().any(|h| {
+                                let is_hanbao = h
+                                    .get("command")
+                                    .and_then(|c| c.as_str())
+                                    .map(|c| c.contains(BRIDGE_SCRIPT_NAME))
+                                    .unwrap_or(false);
+                                let timeout = h.get("timeout").and_then(|t| t.as_u64()).unwrap_or(0);
+                                is_hanbao && timeout < 1000
+                            })
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    });
+
+    if has_millisecond_timeout || !hooks.contains_key("AfterAgent") {
+        let _ = install_hook_inner(storage_dir, home, "gemini_cli", true);
+    }
+}
+
+fn refresh_trae_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    let path = trae_hooks_path(home);
+    let Ok(root) = read_json_object_or_empty(&path) else {
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let installed = hooks.values().any(|v| {
+        v.as_array()
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    });
+    if !installed {
+        return;
+    }
+
+    let version_ok = root.get("version").and_then(|v| v.as_u64()) == Some(1);
+    let has_stop = hooks.contains_key("Stop");
+    let has_legacy_session_stop = hooks.contains_key("SessionStop");
+    let has_notification = hooks.contains_key("Notification");
+    if version_ok && has_stop && !has_legacy_session_stop && has_notification {
+        return;
+    }
+
+    let mut cleaned = root;
+    strip_hanbao_from_event_hook_map(&mut cleaned);
+    let _ = write_json_pretty(&path, &cleaned);
+    let _ = install_hook_inner(storage_dir, home, "trae", true);
+}
+
+fn refresh_dsh_hook_if_outdated(storage_dir: &Path, home: &Path, use_dsh_env: bool) {
+    let path = dsh_hooks_path(home, use_dsh_env);
+    let Ok(root) = read_json_object_or_empty(&path) else {
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let has_hanbao_permission_request = hooks
+        .get("PermissionRequest")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+        .unwrap_or(false);
+    if !has_hanbao_permission_request {
+        return;
+    }
+
+    let mut cleaned = root;
+    strip_hanbao_from_event_hook_map(&mut cleaned);
+    let _ = write_json_pretty(&path, &cleaned);
+    let _ = install_hook_inner(storage_dir, home, "deepseek_harness", true);
 }
 
 fn install_hook_inner(
@@ -825,31 +1312,26 @@ fn install_hook_inner(
                 hanbao_hook.insert(ev.to_string(), Value::Array(vec![Value::Object(h)]));
             }
 
-            let mut pre_tool_entries = Vec::new();
+            // agy has no "would ask" signal for PreToolUse: every registered
+            // PreToolUse hook must return allow/ask/deny for *every* matching
+            // tool call. Never register run_command or "*" here so agy's own
+            // command permission policy keeps working. Only observe `ask_question`
+            // (non-approval, returning {"decision":"allow"}) so Hanbao pops up
+            // a "待选择" reminder immediately when agy actually asks the user.
             {
-                let status_cmd = make_hook_command(&script_path, "agy", "PreToolUse", false);
-                let mut h_status = Map::new();
-                h_status.insert("type".to_string(), json!("command"));
-                h_status.insert("command".to_string(), json!(status_cmd));
-                h_status.insert("timeout".to_string(), json!(5));
-                pre_tool_entries.push(json!({
-                    "matcher": "*",
-                    "hooks": [Value::Object(h_status)]
-                }));
+                let ask_cmd = make_hook_command(&script_path, "agy", "PreToolUse", false);
+                let mut h_ask = Map::new();
+                h_ask.insert("type".to_string(), json!("command"));
+                h_ask.insert("command".to_string(), json!(ask_cmd));
+                h_ask.insert("timeout".to_string(), json!(5));
+                hanbao_hook.insert(
+                    "PreToolUse".to_string(),
+                    Value::Array(vec![json!({
+                        "matcher": "ask_question",
+                        "hooks": [Value::Object(h_ask)]
+                    })]),
+                );
 
-                let apr_cmd = make_hook_command(&script_path, "agy", "PreToolUse", true);
-                let mut h_apr = Map::new();
-                h_apr.insert("type".to_string(), json!("command"));
-                h_apr.insert("command".to_string(), json!(apr_cmd));
-                h_apr.insert("timeout".to_string(), json!(120));
-                pre_tool_entries.push(json!({
-                    "matcher": "run_command",
-                    "hooks": [Value::Object(h_apr)]
-                }));
-            }
-            hanbao_hook.insert("PreToolUse".to_string(), Value::Array(pre_tool_entries));
-
-            {
                 let post_cmd = make_hook_command(&script_path, "agy", "PostToolUse", false);
                 let mut h_post = Map::new();
                 h_post.insert("type".to_string(), json!("command"));
@@ -875,18 +1357,21 @@ fn install_hook_inner(
             Ok(format!("已写入 OpenCode 插件: {}", path.display()))
         }
         "workbuddy" => {
-            let path = workbuddy_hooks_path(home);
+            let path = workbuddy_settings_path(home);
+            cleanup_legacy_workbuddy_flat_hooks(home);
             let mut root = read_json_object_or_empty(&path)?;
-            merge_flat_hook_map(
+            merge_event_hook_map(
                 &mut root,
                 &script_path,
                 "workbuddy",
                 &[
-                    ("sessionStart", false, 5),
-                    ("beforeShellExecution", true, 120),
-                    ("preToolUse", false, 5),
-                    ("postToolUse", false, 5),
-                    ("stop", false, 5),
+                    ("SessionStart", false, 5),
+                    ("UserPromptSubmit", false, 5),
+                    ("PreToolUse", false, 5),
+                    ("PostToolUse", false, 5),
+                    ("PermissionRequest", true, 55),
+                    ("Stop", false, 5),
+                    ("Notification", false, 5),
                 ],
             );
             write_json_pretty(&path, &root)?;
@@ -903,7 +1388,7 @@ fn install_hook_inner(
                     ("UserPromptSubmit", false, 5),
                     ("PreToolUse", false, 5),
                     ("PostToolUse", false, 5),
-                    ("PermissionRequest", true, 120),
+                    ("PermissionRequest", true, 55),
                     ("Stop", false, 5),
                 ],
             );
@@ -913,6 +1398,9 @@ fn install_hook_inner(
         "deepseek_harness" => {
             let path = dsh_hooks_path(home, use_dsh_env);
             let mut root = read_json_object_or_empty(&path)?;
+            // DSH's Claude bridge currently supports seven events and does not
+            // include PermissionRequest, so registering it only creates a dead
+            // hook. Status/context events are still useful.
             merge_event_hook_map(
                 &mut root,
                 &script_path,
@@ -922,7 +1410,6 @@ fn install_hook_inner(
                     ("UserPromptSubmit", false, 5),
                     ("PreToolUse", false, 5),
                     ("PostToolUse", false, 5),
-                    ("PermissionRequest", true, 120),
                     ("Stop", false, 5),
                 ],
             );
@@ -937,7 +1424,7 @@ fn install_hook_inner(
                 &script_path,
                 "cursor",
                 &[
-                    ("beforeShellExecution", true, 120),
+                    ("beforeShellExecution", true, 55),
                     ("preToolUse", false, 5),
                     ("postToolUse", false, 5),
                     ("stop", false, 5),
@@ -949,15 +1436,16 @@ fn install_hook_inner(
         "gemini_cli" => {
             let path = gemini_cli_settings_path(home);
             let mut root = read_json_object_or_empty(&path)?;
-            merge_event_hook_map_with_matcher(
+            merge_gemini_hook_map(
                 &mut root,
                 &script_path,
-                "gemini_cli",
                 &[
-                    ("BeforeAgent", false, 5, None),
-                    ("BeforeTool", false, 5, Some(".*")),
-                    ("AfterTool", false, 5, Some(".*")),
-                    ("SessionEnd", false, 5, None),
+                    ("BeforeAgent", false, 5),
+                    ("BeforeTool", false, 5),
+                    ("AfterTool", false, 5),
+                    ("AfterAgent", false, 5),
+                    ("Notification", false, 5),
+                    ("SessionEnd", false, 5),
                 ],
             );
             write_json_pretty(&path, &root)?;
@@ -974,7 +1462,7 @@ fn install_hook_inner(
                     ("UserPromptSubmit", false, 5),
                     ("PreToolUse", false, 5),
                     ("PostToolUse", false, 5),
-                    ("PermissionRequest", true, 120),
+                    ("PermissionRequest", true, 55),
                     ("Stop", false, 5),
                 ],
             );
@@ -984,16 +1472,16 @@ fn install_hook_inner(
         "trae" => {
             let path = trae_hooks_path(home);
             let mut root = read_json_object_or_empty(&path)?;
-            merge_event_hook_map(
+            merge_trae_hook_map(
                 &mut root,
                 &script_path,
-                "trae",
                 &[
                     ("SessionStart", false, 5),
                     ("UserPromptSubmit", false, 5),
                     ("PreToolUse", false, 5),
                     ("PostToolUse", false, 5),
-                    ("SessionStop", false, 5),
+                    ("Stop", false, 5),
+                    ("Notification", false, 5),
                 ],
             );
             write_json_pretty(&path, &root)?;
@@ -1045,12 +1533,13 @@ fn uninstall_hook_inner(
             Ok("已卸载 OpenCode 插件".to_string())
         }
         "workbuddy" => {
-            let path = workbuddy_hooks_path(home);
+            let path = workbuddy_settings_path(home);
             if path.exists() {
                 let mut root = read_json_object_or_empty(&path)?;
-                strip_hanbao_from_flat_hook_map(&mut root);
+                strip_hanbao_from_event_hook_map(&mut root);
                 write_json_pretty(&path, &root)?;
             }
+            cleanup_legacy_workbuddy_flat_hooks(home);
             Ok("已卸载 WorkBuddy 钩子".to_string())
         }
         "codebuddy" => {
@@ -1183,6 +1672,12 @@ mod tests {
         install_hook_with_home(&storage, &home, "agy").unwrap();
         install_hook_with_home(&storage, &home, "opencode").unwrap();
 
+        let oc_js = fs::read_to_string(opencode_plugin_path(&home)).unwrap();
+        assert!(oc_js.contains("export default"));
+        assert!(oc_js.contains("id: \"hanbao.agent-hud\""));
+        assert!(oc_js.contains("setup(ctx)"));
+        assert!(!oc_js.contains("HanbaoAgentHudPlugin"));
+
         let agy_installed = read_json_object_or_empty(&agy_hooks_path(&home)).unwrap();
         let agy_hud = &agy_installed["hanbao-agent-hud"];
         // Flat lifecycle events must NOT use {"hooks":[...]} wrapper
@@ -1191,12 +1686,19 @@ mod tests {
             assert!(first.get("hooks").is_none(), "{flat_ev} should be flat handler");
             assert_eq!(first["type"], "command");
         }
-        // PreToolUse must have status "*" and approval "run_command"
-        let pre_tool = agy_hud["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre_tool.len(), 2);
-        assert_eq!(pre_tool[0]["matcher"], "*");
-        assert_eq!(pre_tool[1]["matcher"], "run_command");
-        assert!(pre_tool[1]["hooks"][0]["command"].as_str().unwrap().contains("-Approval"));
+        // agy PreToolUse must only match ask_question (non-approval), never
+        // run_command or "*", so native command permissions are preserved while
+        // user questions still surface immediately in Hanbao.
+        let pre_arr = agy_hud["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre_arr.len(), 1);
+        assert_eq!(pre_arr[0]["matcher"], "ask_question");
+        let pre_cmd = pre_arr[0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(!pre_cmd.contains("-Approval"));
+        assert!(agy_hud.get("PostToolUse").is_some());
+
+        let ps_script = fs::read_to_string(bridge_script_path(&storage)).unwrap();
+        assert!(ps_script.contains(r#"{"decision":"ask"}"#));
+        assert!(ps_script.contains(r#"{"decision":"allow"}"#));
 
         let statuses = detect_integrations_with_home(&storage, &home);
         assert!(statuses.iter().find(|s| s.agent == AgentKind::Codex).unwrap().hook_installed);
@@ -1216,11 +1718,39 @@ mod tests {
     }
 
     #[test]
+    fn refresh_opencode_plugin_migrates_v1_file_to_v2() {
+        let dir = temp_test_dir("opencode_refresh");
+        let storage = dir.join("storage");
+        let home = dir.join("home");
+        let plugin_path = opencode_plugin_path(&home);
+        fs::create_dir_all(plugin_path.parent().unwrap()).unwrap();
+
+        let legacy = r#"export const HanbaoAgentHudPlugin = async ({ directory }) => ({
+  "tool.execute.before": async () => {},
+});"#;
+        fs::write(&plugin_path, legacy).unwrap();
+        assert!(!opencode_plugin_is_v2(&plugin_path));
+
+        refresh_opencode_plugin_if_outdated(&storage, &home);
+
+        let migrated = fs::read_to_string(&plugin_path).unwrap();
+        assert!(opencode_plugin_is_v2(&plugin_path));
+        assert!(migrated.contains("export default"));
+        assert!(migrated.contains("id: \"hanbao.agent-hud\""));
+        assert!(migrated.contains("setup(ctx)"));
+        assert!(migrated.contains("if (event.effect !== \"ask\") return;"));
+        assert!(!migrated.contains("HanbaoAgentHudPlugin"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn cursor_and_workbuddy_flat_hooks_preserve_existing_entries() {
         let dir = temp_test_dir("cursor_wb");
         let storage = dir.join("storage");
         let home = dir.join("home");
         fs::create_dir_all(home.join(".cursor")).unwrap();
+        fs::create_dir_all(home.join(".workbuddy")).unwrap();
         fs::create_dir_all(home.join(".workbuddy-ai")).unwrap();
 
         fs::write(
@@ -1237,11 +1767,32 @@ mod tests {
         )
         .unwrap();
 
+        // Older Hanbao builds wrote Cursor-style hooks into a separate file;
+        // installing/refreshing must migrate away from it.
+        fs::write(
+            home.join(".workbuddy-ai").join("hooks.json"),
+            serde_json::to_string_pretty(&json!({
+                "version": 1,
+                "hooks": {
+                    "sessionStart": [
+                        { "command": "powershell.exe -File C:\\hanbao-agent-hook.ps1", "timeout": 5 }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
         install_hook_with_home(&storage, &home, "cursor").unwrap();
         install_hook_with_home(&storage, &home, "workbuddy").unwrap();
 
         let cur_after = read_json_object_or_empty(&cursor_hooks_path(&home)).unwrap();
         assert_eq!(cur_after["hooks"]["beforeShellExecution"].as_array().unwrap().len(), 2);
+
+        let wb_after = read_json_object_or_empty(&workbuddy_settings_path(&home)).unwrap();
+        assert!(has_hanbao_in_event_hook_map(&workbuddy_settings_path(&home)));
+        assert!(wb_after["hooks"].get("PermissionRequest").is_some());
+        assert!(wb_after["hooks"].get("PreToolUse").is_some());
 
         let statuses = detect_integrations_with_home(&storage, &home);
         assert!(statuses.iter().find(|s| s.agent == AgentKind::Cursor).unwrap().hook_installed);
@@ -1253,7 +1804,8 @@ mod tests {
         assert!(!has_hanbao_in_flat_hook_map(&cursor_hooks_path(&home)));
 
         uninstall_hook_with_home(&storage, &home, "workbuddy").unwrap();
-        assert!(!has_hanbao_in_flat_hook_map(&workbuddy_hooks_path(&home)));
+        assert!(!has_hanbao_in_event_hook_map(&workbuddy_settings_path(&home)));
+        assert!(!home.join(".workbuddy-ai").join("hooks.json").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1267,7 +1819,7 @@ mod tests {
         fs::create_dir_all(home.join(".dsh")).unwrap();
         fs::create_dir_all(home.join(".gemini")).unwrap();
         fs::create_dir_all(home.join(".qwen")).unwrap();
-        fs::create_dir_all(home.join(".trae")).unwrap();
+        fs::create_dir_all(home.join(".trae-cn")).unwrap();
 
         fs::write(
             gemini_cli_settings_path(&home),
@@ -1295,6 +1847,23 @@ mod tests {
 
         let gem_after = read_json_object_or_empty(&gemini_cli_settings_path(&home)).unwrap();
         assert_eq!(gem_after["theme"], "dark");
+        assert_eq!(
+            gem_after["hooks"]["BeforeTool"][0]["hooks"][0]["timeout"],
+            5000
+        );
+        assert!(gem_after["hooks"].get("AfterAgent").is_some());
+        assert!(gem_after["hooks"].get("Notification").is_some());
+
+        let trae_after = read_json_object_or_empty(&trae_hooks_path(&home)).unwrap();
+        assert_eq!(trae_after["version"], 1);
+        assert!(trae_after["hooks"].get("Stop").is_some());
+        assert!(trae_after["hooks"].get("SessionStop").is_none());
+        assert!(trae_after["hooks"].get("Notification").is_some());
+
+        let dsh_after = read_json_object_or_empty(&dsh_hooks_path(&home, false)).unwrap();
+        assert!(dsh_after["hooks"].get("PermissionRequest").is_none());
+        assert!(dsh_after["hooks"].get("PreToolUse").is_some());
+        assert!(dsh_after["hooks"].get("Stop").is_some());
 
         for id in ["codebuddy", "deepseek_harness", "gemini_cli", "qwen_code", "trae"] {
             uninstall_hook_with_home(&storage, &home, id).unwrap();
@@ -1302,6 +1871,177 @@ mod tests {
         let gem_clean = read_json_object_or_empty(&gemini_cli_settings_path(&home)).unwrap();
         assert_eq!(gem_clean["theme"], "dark");
         assert!(!has_hanbao_in_event_hook_map(&gemini_cli_settings_path(&home)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_migrates_gemini_timeout_trae_stop_and_dsh_permission_hook() {
+        let dir = temp_test_dir("legacy_cli_hooks");
+        let storage = dir.join("storage");
+        let home = dir.join("home");
+        fs::create_dir_all(home.join(".gemini")).unwrap();
+        fs::create_dir_all(home.join(".trae-cn")).unwrap();
+        fs::create_dir_all(home.join(".dsh")).unwrap();
+
+        let script = "powershell.exe -File C:\\hanbao-agent-hook.ps1";
+        let legacy_gemini = json!({
+            "theme": "dark",
+            "hooks": {
+                "BeforeTool": [{
+                    "matcher": ".*",
+                    "hooks": [{ "type": "command", "command": script, "timeout": 5 }]
+                }]
+            }
+        });
+        fs::write(
+            gemini_cli_settings_path(&home),
+            serde_json::to_string_pretty(&legacy_gemini).unwrap(),
+        )
+        .unwrap();
+
+        let legacy_trae = json!({
+            "hooks": {
+                "SessionStop": [{ "hooks": [{ "type": "command", "command": script, "timeout": 5 }] }]
+            }
+        });
+        fs::write(
+            trae_hooks_path(&home),
+            serde_json::to_string_pretty(&legacy_trae).unwrap(),
+        )
+        .unwrap();
+
+        let legacy_dsh = json!({
+            "hooks": {
+                "PreToolUse": [{ "hooks": [{ "type": "command", "command": script }] }],
+                "PermissionRequest": [{ "hooks": [{ "type": "command", "command": script }] }]
+            }
+        });
+        fs::write(
+            dsh_hooks_path(&home, false),
+            serde_json::to_string_pretty(&legacy_dsh).unwrap(),
+        )
+        .unwrap();
+
+        refresh_gemini_hook_if_outdated(&storage, &home);
+        refresh_trae_hook_if_outdated(&storage, &home);
+        refresh_dsh_hook_if_outdated(&storage, &home, false);
+
+        let gemini = read_json_object_or_empty(&gemini_cli_settings_path(&home)).unwrap();
+        assert_eq!(gemini["theme"], "dark");
+        assert_eq!(gemini["hooks"]["BeforeTool"][0]["hooks"][0]["timeout"], 5000);
+        assert!(gemini["hooks"].get("AfterAgent").is_some());
+
+        let trae = read_json_object_or_empty(&trae_hooks_path(&home)).unwrap();
+        assert_eq!(trae["version"], 1);
+        assert!(trae["hooks"].get("Stop").is_some());
+        assert!(trae["hooks"].get("SessionStop").is_none());
+
+        let dsh = read_json_object_or_empty(&dsh_hooks_path(&home, false)).unwrap();
+        assert!(dsh["hooks"].get("PermissionRequest").is_none());
+        assert!(dsh["hooks"].get("Stop").is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_shortens_approval_timeouts_for_sixty_second_hosts() {
+        let dir = temp_test_dir("approval_timeout_refresh");
+        let storage = dir.join("storage");
+        let home = dir.join("home");
+        fs::create_dir_all(home.join(".codebuddy")).unwrap();
+        fs::create_dir_all(home.join(".qwen")).unwrap();
+        fs::create_dir_all(home.join(".cursor")).unwrap();
+
+        let script = "powershell.exe -File C:\\hanbao-agent-hook.ps1";
+        let nested = json!({
+            "hooks": {
+                "PermissionRequest": [{
+                    "matcher": "*",
+                    "hooks": [{ "type": "command", "command": script, "timeout": 120 }]
+                }]
+            }
+        });
+        fs::write(
+            codebuddy_settings_path(&home),
+            serde_json::to_string_pretty(&nested).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            qwen_settings_path(&home),
+            serde_json::to_string_pretty(&nested).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            cursor_hooks_path(&home),
+            serde_json::to_string_pretty(&json!({
+                "version": 1,
+                "hooks": {
+                    "beforeShellExecution": [
+                        { "command": script, "timeout": 120, "failClosed": false }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        refresh_codebuddy_hook_if_outdated(&storage, &home);
+        refresh_qwen_hook_if_outdated(&storage, &home);
+        refresh_cursor_hook_if_outdated(&storage, &home);
+
+        let cb = read_json_object_or_empty(&codebuddy_settings_path(&home)).unwrap();
+        assert_eq!(
+            nested_hanbao_timeout(cb["hooks"].as_object().unwrap(), "PermissionRequest"),
+            Some(55)
+        );
+        let qwen = read_json_object_or_empty(&qwen_settings_path(&home)).unwrap();
+        assert_eq!(
+            nested_hanbao_timeout(qwen["hooks"].as_object().unwrap(), "PermissionRequest"),
+            Some(55)
+        );
+        let cursor = read_json_object_or_empty(&cursor_hooks_path(&home)).unwrap();
+        assert_eq!(
+            cursor["hooks"]["beforeShellExecution"][0]["timeout"],
+            55
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_agy_hook_migrates_to_ask_question_only_pretooluse() {
+        let dir = temp_test_dir("agy_migrate");
+        let storage = dir.join("storage");
+        let home = dir.join("home");
+        fs::create_dir_all(home.join(".gemini").join("config")).unwrap();
+
+        let legacy = json!({
+            "hanbao-agent-hud": {
+                "SessionStart": [{ "type": "command", "command": "old.ps1", "timeout": 5 }],
+                "PreToolUse": [
+                    { "matcher": "*", "hooks": [{ "type": "command", "command": "old.ps1", "timeout": 5 }] },
+                    { "matcher": "run_command", "hooks": [{ "type": "command", "command": "old.ps1 -Approval", "timeout": 120 }] }
+                ],
+                "Stop": [{ "type": "command", "command": "old.ps1", "timeout": 5 }]
+            }
+        });
+        fs::write(agy_hooks_path(&home), serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+
+        refresh_agy_hook_if_outdated(&storage, &home);
+
+        let migrated = read_json_object_or_empty(&agy_hooks_path(&home)).unwrap();
+        let hud = migrated["hanbao-agent-hud"].as_object().unwrap();
+        let pre_arr = hud["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre_arr.len(), 1);
+        assert_eq!(pre_arr[0]["matcher"], "ask_question");
+        assert!(!pre_arr[0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("-Approval"));
+        assert!(hud.get("PostToolUse").is_some());
+        assert!(hud.get("SessionStart").is_some());
+        assert!(hud.get("Stop").is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

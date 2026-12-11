@@ -30,7 +30,11 @@ pub trait HudBridgeHandler: Send + Sync + 'static {
 pub fn format_approval_response(agent: AgentKind, decision: &ApprovalDecision) -> Value {
     let behavior = if decision.allow { "allow" } else { "deny" };
     match agent {
-        AgentKind::ClaudeCode => {
+        AgentKind::ClaudeCode
+        | AgentKind::Codex
+        | AgentKind::Workbuddy
+        | AgentKind::Codebuddy
+        | AgentKind::QwenCode => {
             if decision.allow {
                 json!({
                     "hookSpecificOutput": {
@@ -60,7 +64,7 @@ pub fn format_approval_response(agent: AgentKind, decision: &ApprovalDecision) -
                 "用户在汉堡桌宠中拒绝了该操作"
             }),
         }),
-        AgentKind::Cursor | AgentKind::Workbuddy => json!({
+        AgentKind::Cursor => json!({
             "permission": behavior,
             "user_message": decision.reason.as_deref().unwrap_or(if decision.allow { "allowed" } else { "denied by user" }),
         }),
@@ -388,5 +392,51 @@ mod tests {
         assert_eq!(deny_json["decision"], "deny");
         assert_eq!(deny_json["reason"], "blocked");
         assert!(deny_json.get("allow").is_none());
+    }
+
+    #[test]
+    fn claude_compatible_permission_request_responses_use_hookspecificoutput() {
+        for agent in [
+            AgentKind::Codex,
+            AgentKind::Workbuddy,
+            AgentKind::Codebuddy,
+            AgentKind::QwenCode,
+        ] {
+            let allow_json = format_approval_response(
+                agent,
+                &ApprovalDecision {
+                    allow: true,
+                    reason: None,
+                },
+            );
+            assert_eq!(
+                allow_json["hookSpecificOutput"]["hookEventName"],
+                "PermissionRequest",
+                "{agent:?}"
+            );
+            assert_eq!(
+                allow_json["hookSpecificOutput"]["decision"]["behavior"],
+                "allow",
+                "{agent:?}"
+            );
+
+            let deny_json = format_approval_response(
+                agent,
+                &ApprovalDecision {
+                    allow: false,
+                    reason: Some("blocked".to_string()),
+                },
+            );
+            assert_eq!(
+                deny_json["hookSpecificOutput"]["decision"]["behavior"],
+                "deny",
+                "{agent:?}"
+            );
+            assert_eq!(
+                deny_json["hookSpecificOutput"]["decision"]["message"],
+                "blocked",
+                "{agent:?}"
+            );
+        }
     }
 }

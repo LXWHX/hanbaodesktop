@@ -1,4 +1,4 @@
-use crate::ai_agent_hud::hooks::user_home_dir;
+use crate::ai_agent_hud::hooks::{codex_home, user_home_dir, workbuddy_dir};
 use crate::ai_quota::common::now_ms;
 use hanbao_core::{AgentKind, AgentPhase};
 use serde_json::Value;
@@ -82,9 +82,9 @@ impl PassiveLogTailer {
             .checked_sub(Duration::from_secs(2 * 3600))
             .unwrap_or(SystemTime::UNIX_EPOCH);
 
-        collect_recent_jsonl(&home.join(".codex").join("sessions"), 4, cutoff, AgentKind::Codex, &mut files);
+        collect_recent_jsonl(&codex_home(&home).join("sessions"), 4, cutoff, AgentKind::Codex, &mut files);
         collect_recent_jsonl(
-            &home.join(".workbuddy-ai").join("sessions"),
+            &workbuddy_dir(&home).join("sessions"),
             3,
             cutoff,
             AgentKind::Workbuddy,

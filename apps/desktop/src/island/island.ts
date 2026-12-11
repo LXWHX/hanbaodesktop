@@ -88,6 +88,27 @@ let lastHeaderUpdateAvailable: boolean | null = null;
 let activePageModuleId: string | null = null;
 let lastSavedPageModuleId: string | null = null;
 let lastWheelTurnAt = 0;
+
+const AGENT_TERMINAL_REMINDER_MS = 90_000;
+const acknowledgedAgentAlerts = new Map<string, number>();
+const autoOpenedApprovalIds = new Set<string>();
+const autoOpenedWaitingKeys = new Set<string>();
+
+function acknowledgeCurrentAgentAlerts(hud?: AiAgentHudPayload | null) {
+  if (!hud?.sessions?.length) return;
+  let changed = false;
+  for (const s of hud.sessions) {
+    if (s.phase === "completed" || s.phase === "error") {
+      if (acknowledgedAgentAlerts.get(s.session_id) !== s.updated_at_ms) {
+        acknowledgedAgentAlerts.set(s.session_id, s.updated_at_ms);
+        changed = true;
+      }
+    }
+  }
+  if (changed && state) {
+    updateCapsuleClockAndChips();
+  }
+}
 let suppressCapsuleClickUntil = 0;
 let lastInteractionAt = Date.now();
 let autoAvoiding = false;
@@ -911,6 +932,7 @@ function updateCapsuleClockAndChips() {
     iconName: IconName | null;
     text: string;
     highlight?: boolean;
+    tone?: "alert" | "done";
     rawHtml?: string;
     wide?: boolean;
     placeholder?: boolean;
@@ -1167,16 +1189,48 @@ function updateCapsuleClockAndChips() {
 
       case "ai-agent-hud": {
         const hud = state.module_data["ai-agent-hud"] as AiAgentHudPayload | undefined;
+        const sessions = hud?.sessions ?? [];
         const aprCount = hud?.pending_approvals?.length ?? 0;
-        const activeSessions = (hud?.sessions ?? []).filter(
+        const waitingSessions = sessions.filter((s) => s.phase === "waiting_approval");
+        const activeSessions = sessions.filter(
           (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
         );
+        const nowMs = Date.now();
+        const isUnackedTerminal = (s: { session_id: string; updated_at_ms: number }) =>
+          nowMs - s.updated_at_ms <= AGENT_TERMINAL_REMINDER_MS &&
+          acknowledgedAgentAlerts.get(s.session_id) !== s.updated_at_ms;
+        const recentErrorSessions = sessions.filter(
+          (s) => s.phase === "error" && isUnackedTerminal(s)
+        );
+        const recentCompletedSessions = sessions.filter(
+          (s) => s.phase === "completed" && isUnackedTerminal(s)
+        );
+
         if (aprCount > 0) {
           chips.push({
             moduleId: mod.manifest.id,
-            iconName: "spark",
+            iconName: "alert",
             text: isSide ? `审批${aprCount}` : `待审批 ${aprCount}`,
             highlight: true,
+            tone: "alert",
+          });
+        } else if (waitingSessions.length > 0) {
+          const wSess = waitingSessions[0];
+          const shortAgent = agentShortLabel(wSess.agent);
+          const extra = waitingSessions.length - 1;
+          const text = isSide
+            ? extra > 0
+              ? `选择+${extra}`
+              : "待选择"
+            : extra > 0
+              ? `${shortAgent}·待选择+${extra}`
+              : `${shortAgent}·待选择`;
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "alert",
+            text,
+            highlight: true,
+            tone: "alert",
           });
         } else if (activeSessions.length > 0) {
           const activeSess = activeSessions[0];
@@ -1206,6 +1260,26 @@ function updateCapsuleClockAndChips() {
             text,
             highlight: true,
           });
+        } else if (recentErrorSessions.length > 0) {
+          const eSess = recentErrorSessions[0];
+          const shortAgent = agentShortLabel(eSess.agent);
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "alert",
+            text: isSide ? "异常" : `${shortAgent}·异常`,
+            highlight: true,
+            tone: "alert",
+          });
+        } else if (recentCompletedSessions.length > 0) {
+          const cSess = recentCompletedSessions[0];
+          const shortAgent = agentShortLabel(cSess.agent);
+          chips.push({
+            moduleId: mod.manifest.id,
+            iconName: "check",
+            text: isSide ? "完成" : `${shortAgent}·已完成`,
+            highlight: true,
+            tone: "done",
+          });
         }
         break;
       }
@@ -1224,11 +1298,13 @@ function updateCapsuleClockAndChips() {
     iconName: IconName | null;
     text: string;
     highlight?: boolean;
+    tone?: "alert" | "done";
     rawHtml?: string;
     wide?: boolean;
     placeholder?: boolean;
   }) => {
-    const cls = `capsule-chip${c.highlight ? " highlight" : ""}${c.wide ? " is-wide" : ""}${c.placeholder ? " is-placeholder" : ""}`;
+    const toneCls = c.tone === "alert" ? " is-alert" : c.tone === "done" ? " is-done" : "";
+    const cls = `capsule-chip${c.highlight ? " highlight" : ""}${toneCls}${c.wide ? " is-wide" : ""}${c.placeholder ? " is-placeholder" : ""}`;
     const inner = c.rawHtml ?? renderChipHtml(c.iconName, c.text);
     return `<span class="${cls}" data-cap-module-id="${escapeHtml(c.moduleId)}">${inner}</span>`;
   };
@@ -3300,6 +3376,67 @@ function currencySymbol(unit: string): string {
   return "";
 }
 
+interface AiQuotaPace {
+  label: "极快" | "偏快" | "正常" | "宽裕";
+  cls: "is-fast" | "is-warn" | "is-normal" | "is-ample";
+  tip: string;
+}
+
+function calcAiQuotaPace(w: AiQuotaWindowDto): AiQuotaPace | null {
+  const totalSec = w.seconds ?? 0;
+  const resetSec = w.reset ?? 0;
+  if (totalSec <= 0 || resetSec <= 0) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const leftSec = resetSec - nowSec;
+  if (leftSec <= 0) return null;
+
+  const clampedLeft = Math.min(totalSec, leftSec);
+  const elapsedRatio = (totalSec - clampedLeft) / totalSec;
+  const remainingPct = Math.max(0, Math.min(100, w.remaining));
+  const usedRatio = (100 - remainingPct) / 100;
+  const expectedRemainingPct = (clampedLeft / totalSec) * 100;
+
+  if (remainingPct <= 0) {
+    return {
+      label: "极快",
+      cls: "is-fast",
+      tip: `本周期额度已耗尽，距重置还有 ${formatDurationShort(Math.ceil(leftSec / 60))}`,
+    };
+  }
+
+  if (usedRatio <= 0.01) {
+    return {
+      label: "宽裕",
+      cls: "is-ample",
+      tip: `时间已过 ${Math.round(elapsedRatio * 100)}%，额度仅消耗 ${Math.round(usedRatio * 100)}%`,
+    };
+  }
+
+  // 窗口刚开启前 5% 用 0.05 作为平滑分母，避免刚重置几分钟就因极小波动误报极快
+  const effectiveElapsed = Math.max(elapsedRatio, 0.05);
+  const pace = usedRatio / effectiveElapsed;
+  const deltaPct = remainingPct - expectedRemainingPct;
+  const tip = `消耗速率 ${pace.toFixed(1)}x（时间已过 ${Math.round(elapsedRatio * 100)}%，已用 ${Math.round(usedRatio * 100)}%）`;
+
+  if (pace >= 1.5 || (deltaPct <= -25 && pace >= 1.25)) {
+    return { label: "极快", cls: "is-fast", tip };
+  }
+  if (pace >= 1.18 || (deltaPct <= -12 && pace >= 1.08)) {
+    return { label: "偏快", cls: "is-warn", tip };
+  }
+  if (pace >= 0.72) {
+    return { label: "正常", cls: "is-normal", tip };
+  }
+  return { label: "宽裕", cls: "is-ample", tip };
+}
+
+function renderAiPaceTag(w: AiQuotaWindowDto): string {
+  const pace = calcAiQuotaPace(w);
+  if (!pace) return "";
+  return `<span class="ai-pace-tag ${pace.cls}" title="${escapeHtml(pace.tip)}">${pace.label}</span>`;
+}
+
 function pickRingWindows(acc: AiQuotaAccountDto): AiQuotaWindowDto[] {
   const snap = acc.snapshot;
   if (!snap) return [];
@@ -3630,7 +3767,7 @@ function renderAiQuotaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
             <div class="ai-win-left">
               <span class="ai-win-dot" style="background:${dotCol}"></span>
               <div style="min-width:0">
-                <div class="ai-win-lbl">${escapeHtml(w.label)}</div>
+                <div class="ai-win-lbl"><span>${escapeHtml(w.label)}</span>${renderAiPaceTag(w)}</div>
                 <div class="ai-win-reset">${escapeHtml(formatAiResetTime(w.reset))}</div>
               </div>
             </div>
@@ -3644,7 +3781,7 @@ function renderAiQuotaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
       ? `<div class="ai-extra-drawer">
           ${allWins
             .map(
-              (w) => `<div class="row-between"><span>${escapeHtml(w.label)}</span><strong class="np-mono">${w.amount ? `${Math.round(w.amount.remaining)}/${Math.round(w.amount.limit)}` : `${Math.round(w.remaining)}%`} · ${escapeHtml(formatAiResetTime(w.reset))}</strong></div>`
+              (w) => `<div class="row-between"><span style="display:inline-flex;align-items:center;gap:4px">${escapeHtml(w.label)}${renderAiPaceTag(w)}</span><strong class="np-mono">${w.amount ? `${Math.round(w.amount.remaining)}/${Math.round(w.amount.limit)}` : `${Math.round(w.remaining)}%`} · ${escapeHtml(formatAiResetTime(w.reset))}</strong></div>`
             )
             .join("")}
           ${(snap.kiro_pools ?? [])
@@ -3815,6 +3952,9 @@ function agentCwdBasename(cwd?: string): string {
 
 function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: boolean) {
   const data = (state?.module_data["ai-agent-hud"] ?? mod.last_data) as AiAgentHudPayload | undefined;
+  if (morphPhase === "open" || morphPhase === "opening") {
+    acknowledgeCurrentAgentAlerts(data);
+  }
   const approvals = data?.pending_approvals ?? [];
   const sessions = data?.sessions ?? [];
   const integrations = data?.integrations ?? [];
@@ -3840,7 +3980,7 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
               const matchedSess = sessions.find((s) => s.session_id === a.session_id);
               const winName = agentCwdBasename(a.cwd) || matchedSess?.title || "";
               return `
-              <div style="border:1.5px solid var(--np-warn-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:5px">
+              <div data-agent-focus="${escapeHtml(a.session_id)}" title="点击切回对应窗口" style="border:1.5px solid var(--np-warn-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:5px;cursor:pointer">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                   <span class="np-mono" style="font-size:11px;font-weight:700;color:var(--np-warn);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(agentDisplayLabel(a.agent))}${winName ? ` · ${escapeHtml(winName)}` : ""} · ${escapeHtml(a.tool_name)}</span>
                   <span class="np-mono muted" style="font-size:10px;flex-shrink:0">等待确认</span>
@@ -3875,15 +4015,28 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
               const dup = (titleCounts.get(`${s.agent}::${s.title}`) ?? 0) > 1;
               const shortSid = s.session_id.slice(-4);
               const displayTitle = dup ? `${s.title} #${shortSid}` : s.title;
+              const hasPendingApr = approvals.some((a) => a.session_id === s.session_id);
+              const phaseText =
+                s.phase === "waiting_approval" && !hasPendingApr
+                  ? "待选择"
+                  : agentPhaseLabel(s.phase);
+              const phaseColor =
+                s.phase === "waiting_approval" || s.phase === "error"
+                  ? "var(--np-warn)"
+                  : s.phase === "completed"
+                    ? "var(--np-ok, #22c55e)"
+                    : isActive
+                      ? "var(--np-accent)"
+                      : "var(--np-ink-subtle)";
               return `
-                <div style="border:1px solid var(--np-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:4px">
+                <div data-agent-focus="${escapeHtml(s.session_id)}" title="${escapeHtml(`点击切回窗口 · ${s.cwd || s.session_id}`)}" style="border:1px solid var(--np-border);background:var(--np-surface);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;cursor:pointer">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
                     <div style="display:flex;align-items:center;gap:6px;min-width:0">
                       <span class="np-mono" style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:var(--np-accent-soft);color:var(--np-accent)">${escapeHtml(agentDisplayLabel(s.agent))}</span>
                       <span style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(s.cwd || s.session_id)}">${escapeHtml(displayTitle)}</span>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-                      <span class="np-mono" style="font-size:10px;color:${isActive ? "var(--np-accent)" : "var(--np-ink-subtle)"}">${escapeHtml(agentPhaseLabel(s.phase))}</span>
+                      <span class="np-mono" style="font-size:10px;color:${phaseColor}">${escapeHtml(phaseText)}</span>
                       <button type="button" class="np-btn mini" data-agent-dismiss="${escapeHtml(s.session_id)}" title="移除此窗口会话" style="padding:0 5px;min-width:18px;height:18px;line-height:1">×</button>
                     </div>
                   </div>
@@ -3914,16 +4067,21 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
           <div class="muted" style="font-size:11px">暂无活动会话。接入以下任意 Agent 的钩子后，思考、工具调用与审批会自动同步到此处与汉堡气泡：</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;max-height:132px;overflow-y:auto;padding-right:2px">
             ${integrations
-              .map(
-                (item) => `
+              .map((item) => {
+                const verified =
+                  item.agent === "claude_code" || item.agent === "opencode" || item.agent === "agy";
+                return `
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border:1px solid var(--np-border);border-radius:8px;background:var(--np-surface)">
                     <div style="min-width:0">
-                      <div style="font-size:11px;font-weight:700">${escapeHtml(item.label)}</div>
+                      <div style="display:flex;align-items:center;gap:4px;min-width:0">
+                        <span style="font-size:11px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.label)}</span>
+                        ${verified ? "" : `<span class="np-mono" style="flex-shrink:0;font-size:9px;padding:0 4px;border-radius:4px;border:1px solid var(--np-warn-border, var(--np-border));color:var(--np-warn, var(--np-ink-subtle))">实验性</span>`}
+                      </div>
                       <div class="np-mono muted" style="font-size:9.5px">${item.hook_installed ? "已接管" : item.detected ? "已检测到" : "未检测到"}</div>
                     </div>
                     <button type="button" class="np-btn mini${item.hook_installed ? "" : " is-primary"}" data-agent-hook-toggle="${escapeHtml(item.agent)}" data-installed="${item.hook_installed ? "1" : "0"}">${item.hook_installed ? "已接入" : "接入"}</button>
-                  </div>`
-              )
+                  </div>`;
+              })
               .join("")}
           </div>
           <div style="display:flex;justify-content:flex-end">
@@ -3945,6 +4103,17 @@ function renderAiAgentHudCard(card: HTMLElement, mod: ModuleStatus, _fullPage: b
     ${sessionsHtml}
   `;
 
+  card.querySelectorAll<HTMLElement>("[data-agent-focus]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement | null)?.closest("button")) {
+        return;
+      }
+      const sid = el.dataset.agentFocus;
+      if (sid) {
+        void invoke("ai_agent_hud_action", { action: "focus_session", payload: { session_id: sid } });
+      }
+    });
+  });
   card.querySelectorAll<HTMLButtonElement>("[data-agent-approve]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.agentApprove;
@@ -6188,6 +6357,17 @@ function beginStage2Open(anchorX?: number, anchorY?: number) {
   applyMorphDom();
   syncMascotState();
   ensureMorphLoop();
+
+  const hudPayload = state?.module_data["ai-agent-hud"] as AiAgentHudPayload | undefined;
+  const layout = currentLayoutMode();
+  if (
+    activePageModuleId === "ai-agent-hud" ||
+    layout === "grid" ||
+    layout === "stack" ||
+    layout === "bento"
+  ) {
+    acknowledgeCurrentAgentAlerts(hudPayload);
+  }
 }
 
 function beginCollapseMorph(anchorX?: number, anchorY?: number) {
@@ -6494,6 +6674,31 @@ function handleEvent(ev: AppEvent) {
       }
       if (ev.payload.module_id === "input-status") {
         syncInputStatusLights();
+      }
+      if (ev.payload.module_id === "ai-agent-hud") {
+        const hud = ev.payload.payload as AiAgentHudPayload | undefined;
+        const approvals = hud?.pending_approvals ?? [];
+        const waitingSessions = (hud?.sessions ?? []).filter((s) => s.phase === "waiting_approval");
+        if (hud?.auto_open_bubble && (approvals.length > 0 || waitingSessions.length > 0)) {
+          const unseenApproval = approvals.some((a) => !autoOpenedApprovalIds.has(a.approval_id));
+          for (const a of approvals) {
+            autoOpenedApprovalIds.add(a.approval_id);
+          }
+          let unseenWaiting = false;
+          for (const s of waitingSessions) {
+            const key = `${s.session_id}:${s.updated_at_ms}`;
+            if (!autoOpenedWaitingKeys.has(key)) {
+              unseenWaiting = true;
+              autoOpenedWaitingKeys.add(key);
+            }
+          }
+          if ((unseenApproval || unseenWaiting) && (morphPhase === "collapsed" || morphPhase === "swell")) {
+            activePageModuleId = "ai-agent-hud";
+            bentoHeroId = "ai-agent-hud";
+            rememberActivePage("ai-agent-hud");
+            void invoke("expand_island");
+          }
+        }
       }
       renderCards(ev.payload.module_id);
       break;
@@ -6888,7 +7093,13 @@ async function main() {
   capsule.addEventListener("click", (e) => {
     if (performance.now() < suppressCapsuleClickUntil) return;
     clearTimers();
-    pendingHoverModuleId = detectCapsuleHoverModule(e.target);
+    const clickedModId = detectCapsuleHoverModule(e.target);
+    if (clickedModId === "ai-agent-hud") {
+      acknowledgeCurrentAgentAlerts(
+        state?.module_data["ai-agent-hud"] as AiAgentHudPayload | undefined
+      );
+    }
+    pendingHoverModuleId = clickedModId;
     applyPendingHoverModule();
     pendingClickKick = true;
     void invoke("expand_island");

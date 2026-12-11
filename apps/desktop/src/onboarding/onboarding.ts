@@ -3774,6 +3774,7 @@ function renderSettingsMain() {
     }>;
     const hud = (snapshot.module_data["ai-agent-hud"] ?? mod.last_data) as AiAgentHudPayload | undefined;
     const integrations = hud?.integrations ?? [];
+    const verifiedAgents = new Set(["claude_code", "opencode", "agy"]);
     const autoBubble = saved.auto_open_bubble ?? hud?.auto_open_bubble ?? true;
     const portInfo = hud?.server_running
       ? `正在监听 127.0.0.1:${hud.server_port}`
@@ -3822,11 +3823,14 @@ function renderSettingsMain() {
       <div class="sec-card">
         ${integrations
           .map(
-            (item) => `
+            (item) => {
+              const verified = verifiedAgents.has(item.agent);
+              return `
               <div class="sec-row">
                 <div style="min-width:0;flex:1">
-                  <div class="sec-row-title" style="display:flex;align-items:center;gap:8px">
+                  <div class="sec-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                     <span>${escapeHtml(item.label)}</span>
+                    <span class="np-mono" style="font-size:10px;padding:1px 6px;border-radius:999px;background:${verified ? "var(--np-ok-soft, rgba(16,185,129,0.14))" : "var(--np-warn-soft, rgba(245,158,11,0.14))"};color:${verified ? "var(--np-ok, #10b981)" : "var(--np-warn, #d97706)"}">${verified ? "已实测" : "实验性"}</span>
                     <span class="np-mono" style="font-size:10px;padding:1px 6px;border-radius:999px;background:${item.hook_installed ? "var(--np-accent-soft)" : "var(--np-surface-alt)"};color:${item.hook_installed ? "var(--np-accent)" : "var(--np-ink-subtle)"}">${item.hook_installed ? "已安装钩子" : item.detected ? "已检测到环境" : "未检测到目录"}</span>
                   </div>
                   <div class="sec-row-desc np-mono" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.mode)} · ${escapeHtml(item.config_path)}</div>
@@ -3834,11 +3838,12 @@ function renderSettingsMain() {
                 <div style="display:flex;gap:6px;flex-shrink:0">
                   <button type="button" class="np-btn mini${item.hook_installed ? "" : " is-primary"}" data-agent-hook-act="${item.hook_installed ? "uninstall_hook" : "install_hook"}" data-agent-id="${escapeHtml(item.agent)}">${item.hook_installed ? "卸载钩子" : "安装钩子"}</button>
                 </div>
-              </div>`
+              </div>`;
+            }
           )
           .join("")}
       </div>
-      <div class="sec-hint" style="margin-top:8px">说明：智谱 Coding Plan（GLM）若运行在 Claude Code / OpenCode / Cursor / Qwen Code 中，接入对应工具即可自动联动；豆包办公桌面端暂未开放本地 Hook 接口，字节系 IDE 已内置 Trae 支持。</div>
+      <div class="sec-hint" style="margin-top:8px">已实测验证：Claude Code / OpenCode / agy；其余工具当前为实验性接入。智谱 Coding Plan（GLM）若运行在 Claude Code / OpenCode / Cursor / Qwen Code 中，接入对应工具即可自动联动；豆包办公桌面端暂未开放本地 Hook 接口，字节系 IDE 已内置 Trae 支持。</div>
     `;
 
     bindFeatureHeaderToggle("ai-agent-hud");

@@ -96,6 +96,8 @@ apps/desktop/
    - `PetForm::Pip` 在前端 `burger-host.ts` 中映射为 `bot.setForm("replica")`。
 6. **每次代码改动后必须重新打包 `.exe`**：
    - 任何前端或后端代码改动完成后，必须执行打包流程更新桌面端可执行文件（`apps/desktop` 下 `npm run tauri build`，生成最新的 `target/release/hanbao-desktop.exe` 及安装包）。
+7. **双形态（灵动岛 ⇄ 汉堡悬浮窗）功能对齐**：
+   - 所有面向用户的状态提醒与交互（特别是 `ai-agent-hud` 的待审批确认框、待选择、进行中、任务完成/异常提醒，以及健康、番茄钟、低电量等模块提醒），必须同时在 `apps/desktop/src/island/island.ts` 与 `apps/desktop/src/pet/burger-host.ts` 保持语义、优先级与状态同步对齐，禁止只改单一形态。
 
 ---
 

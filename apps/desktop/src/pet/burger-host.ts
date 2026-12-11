@@ -71,6 +71,9 @@ let menuOpen = false;
 let moduleData: Record<string, unknown> = {};
 let enabledModules = new Set<string>();
 let activeApprovalId: string | null = null;
+const AGENT_TERMINAL_REMINDER_MS = 90_000;
+const acknowledgedAgentAlerts = new Map<string, number>();
+let agentReminderExpiryTimer: number | null = null;
 
 function isPetSuppressedByDock(): boolean {
   return docked && !coexistenceMode;
@@ -196,7 +199,11 @@ async function main() {
     const agentHud = enabledModules.has("ai-agent-hud")
       ? (moduleData["ai-agent-hud"] as AiAgentHudPayload | undefined)
       : undefined;
-    if (agentHud && agentHud.pending_approvals.length > 0) {
+    if (
+      agentHud &&
+      (agentHud.pending_approvals.length > 0 ||
+        agentHud.sessions.some((s) => s.phase === "waiting_approval"))
+    ) {
       return true;
     }
     return false;
@@ -282,11 +289,11 @@ async function main() {
 
       bubbleStackEl.innerHTML = `
         <div class="pet-approval-bubble" title="${escapeHtml(top.detail || top.summary)}">
-          <div class="pet-approval-head">
+          <div class="pet-approval-head" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(top.session_id)}" title="点击切回窗口" style="cursor:pointer">
             <span>${agentShortTag(top.agent)} · ${escapeHtml(top.tool_name)}</span>
             ${headRight}
           </div>
-          ${ctxLabel ? `<div class="pet-approval-ctx">${escapeHtml(ctxLabel)}</div>` : ""}
+          ${ctxLabel ? `<div class="pet-approval-ctx" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(top.session_id)}" title="点击切回窗口" style="cursor:pointer">${escapeHtml(ctxLabel)}</div>` : ""}
           <div class="pet-approval-summary">${escapeHtml(top.summary)}</div>
           <div class="pet-approval-actions">
             <button type="button" class="pet-approval-btn is-deny" data-bubble-action="agent_deny" data-approval-id="${escapeHtml(top.approval_id)}">拒绝</button>
@@ -305,11 +312,42 @@ async function main() {
       return;
     }
 
+    if (agentReminderExpiryTimer !== null) {
+      window.clearTimeout(agentReminderExpiryTimer);
+      agentReminderExpiryTimer = null;
+    }
+
     const pills: string[] = [];
-    const activeSessions = (agentHud?.sessions ?? []).filter(
+    const sessions = agentHud?.sessions ?? [];
+    const waitingSessions = sessions.filter((s) => s.phase === "waiting_approval");
+    const activeSessions = sessions.filter(
       (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
     );
-    const shownSessions = activeSessions.slice(0, 3);
+    const nowMs = Date.now();
+    const isUnackedTerminal = (s: { session_id: string; updated_at_ms: number }) =>
+      nowMs - s.updated_at_ms <= AGENT_TERMINAL_REMINDER_MS &&
+      acknowledgedAgentAlerts.get(s.session_id) !== s.updated_at_ms;
+    const recentErrorSessions = sessions.filter(
+      (s) => s.phase === "error" && isUnackedTerminal(s)
+    );
+    const recentCompletedSessions = sessions.filter(
+      (s) => s.phase === "completed" && isUnackedTerminal(s)
+    );
+
+    const shownWaiting = waitingSessions.slice(0, 3);
+    shownWaiting.forEach((sess, idx) => {
+      const suffix =
+        idx === shownWaiting.length - 1 && waitingSessions.length > shownWaiting.length
+          ? ` +${waitingSessions.length - shownWaiting.length}`
+          : "";
+      const tip = sess.active_tool_summary || sess.cwd || sess.title || sess.session_id;
+      pills.push(
+        `<button type="button" class="pet-bubble is-warn is-alert" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(sess.session_id)}" title="${escapeHtml(`点击切回窗口 · ${tip}`)}">${icon("alert", 11)}<span>${escapeHtml(`${agentShortTag(sess.agent)} · 待选择`)}${suffix}</span></button>`
+      );
+    });
+
+    const remainSlots = Math.max(0, 3 - pills.length);
+    const shownSessions = activeSessions.slice(0, remainSlots);
     shownSessions.forEach((sess, idx) => {
       const baseLabel = sess.active_tool
         ? `${agentShortTag(sess.agent)} · ${sess.active_tool}`
@@ -320,9 +358,37 @@ async function main() {
           : "";
       const tip = sess.cwd || sess.title || sess.session_id;
       pills.push(
-        `<button type="button" class="pet-bubble" data-bubble-action="none" title="${escapeHtml(tip)}"><span class="dot"></span><span>✦ ${escapeHtml(baseLabel.slice(0, 16))}${suffix}</span></button>`
+        `<button type="button" class="pet-bubble" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(sess.session_id)}" title="${escapeHtml(`点击切回窗口 · ${tip}`)}"><span class="dot"></span><span>✦ ${escapeHtml(baseLabel.slice(0, 16))}${suffix}</span></button>`
       );
     });
+
+    if (waitingSessions.length === 0 && activeSessions.length === 0) {
+      let earliestExpiryMs: number | null = null;
+      const terminalCandidates =
+        recentErrorSessions.length > 0
+          ? recentErrorSessions.slice(0, 3).map((s) => ({ sess: s, isError: true }))
+          : recentCompletedSessions.slice(0, 3).map((s) => ({ sess: s, isError: false }));
+
+      terminalCandidates.forEach(({ sess, isError }) => {
+        const remaining = Math.max(0, AGENT_TERMINAL_REMINDER_MS - (nowMs - sess.updated_at_ms));
+        if (earliestExpiryMs === null || remaining < earliestExpiryMs) {
+          earliestExpiryMs = remaining;
+        }
+        const cls = isError ? "pet-bubble is-warn" : "pet-bubble is-done";
+        const ic = icon(isError ? "alert" : "check", 11);
+        const label = `${agentShortTag(sess.agent)} · ${isError ? "异常" : "已完成"}`;
+        pills.push(
+          `<button type="button" class="${cls}" data-bubble-action="agent_ack_alert" data-session-id="${escapeHtml(sess.session_id)}" data-updated-at="${sess.updated_at_ms}" title="点击切回窗口并关闭提醒">${ic}<span>${escapeHtml(label)}</span></button>`
+        );
+      });
+
+      if (earliestExpiryMs !== null) {
+        agentReminderExpiryTimer = window.setTimeout(() => {
+          agentReminderExpiryTimer = null;
+          renderAmbientBubble();
+        }, earliestExpiryMs + 50);
+      }
+    }
 
     const health = enabledModules.has("health-reminder")
       ? (moduleData["health-reminder"] as HealthReminderPayload | undefined)
@@ -406,6 +472,25 @@ async function main() {
         void invoke("ai_agent_hud_action", {
           action: action === "agent_approve" ? "approve" : "deny",
           payload: { approval_id: approvalId },
+        });
+      }
+    } else if (action === "agent_focus_session") {
+      const sid = target.dataset.sessionId;
+      if (sid) {
+        void invoke("ai_agent_hud_action", {
+          action: "focus_session",
+          payload: { session_id: sid },
+        });
+      }
+    } else if (action === "agent_ack_alert") {
+      const sid = target.dataset.sessionId;
+      const ts = Number(target.dataset.updatedAt || "0");
+      if (sid && Number.isFinite(ts) && ts > 0) {
+        acknowledgedAgentAlerts.set(sid, ts);
+        renderAmbientBubble();
+        void invoke("ai_agent_hud_action", {
+          action: "focus_session",
+          payload: { session_id: sid },
         });
       }
     } else if (action === "water") {

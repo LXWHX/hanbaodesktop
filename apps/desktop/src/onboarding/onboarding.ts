@@ -120,7 +120,7 @@ const FEATURE_META: Record<string, SidebarItem> = {
   "ai-agent-hud": {
     id: "ai-agent-hud",
     label: "AI Agent 联动",
-    iconName: "spark",
+    iconName: "terminal",
     moduleId: "ai-agent-hud",
   },
   "live-pay": {
@@ -3787,15 +3787,15 @@ function renderSettingsMain() {
         <h2 class="sec-page-title">AI Agent 联动</h2>
         <span class="np-mono" style="font-size:11px;color:var(--np-accent)">${escapeHtml(portInfo)}</span>
       </div>
-      ${renderFeatureHeaderCard(mod, "spark")}
+      ${renderFeatureHeaderCard(mod, "terminal")}
       ${mod.enabled ? "" : renderModuleDisabledHint("AI Agent 联动")}
 
       <div class="sec-label">联动方式与气泡行为</div>
       <div class="sec-card">
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">收到审批请求时自动在汉堡头顶弹出审批气泡</div>
-            <div class="sec-row-desc">关闭后仍可在灵动岛卡片中查看并处理待审批操作</div>
+            <div class="sec-row-title">收到待确认/待选择请求时自动弹出提醒</div>
+            <div class="sec-row-desc">关闭后仍可在灵动岛卡片中查看并一键切回对应窗口</div>
           </div>
           ${switchHtml("agent-hud-auto-bubble", autoBubble, autoBubble ? "已开启" : "已关闭")}
         </div>

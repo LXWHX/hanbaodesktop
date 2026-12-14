@@ -24,11 +24,20 @@ use tracing::{info, warn};
 use watchers::{classify_tool_phase, truncate_text, NormalizedAgentEvent, PassiveLogTailer};
 
 const DEFAULT_HUD_PORT: u16 = 19385;
-const APPROVAL_TTL_MS: u64 = 115_000;
-const SESSION_IDLE_MS: u64 = 25_000;
+// Hook-driven agents (e.g. Claude Code) emit no events while the model is
+// generating or a long tool runs, so keep the session "active" for a long while;
+// Stop events and dead-process detection clear it sooner in the normal case.
+const SESSION_IDLE_MS: u64 = 5 * 60 * 1000;
 const SESSION_PRUNE_MS: u64 = 20 * 60 * 1000;
 const MAX_SESSIONS: usize = 16;
 const MAX_TOOLS_PER_SESSION: usize = 8;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SessionWindowHandle {
+    hwnd: u64,
+    window_pid: u32,
+    cli_pid: u32,
+}
 
 #[derive(Debug, Default)]
 struct InnerState {
@@ -36,7 +45,8 @@ struct InnerState {
     server_port: u16,
     server_running: bool,
     sessions: HashMap<String, AgentSessionDto>,
-    session_windows: HashMap<String, (u64, u32)>,
+    session_windows: HashMap<String, SessionWindowHandle>,
+    pending_tool_deadlines: HashMap<String, (u64, String, String)>,
     pending_approvals: Vec<AgentApprovalDto>,
     integrations: Vec<AgentIntegrationStatusDto>,
     total_tools_today: u32,
@@ -46,11 +56,6 @@ struct InnerState {
 }
 
 impl InnerState {
-    fn next_id(&mut self, prefix: &str) -> String {
-        self.seq_counter = self.seq_counter.saturating_add(1);
-        format!("{prefix}-{}-{}", now_ms(), self.seq_counter)
-    }
-
     fn build_payload(&self) -> AiAgentHudPayload {
         let mut sessions: Vec<AgentSessionDto> = self.sessions.values().cloned().collect();
         sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
@@ -94,6 +99,28 @@ impl InnerState {
             }
         }
         best_mood
+    }
+
+    fn record_session_window(
+        &mut self,
+        session_id: String,
+        resolved_win: Option<(u64, u32)>,
+        cli_pid: Option<u32>,
+    ) {
+        let entry = self.session_windows.entry(session_id).or_default();
+        let has_live_hwnd = entry.hwnd != 0 && hanbao_platform::is_window_alive(entry.hwnd);
+        if !has_live_hwnd {
+            if let Some((hwnd, win_pid)) = resolved_win {
+                entry.hwnd = hwnd;
+                entry.window_pid = win_pid;
+            }
+        }
+        let has_live_cli = entry.cli_pid != 0 && hanbao_platform::is_process_alive(entry.cli_pid);
+        if !has_live_cli {
+            if let Some(pid) = cli_pid.filter(|&p| p > 0) {
+                entry.cli_pid = pid;
+            }
+        }
     }
 
     fn apply_normalized_event(&mut self, ev: NormalizedAgentEvent) -> Option<&'static str> {
@@ -143,6 +170,15 @@ impl InnerState {
         match ev.phase {
             AgentPhase::ToolRunning | AgentPhase::Searching => {
                 if let Some(ref tool_name) = ev.tool_name {
+                    let summary_text = ev.tool_summary.clone().unwrap_or_default();
+                    if let Some(wait_ms) = ev.pending_wait_ms {
+                        self.pending_tool_deadlines.insert(
+                            key.clone(),
+                            (now.saturating_add(wait_ms), tool_name.clone(), summary_text.clone()),
+                        );
+                    } else {
+                        self.pending_tool_deadlines.remove(&key);
+                    }
                     sess.active_tool = Some(tool_name.clone());
                     sess.active_tool_summary = ev.tool_summary.clone();
                     self.total_tools_today = self.total_tools_today.saturating_add(1);
@@ -151,7 +187,7 @@ impl InnerState {
                         AgentToolEventDto {
                             id: tool_id,
                             tool_name: tool_name.clone(),
-                            summary: ev.tool_summary.unwrap_or_default(),
+                            summary: summary_text,
                             status: ev.tool_status.unwrap_or_else(|| "running".to_string()),
                             started_at_ms: now,
                             finished_at_ms: None,
@@ -163,6 +199,7 @@ impl InnerState {
                 }
             }
             AgentPhase::Completed => {
+                self.pending_tool_deadlines.remove(&key);
                 sess.active_tool = None;
                 sess.active_tool_summary = None;
                 if let Some(last) = sess.recent_tools.first_mut() {
@@ -174,6 +211,7 @@ impl InnerState {
                 transient_mood = Some("celebrate");
             }
             AgentPhase::Error => {
+                self.pending_tool_deadlines.remove(&key);
                 sess.active_tool = None;
                 sess.active_tool_summary = None;
                 if let Some(last) = sess.recent_tools.first_mut() {
@@ -186,6 +224,7 @@ impl InnerState {
             }
             AgentPhase::Thinking => {
                 if ev.tool_status.as_deref() == Some("done") {
+                    self.pending_tool_deadlines.remove(&key);
                     sess.active_tool = None;
                     sess.active_tool_summary = None;
                     if let Some(last) = sess.recent_tools.first_mut() {
@@ -196,8 +235,11 @@ impl InnerState {
                     }
                 }
             }
-            AgentPhase::Idle => {}
+            AgentPhase::Idle => {
+                self.pending_tool_deadlines.remove(&key);
+            }
             AgentPhase::WaitingApproval => {
+                self.pending_tool_deadlines.remove(&key);
                 if let Some(ref tool_name) = ev.tool_name {
                     sess.active_tool = Some(tool_name.clone());
                     sess.active_tool_summary = ev.tool_summary.clone();
@@ -227,6 +269,7 @@ impl InnerState {
             for (k, _, _) in entries.into_iter().take(drop_count) {
                 self.sessions.remove(&k);
                 self.session_windows.remove(&k);
+                self.pending_tool_deadlines.remove(&k);
             }
         }
 
@@ -511,6 +554,7 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         tool_name,
         tool_summary: summary,
         tool_status,
+        pending_wait_ms: None,
         timestamp_ms: now_ms(),
     })
 }
@@ -559,12 +603,11 @@ impl HudBridgeHandler for BridgeRuntime {
                 Some(ev.agent.as_str()),
             )
         });
+        let cli_pid = caller_pid.and_then(hanbao_platform::find_cli_ancestor_pid);
         let session_id = ev.session_id.clone();
         let transient = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(win) = resolved_win {
-                guard.session_windows.insert(session_id, win);
-            }
+            guard.record_session_window(session_id, resolved_win, cli_pid);
             guard.apply_normalized_event(ev)
         };
         self.sync_mood_and_emit(transient);
@@ -598,6 +641,7 @@ impl HudBridgeHandler for BridgeRuntime {
                 Some(agent.as_str()),
             )
         });
+        let cli_pid = caller_pid.and_then(hanbao_platform::find_cli_ancestor_pid);
 
         let tool_name = raw
             .get("tool_name")
@@ -617,59 +661,31 @@ impl HudBridgeHandler for BridgeRuntime {
             }
         };
 
-        let detail = raw
-            .get("detail")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                serde_json::to_string_pretty(
-                    raw.get("tool_input")
-                        .or_else(|| raw.get("toolCall").and_then(|tc| tc.get("args")))
-                        .unwrap_or(raw),
-                )
-                .unwrap_or_default()
-            });
-
         let now = now_ms();
-        let (tx, rx) = oneshot::channel();
-        let approval_id = {
+        let transient = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(win) = resolved_win {
-                guard.session_windows.insert(session_id.clone(), win);
-            }
-            let id = guard.next_id("apr");
+            guard.record_session_window(session_id.clone(), resolved_win, cli_pid);
+            guard.total_approvals_today = guard.total_approvals_today.saturating_add(1);
             guard.apply_normalized_event(NormalizedAgentEvent {
-                session_id: session_id.clone(),
+                session_id,
                 agent,
-                title: None,
-                cwd: if cwd.is_empty() { None } else { Some(cwd.clone()) },
+                title: title_hint,
+                cwd: if cwd.is_empty() { None } else { Some(cwd) },
                 phase: AgentPhase::WaitingApproval,
                 thought: None,
                 tool_id: None,
-                tool_name: Some(tool_name.clone()),
-                tool_summary: Some(summary.clone()),
+                tool_name: Some(tool_name),
+                tool_summary: Some(summary),
                 tool_status: Some("waiting".to_string()),
+                pending_wait_ms: None,
                 timestamp_ms: now,
-            });
-            guard.pending_approvals.push(AgentApprovalDto {
-                approval_id: id.clone(),
-                session_id,
-                agent,
-                tool_name,
-                summary,
-                detail: truncate_text(&detail, 260),
-                cwd,
-                created_at_ms: now,
-                expires_at_ms: now + APPROVAL_TTL_MS,
-            });
-            id
+            })
         };
 
-        if let Ok(mut w) = self.waiters.lock() {
-            w.insert(approval_id.clone(), tx);
-        }
-        self.sync_mood_and_emit(None);
-        Some((approval_id, agent, rx))
+        // Non-blocking: let the CLI render its native prompt (including multi-select)
+        // while Hanbao highlights the alert and lets the user click to jump back.
+        self.sync_mood_and_emit(transient.or(Some("notifying")));
+        None
     }
 
     fn expire_approval(&self, approval_id: &str) {
@@ -713,6 +729,7 @@ impl AiAgentHudModule {
             server_running: false,
             sessions: HashMap::new(),
             session_windows: HashMap::new(),
+            pending_tool_deadlines: HashMap::new(),
             pending_approvals: Vec::new(),
             integrations,
             total_tools_today: 0,
@@ -853,15 +870,14 @@ impl AiAgentHudModule {
                 let agent = parse_agent_kind(payload.get("agent").and_then(|v| v.as_str()));
                 let sid = format!("sim-{}", agent.as_str());
                 let now = now_ms();
-                let mut transient: Option<&'static str> = None;
+                let transient: Option<&'static str>;
 
                 {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     match kind {
                         "approval" => {
-                            let apr_id = guard.next_id("apr-sim");
-                            guard.apply_normalized_event(NormalizedAgentEvent {
-                                session_id: sid.clone(),
+                            transient = guard.apply_normalized_event(NormalizedAgentEvent {
+                                session_id: sid,
                                 agent,
                                 title: Some("hanbaodesktop".to_string()),
                                 cwd: Some("E:\\个人网站\\hanbaodesktop".to_string()),
@@ -871,18 +887,8 @@ impl AiAgentHudModule {
                                 tool_name: Some("Bash".to_string()),
                                 tool_summary: Some("cargo test --workspace".to_string()),
                                 tool_status: Some("waiting".to_string()),
+                                pending_wait_ms: None,
                                 timestamp_ms: now,
-                            });
-                            guard.pending_approvals.push(AgentApprovalDto {
-                                approval_id: apr_id,
-                                session_id: sid,
-                                agent,
-                                tool_name: "Bash".to_string(),
-                                summary: "cargo test --workspace".to_string(),
-                                detail: "请求在当前工作区执行测试命令（模拟审批，可直接点击允许/拒绝）".to_string(),
-                                cwd: "E:\\个人网站\\hanbaodesktop".to_string(),
-                                created_at_ms: now,
-                                expires_at_ms: now + APPROVAL_TTL_MS,
                             });
                         }
                         "tool" => {
@@ -897,6 +903,7 @@ impl AiAgentHudModule {
                                 tool_name: Some("edit_file".to_string()),
                                 tool_summary: Some("crates/hanbao-modules/src/ai_agent_hud/mod.rs".to_string()),
                                 tool_status: Some("running".to_string()),
+                                pending_wait_ms: None,
                                 timestamp_ms: now,
                             });
                         }
@@ -912,6 +919,7 @@ impl AiAgentHudModule {
                                 tool_name: None,
                                 tool_summary: None,
                                 tool_status: Some("done".to_string()),
+                                pending_wait_ms: None,
                                 timestamp_ms: now,
                             });
                         }
@@ -927,6 +935,7 @@ impl AiAgentHudModule {
                                 tool_name: None,
                                 tool_summary: None,
                                 tool_status: Some("error".to_string()),
+                                pending_wait_ms: None,
                                 timestamp_ms: now,
                             });
                         }
@@ -942,6 +951,7 @@ impl AiAgentHudModule {
                                 tool_name: None,
                                 tool_summary: None,
                                 tool_status: None,
+                                pending_wait_ms: None,
                                 timestamp_ms: now,
                             });
                         }
@@ -959,6 +969,7 @@ impl AiAgentHudModule {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.sessions.remove(sid);
                     guard.session_windows.remove(sid);
+                    guard.pending_tool_deadlines.remove(sid);
                     guard.pending_approvals.retain(|a| a.session_id != sid);
                 }
                 self.emit_and_sync(ctx, None);
@@ -972,6 +983,7 @@ impl AiAgentHudModule {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.sessions.clear();
                     guard.session_windows.clear();
+                    guard.pending_tool_deadlines.clear();
                     guard.pending_approvals.clear();
                 }
                 self.emit_and_sync(ctx, None);
@@ -1015,9 +1027,19 @@ impl AiAgentHudModule {
                         (win, String::new(), None, None)
                     }
                 };
+                let saved_hwnd = saved_win.and_then(|h| (h.hwnd != 0).then_some(h.hwnd));
+                let saved_pid = saved_win.and_then(|h| {
+                    if h.window_pid != 0 {
+                        Some(h.window_pid)
+                    } else if h.cli_pid != 0 {
+                        Some(h.cli_pid)
+                    } else {
+                        None
+                    }
+                });
                 let focused = hanbao_platform::focus_agent_window(
-                    saved_win.map(|(h, _)| h),
-                    saved_win.map(|(_, p)| p),
+                    saved_hwnd,
+                    saved_pid,
                     &agent_str,
                     cwd.as_deref(),
                     title.as_deref(),
@@ -1037,7 +1059,7 @@ impl Module for AiAgentHudModule {
             description: "实时联动 Claude Code / OpenCode / agy（已实测）及 Codex / Cursor / WorkBuddy / Trae 等 11 款 Agent（其余实验性）的思考、工具调用与审批气泡"
                 .to_string(),
             category: ModuleCategory::Ai,
-            icon: "sparkles".to_string(),
+            icon: "terminal".to_string(),
             default_enabled: false,
             requires_permissions: vec!["local-hooks".to_string()],
             phase: "Phase 2".to_string(),
@@ -1130,12 +1152,70 @@ impl Module for AiAgentHudModule {
                         let mut changed = !polled.is_empty();
                         let mut transient: Option<&'static str> = None;
 
+                        let tracked_windows: Vec<(String, SessionWindowHandle)> = {
+                            if let Ok(guard) = inner.lock() {
+                                guard
+                                    .session_windows
+                                    .iter()
+                                    .map(|(sid, handle)| (sid.clone(), *handle))
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            }
+                        };
+                        let dead_sids: Vec<String> = tracked_windows
+                            .into_iter()
+                            .filter(|(_, h)| {
+                                (h.hwnd != 0 && !hanbao_platform::is_window_alive(h.hwnd))
+                                    || (h.cli_pid != 0 && !hanbao_platform::is_process_alive(h.cli_pid))
+                            })
+                            .map(|(sid, _)| sid)
+                            .collect();
+
                         if let Ok(mut guard) = inner.lock() {
                             for ev in polled {
                                 if let Some(tr) = guard.apply_normalized_event(ev) {
                                     transient = Some(tr);
                                 }
                             }
+
+                            for dead_sid in dead_sids {
+                                if guard.sessions.remove(&dead_sid).is_some() {
+                                    changed = true;
+                                }
+                                guard.session_windows.remove(&dead_sid);
+                                guard.pending_tool_deadlines.remove(&dead_sid);
+                                let before_dead_apr = guard.pending_approvals.len();
+                                guard.pending_approvals.retain(|a| a.session_id != dead_sid);
+                                if guard.pending_approvals.len() != before_dead_apr {
+                                    changed = true;
+                                }
+                            }
+
+                            let expired_sids: Vec<(String, String, String)> = guard
+                                .pending_tool_deadlines
+                                .iter()
+                                .filter(|(_, (deadline, _, _))| now >= *deadline)
+                                .map(|(sid, (_, tool, summary))| (sid.clone(), tool.clone(), summary.clone()))
+                                .collect();
+                            for (sid, tool, summary) in expired_sids {
+                                guard.pending_tool_deadlines.remove(&sid);
+                                if let Some(sess) = guard.sessions.get_mut(&sid) {
+                                    if matches!(sess.phase, AgentPhase::ToolRunning | AgentPhase::Searching) {
+                                        sess.phase = AgentPhase::WaitingApproval;
+                                        sess.active_tool = Some(tool);
+                                        sess.active_tool_summary = if summary.is_empty() {
+                                            None
+                                        } else {
+                                            Some(summary)
+                                        };
+                                        sess.updated_at_ms = now;
+                                        changed = true;
+                                        transient = Some("notifying");
+                                    }
+                                }
+                            }
+
                             let before_apr = guard.pending_approvals.len();
                             guard.pending_approvals.retain(|a| a.expires_at_ms > now);
                             if guard.pending_approvals.len() != before_apr {
@@ -1160,6 +1240,7 @@ impl Module for AiAgentHudModule {
                             if guard.sessions.len() != before_sess {
                                 let remaining: Vec<String> = guard.sessions.keys().cloned().collect();
                                 guard.session_windows.retain(|k, _| remaining.contains(k));
+                                guard.pending_tool_deadlines.retain(|k, _| remaining.contains(k));
                                 changed = true;
                             }
                         }
@@ -1348,5 +1429,80 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(error_stop.phase, AgentPhase::Error);
+    }
+
+    #[test]
+    fn pending_tool_deadline_promotes_to_waiting_approval_unless_cleared() {
+        let mut state = InnerState::default();
+        let now = now_ms();
+        state.apply_normalized_event(NormalizedAgentEvent {
+            session_id: "agy-perm-1".to_string(),
+            agent: AgentKind::Agy,
+            title: None,
+            cwd: None,
+            phase: AgentPhase::ToolRunning,
+            thought: None,
+            tool_id: None,
+            tool_name: Some("run_command".to_string()),
+            tool_summary: Some("pytest > var_pytest_out.txt".to_string()),
+            tool_status: Some("running".to_string()),
+            pending_wait_ms: Some(2500),
+            timestamp_ms: now,
+        });
+        assert!(state.pending_tool_deadlines.contains_key("agy-perm-1"));
+
+        // Clearing via tool completion removes the deadline.
+        state.apply_normalized_event(NormalizedAgentEvent {
+            session_id: "agy-perm-1".to_string(),
+            agent: AgentKind::Agy,
+            title: None,
+            cwd: None,
+            phase: AgentPhase::Thinking,
+            thought: None,
+            tool_id: None,
+            tool_name: None,
+            tool_summary: None,
+            tool_status: Some("done".to_string()),
+            pending_wait_ms: None,
+            timestamp_ms: now + 100,
+        });
+        assert!(!state.pending_tool_deadlines.contains_key("agy-perm-1"));
+    }
+
+    #[test]
+    fn register_approval_is_non_blocking_and_sets_waiting_approval() {
+        struct NoopSink;
+        impl crate::registry::ModuleEventSink for NoopSink {
+            fn emit(&self, _event: hanbao_core::AppEvent) {}
+        }
+        let module = AiAgentHudModule::new(Some(std::env::temp_dir().join("hanbao-test-hud")));
+        let ctx = Arc::new(ModuleContext {
+            sink: Arc::new(NoopSink),
+            coordinator: Arc::new(Mutex::new(hanbao_core::PetSignalCoordinator::default())),
+            cooldowns: Arc::new(Mutex::new(hanbao_core::CooldownTracker::default())),
+            data_cache: Arc::new(Mutex::new(HashMap::new())),
+            storage: None,
+            history_db: None,
+        });
+        let runtime = BridgeRuntime {
+            inner: module.inner.clone(),
+            waiters: module.waiters.clone(),
+            ctx,
+        };
+        let res = runtime.register_approval(json!({
+            "agent": "claude_code",
+            "event_name": "PermissionRequest",
+            "raw": {
+                "session_id": "cc-sess-1",
+                "cwd": "E:\\repo",
+                "tool_name": "AskUserQuestion",
+                "tool_input": { "questions": [{ "question": "Pick one" }] }
+            }
+        }));
+        assert!(res.is_none());
+        let payload = module.current_payload();
+        assert!(payload.pending_approvals.is_empty());
+        assert_eq!(payload.sessions.len(), 1);
+        assert_eq!(payload.sessions[0].phase, AgentPhase::WaitingApproval);
     }
 }

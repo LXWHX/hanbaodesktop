@@ -70,7 +70,6 @@ const AMBIENT_FX_BLOCKED_MOODS = new Set([
 let menuOpen = false;
 let moduleData: Record<string, unknown> = {};
 let enabledModules = new Set<string>();
-let activeApprovalId: string | null = null;
 const AGENT_TERMINAL_REMINDER_MS = 90_000;
 const acknowledgedAgentAlerts = new Map<string, number>();
 let agentReminderExpiryTimer: number | null = null;
@@ -249,12 +248,6 @@ async function main() {
     }
   }
 
-  function cwdBasename(cwd?: string): string {
-    if (!cwd) return "";
-    const parts = cwd.split(/[\\/]+/).filter(Boolean);
-    return parts[parts.length - 1] ?? "";
-  }
-
   function renderAmbientBubble() {
     if (!petVisible || isPetSuppressedByDock() || menuOpen) {
       bubbleStackEl.hidden = true;
@@ -265,46 +258,11 @@ async function main() {
     const agentHud = enabledModules.has("ai-agent-hud")
       ? (moduleData["ai-agent-hud"] as AiAgentHudPayload | undefined)
       : undefined;
-    const pendingAprs = agentHud?.pending_approvals ?? [];
-    if (pendingAprs.length > 0 && agentHud?.auto_open_bubble !== false) {
-      let activeIdx = activeApprovalId
-        ? pendingAprs.findIndex((a) => a.approval_id === activeApprovalId)
-        : 0;
-      if (activeIdx < 0) activeIdx = 0;
-      const top = pendingAprs[activeIdx];
-      activeApprovalId = top.approval_id;
-
-      const matchedSess = (agentHud?.sessions ?? []).find(
-        (s) => s.session_id === top.session_id
-      );
-      const ctxLabel = cwdBasename(top.cwd) || matchedSess?.title || "";
-      const headRight =
-        pendingAprs.length > 1
-          ? `<span class="pet-approval-nav">
-               <button type="button" class="pet-approval-nav-btn" data-bubble-action="agent_apr_prev" title="上一条审批">‹</button>
-               <span>${activeIdx + 1}/${pendingAprs.length}</span>
-               <button type="button" class="pet-approval-nav-btn" data-bubble-action="agent_apr_next" title="下一条审批">›</button>
-             </span>`
-          : `<span>待审批</span>`;
-
-      bubbleStackEl.innerHTML = `
-        <div class="pet-approval-bubble" title="${escapeHtml(top.detail || top.summary)}">
-          <div class="pet-approval-head" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(top.session_id)}" title="点击切回窗口" style="cursor:pointer">
-            <span>${agentShortTag(top.agent)} · ${escapeHtml(top.tool_name)}</span>
-            ${headRight}
-          </div>
-          ${ctxLabel ? `<div class="pet-approval-ctx" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(top.session_id)}" title="点击切回窗口" style="cursor:pointer">${escapeHtml(ctxLabel)}</div>` : ""}
-          <div class="pet-approval-summary">${escapeHtml(top.summary)}</div>
-          <div class="pet-approval-actions">
-            <button type="button" class="pet-approval-btn is-deny" data-bubble-action="agent_deny" data-approval-id="${escapeHtml(top.approval_id)}">拒绝</button>
-            <button type="button" class="pet-approval-btn is-allow" data-bubble-action="agent_approve" data-approval-id="${escapeHtml(top.approval_id)}">允许</button>
-          </div>
-        </div>
-      `;
-      bubbleStackEl.hidden = false;
-      return;
-    }
-    activeApprovalId = null;
+    const isChoiceTool = (tool?: string | null) =>
+      tool === "ask_question" ||
+      tool === "askuserquestion" ||
+      tool === "ask_user_question" ||
+      tool === "request_user_input";
 
     if (!ambientBubbleEnabled || petIslandMode === "orbit") {
       bubbleStackEl.hidden = true;
@@ -340,11 +298,21 @@ async function main() {
         idx === shownWaiting.length - 1 && waitingSessions.length > shownWaiting.length
           ? ` +${waitingSessions.length - shownWaiting.length}`
           : "";
+      const kindLabel = isChoiceTool(sess.active_tool) ? "待选择" : "待确认";
       const tip = sess.active_tool_summary || sess.cwd || sess.title || sess.session_id;
       pills.push(
-        `<button type="button" class="pet-bubble is-warn is-alert" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(sess.session_id)}" title="${escapeHtml(`点击切回窗口 · ${tip}`)}">${icon("alert", 11)}<span>${escapeHtml(`${agentShortTag(sess.agent)} · 待选择`)}${suffix}</span></button>`
+        `<button type="button" class="pet-bubble is-warn is-alert" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(sess.session_id)}" title="${escapeHtml(`点击打开对应窗口 · ${tip}`)}">${icon("alert", 11)}<span>${escapeHtml(`${agentShortTag(sess.agent)} · ${kindLabel}`)}${suffix}</span></button>`
       );
     });
+
+    if (shownWaiting.length === 0 && (agentHud?.pending_approvals?.length ?? 0) > 0) {
+      const topApr = agentHud!.pending_approvals[0];
+      const kindLabel = isChoiceTool(topApr.tool_name) ? "待选择" : "待确认";
+      const tip = topApr.summary || topApr.cwd || topApr.session_id;
+      pills.push(
+        `<button type="button" class="pet-bubble is-warn is-alert" data-bubble-action="agent_focus_session" data-session-id="${escapeHtml(topApr.session_id)}" title="${escapeHtml(`点击打开对应窗口 · ${tip}`)}">${icon("alert", 11)}<span>${escapeHtml(`${agentShortTag(topApr.agent)} · ${kindLabel}`)}</span></button>`
+      );
+    }
 
     const remainSlots = Math.max(0, 3 - pills.length);
     const shownSessions = activeSessions.slice(0, remainSlots);
@@ -449,32 +417,7 @@ async function main() {
     if (!target) return;
     const action = target.dataset.bubbleAction;
     markActive();
-    if (action === "agent_apr_prev" || action === "agent_apr_next") {
-      const agentHud = enabledModules.has("ai-agent-hud")
-        ? (moduleData["ai-agent-hud"] as AiAgentHudPayload | undefined)
-        : undefined;
-      const list = agentHud?.pending_approvals ?? [];
-      if (list.length > 1) {
-        let idx = activeApprovalId
-          ? list.findIndex((a) => a.approval_id === activeApprovalId)
-          : 0;
-        if (idx < 0) idx = 0;
-        const nextIdx =
-          action === "agent_apr_prev"
-            ? (idx - 1 + list.length) % list.length
-            : (idx + 1) % list.length;
-        activeApprovalId = list[nextIdx].approval_id;
-        renderAmbientBubble();
-      }
-    } else if (action === "agent_approve" || action === "agent_deny") {
-      const approvalId = target.dataset.approvalId;
-      if (approvalId) {
-        void invoke("ai_agent_hud_action", {
-          action: action === "agent_approve" ? "approve" : "deny",
-          payload: { approval_id: approvalId },
-        });
-      }
-    } else if (action === "agent_focus_session") {
+    if (action === "agent_focus_session") {
       const sid = target.dataset.sessionId;
       if (sid) {
         void invoke("ai_agent_hud_action", {

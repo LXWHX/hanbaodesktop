@@ -20,6 +20,7 @@ pub struct NormalizedAgentEvent {
     pub tool_name: Option<String>,
     pub tool_summary: Option<String>,
     pub tool_status: Option<String>,
+    pub pending_wait_ms: Option<u64>,
     pub timestamp_ms: u64,
 }
 
@@ -91,16 +92,18 @@ impl PassiveLogTailer {
             &mut files,
         );
 
-        let agy_brain = home.join(".gemini").join("antigravity-cli").join("brain");
-        if let Ok(entries) = fs::read_dir(agy_brain) {
-            for entry in entries.flatten() {
-                let transcript = entry
-                    .path()
-                    .join(".system_generated")
-                    .join("logs")
-                    .join("transcript.jsonl");
-                if is_recent_file(&transcript, cutoff) {
-                    files.push((AgentKind::Agy, transcript));
+        for brain_name in ["antigravity-cli", "antigravity"] {
+            let agy_brain = home.join(".gemini").join(brain_name).join("brain");
+            if let Ok(entries) = fs::read_dir(agy_brain) {
+                for entry in entries.flatten() {
+                    let transcript = entry
+                        .path()
+                        .join(".system_generated")
+                        .join("logs")
+                        .join("transcript.jsonl");
+                    if is_recent_file(&transcript, cutoff) {
+                        files.push((AgentKind::Agy, transcript));
+                    }
                 }
             }
         }
@@ -126,7 +129,7 @@ impl PassiveLogTailer {
             if len <= start {
                 continue;
             }
-            let to_read = (len - start).min(256 * 1024) as usize;
+            let to_read = (len - start).min(1024 * 1024) as usize;
             let Ok(mut f) = File::open(&path) else {
                 continue;
             };
@@ -201,6 +204,215 @@ fn collect_recent_jsonl(
     }
 }
 
+fn unquote_agy_arg(val: &Value) -> Option<String> {
+    let raw = val.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
+        if let Ok(parsed) = serde_json::from_str::<String>(raw) {
+            let trimmed = parsed.trim().to_string();
+            return if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
+        let inner = raw.trim_matches('"').trim();
+        return if inner.is_empty() {
+            None
+        } else {
+            Some(inner.to_string())
+        };
+    }
+    Some(raw.to_string())
+}
+
+fn extract_agy_tool_summary(args: &Value) -> Option<String> {
+    for key in [
+        "CommandLine",
+        "command",
+        "Path",
+        "TargetFile",
+        "file_path",
+        "path",
+        "query",
+        "pattern",
+        "toolSummary",
+        "Description",
+    ] {
+        if let Some(s) = args.get(key).and_then(unquote_agy_arg) {
+            return Some(truncate_text(&s, 80));
+        }
+    }
+    if let Some(q_text) = args
+        .get("questions")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|q| q.get("question"))
+        .and_then(unquote_agy_arg)
+    {
+        return Some(truncate_text(&q_text, 80));
+    }
+    None
+}
+
+fn parse_agy_wait_ms(args: &Value) -> u64 {
+    let raw_ms = args
+        .get("WaitMsBeforeAsync")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| unquote_agy_arg(v).and_then(|s| s.parse::<u64>().ok()))
+        })
+        .unwrap_or(5_000);
+    raw_ms.clamp(2_000, 10_000)
+}
+
+fn is_agy_choice_tool(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "ask_question" | "askuserquestion" | "ask_user_question" | "request_user_input"
+    )
+}
+
+fn parse_agy_transcript_line(
+    sid: String,
+    kind: &str,
+    val: &Value,
+    ts: u64,
+) -> Option<NormalizedAgentEvent> {
+    if kind == "PLANNER_RESPONSE" {
+        if let Some(tool_calls) = val.get("tool_calls").and_then(|v| v.as_array()) {
+            if let Some(tc) = tool_calls
+                .iter()
+                .rev()
+                .find(|tc| {
+                    tc.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(is_agy_choice_tool)
+                        .unwrap_or(false)
+                })
+                .or_else(|| {
+                    tool_calls.iter().rev().find(|tc| {
+                        tc.get("name").and_then(|v| v.as_str()) != Some("update_steps")
+                    })
+                })
+                .or_else(|| tool_calls.last())
+            {
+                if let Some(tool_name) = tc.get("name").and_then(|v| v.as_str()) {
+                    let args = tc.get("args").unwrap_or(&Value::Null);
+                    let summary = extract_agy_tool_summary(args);
+                    let thought = val
+                        .get("thinking")
+                        .and_then(|v| v.as_str())
+                        .map(|s| truncate_text(s, 96))
+                        .filter(|s| !s.is_empty());
+
+                    if is_agy_choice_tool(tool_name) {
+                        return Some(NormalizedAgentEvent {
+                            session_id: sid,
+                            agent: AgentKind::Agy,
+                            title: None,
+                            cwd: None,
+                            phase: AgentPhase::WaitingApproval,
+                            thought,
+                            tool_id: None,
+                            tool_name: Some(tool_name.to_string()),
+                            tool_summary: summary,
+                            tool_status: Some("waiting".to_string()),
+                            pending_wait_ms: None,
+                            timestamp_ms: ts,
+                        });
+                    }
+
+                    let wait_ms = if tool_name.eq_ignore_ascii_case("run_command") {
+                        parse_agy_wait_ms(args) + 1_500
+                    } else {
+                        2_500
+                    };
+                    return Some(NormalizedAgentEvent {
+                        session_id: sid,
+                        agent: AgentKind::Agy,
+                        title: None,
+                        cwd: None,
+                        phase: classify_tool_phase(tool_name),
+                        thought,
+                        tool_id: None,
+                        tool_name: Some(tool_name.to_string()),
+                        tool_summary: summary,
+                        tool_status: Some("running".to_string()),
+                        pending_wait_ms: Some(wait_ms),
+                        timestamp_ms: ts,
+                    });
+                }
+            }
+        }
+        if let Some(thought) = val
+            .get("thinking")
+            .and_then(|v| v.as_str())
+            .map(|s| truncate_text(s, 96))
+            .filter(|s| !s.is_empty())
+        {
+            return Some(NormalizedAgentEvent {
+                session_id: sid,
+                agent: AgentKind::Agy,
+                title: None,
+                cwd: None,
+                phase: AgentPhase::Thinking,
+                thought: Some(thought),
+                tool_id: None,
+                tool_name: None,
+                tool_summary: None,
+                tool_status: None,
+                pending_wait_ms: None,
+                timestamp_ms: ts,
+            });
+        }
+        return None;
+    }
+
+    if kind == "GENERIC" {
+        let status = val.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status.eq_ignore_ascii_case("DONE") || status.eq_ignore_ascii_case("RUNNING") {
+            return Some(NormalizedAgentEvent {
+                session_id: sid,
+                agent: AgentKind::Agy,
+                title: None,
+                cwd: None,
+                phase: AgentPhase::Thinking,
+                thought: None,
+                tool_id: None,
+                tool_name: None,
+                tool_summary: None,
+                tool_status: Some("done".to_string()),
+                pending_wait_ms: None,
+                timestamp_ms: ts,
+            });
+        }
+        return None;
+    }
+
+    if kind == "ERROR_MESSAGE" {
+        let err_msg = val
+            .get("error")
+            .and_then(|v| v.as_str())
+            .map(|s| truncate_text(s, 96))
+            .filter(|s| !s.is_empty());
+        return Some(NormalizedAgentEvent {
+            session_id: sid,
+            agent: AgentKind::Agy,
+            title: None,
+            cwd: None,
+            phase: AgentPhase::Error,
+            thought: err_msg,
+            tool_id: None,
+            tool_name: None,
+            tool_summary: None,
+            tool_status: Some("error".to_string()),
+            pending_wait_ms: None,
+            timestamp_ms: ts,
+        });
+    }
+
+    None
+}
+
 fn parse_transcript_line(
     agent: AgentKind,
     fallback_sid: &str,
@@ -220,6 +432,12 @@ fn parse_transcript_line(
         .or_else(|| val.get("event"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
+
+    if agent == AgentKind::Agy {
+        if let Some(ev) = parse_agy_transcript_line(sid.clone(), kind, val, ts) {
+            return Some(ev);
+        }
+    }
 
     // Generic Codex / transcript shapes
     if let Some(tool_name) = val
@@ -243,6 +461,7 @@ fn parse_transcript_line(
                     .and_then(|v| v.as_str())
                     .map(|s| truncate_text(s, 72)),
                 tool_status: Some("running".to_string()),
+                pending_wait_ms: None,
                 timestamp_ms: ts,
             });
         }
@@ -264,6 +483,7 @@ fn parse_transcript_line(
             tool_name: None,
             tool_summary: None,
             tool_status: None,
+            pending_wait_ms: None,
             timestamp_ms: ts,
         });
     }
@@ -280,9 +500,65 @@ fn parse_transcript_line(
             tool_name: None,
             tool_summary: None,
             tool_status: Some("done".to_string()),
+            pending_wait_ms: None,
             timestamp_ms: ts,
         });
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_agy_planner_response_run_command_and_read_file_with_wait_deadlines() {
+        let cmd_line = json!({
+            "step_index": 6,
+            "type": "PLANNER_RESPONSE",
+            "thinking": "Running pytest",
+            "tool_calls": [{
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "\"python -m pytest tests/ > var_pytest_out.txt\"",
+                    "WaitMsBeforeAsync": "\"10000\""
+                }
+            }]
+        });
+        let ev_cmd = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &cmd_line).unwrap();
+        assert_eq!(ev_cmd.phase, AgentPhase::ToolRunning);
+        assert_eq!(ev_cmd.tool_name.as_deref(), Some("run_command"));
+        assert_eq!(
+            ev_cmd.tool_summary.as_deref(),
+            Some("python -m pytest tests/ > var_pytest_out.txt")
+        );
+        assert_eq!(ev_cmd.pending_wait_ms, Some(11_500));
+
+        let read_line = json!({
+            "step_index": 8,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "read_file",
+                "args": {
+                    "Path": "\"E:\\\\outside\\\\secret.txt\""
+                }
+            }]
+        });
+        let ev_read = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &read_line).unwrap();
+        assert_eq!(ev_read.phase, AgentPhase::Searching);
+        assert_eq!(ev_read.tool_name.as_deref(), Some("read_file"));
+        assert_eq!(ev_read.pending_wait_ms, Some(2_500));
+
+        let done_line = json!({
+            "step_index": 9,
+            "type": "GENERIC",
+            "status": "DONE"
+        });
+        let ev_done = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &done_line).unwrap();
+        assert_eq!(ev_done.phase, AgentPhase::Thinking);
+        assert_eq!(ev_done.tool_status.as_deref(), Some("done"));
+        assert_eq!(ev_done.pending_wait_ms, None);
+    }
 }

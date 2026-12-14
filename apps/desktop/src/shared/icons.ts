@@ -64,7 +64,8 @@ export type IconName =
   | "network"
   | "wallet"
   | "flag"
-  | "book";
+  | "book"
+  | "terminal";
 
 const ICON_PATHS: Record<IconName, string> = {
   cpu: `<rect x="6" y="6" width="12" height="12" rx="1"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>`,
@@ -133,6 +134,7 @@ const ICON_PATHS: Record<IconName, string> = {
   wallet: `<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M16 12h5.5M17.5 12h.01M6 5.5l9-2.5 2 2.5"/>`,
   flag: `<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>`,
   book: `<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>`,
+  terminal: `<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7.5 10 10.5 12.5 7.5 15"/><line x1="12.5" y1="15" x2="16.5" y2="15"/>`,
 };
 
 export function icon(name: IconName, size = 14, className = ""): string {

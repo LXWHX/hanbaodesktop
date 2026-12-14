@@ -19,7 +19,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, GetExitCodeProcess, OpenProcess,
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -959,6 +959,54 @@ fn ancestor_pids(start_pid: u32) -> Vec<u32> {
     chain
 }
 
+const STILL_ACTIVE_EXIT_CODE: u32 = 259;
+
+pub fn is_window_alive(hwnd_raw: u64) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_raw as usize as *mut core::ffi::c_void);
+    unsafe { IsWindow(hwnd).as_bool() }
+}
+
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code).is_ok();
+        let _ = CloseHandle(handle);
+        ok && code == STILL_ACTIVE_EXIT_CODE
+    }
+}
+
+pub fn find_cli_ancestor_pid(caller_pid: u32) -> Option<u32> {
+    let ancestors = ancestor_pids(caller_pid);
+    for (idx, &pid) in ancestors.iter().enumerate() {
+        if idx == 0 {
+            continue;
+        }
+        let lower_proc = process_name_from_pid(pid)
+            .map(|n| n.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            lower_proc.as_str(),
+            "explorer.exe" | "services.exe" | "svchost.exe" | "wininit.exe"
+        ) {
+            continue;
+        }
+        if lower_proc == "cmd.exe" && idx + 1 < ancestors.len() {
+            continue;
+        }
+        return Some(pid);
+    }
+    None
+}
+
 fn cwd_basename_lower(cwd: &str) -> Option<String> {
     let trimmed = cwd.trim().trim_end_matches(['\\', '/']);
     let base = trimmed
@@ -967,6 +1015,47 @@ fn cwd_basename_lower(cwd: &str) -> Option<String> {
         .map(str::trim)
         .filter(|s| s.chars().count() >= 2)?;
     Some(base.to_ascii_lowercase())
+}
+
+fn is_cli_agent(agent: &str) -> bool {
+    matches!(
+        agent.trim().to_ascii_lowercase().as_str(),
+        "agy" | "claude_code" | "codex" | "opencode" | "gemini_cli" | "qwen_code" | "deepseek_harness"
+    )
+}
+
+fn is_terminal_host(lower_proc: &str) -> bool {
+    matches!(
+        lower_proc,
+        "windowsterminal.exe"
+            | "pwsh.exe"
+            | "powershell.exe"
+            | "cmd.exe"
+            | "conhost.exe"
+            | "wezterm-gui.exe"
+            | "alacritty.exe"
+            | "mintty.exe"
+            | "warp.exe"
+            | "tabby.exe"
+            | "hyper.exe"
+    )
+}
+
+fn title_matches_specific_agent(lower_title: &str, agent: &str) -> bool {
+    match agent.trim().to_ascii_lowercase().as_str() {
+        "agy" => lower_title.contains("agy") || lower_title.contains("antigravity"),
+        "claude_code" => lower_title.contains("claude"),
+        "codex" => lower_title.contains("codex"),
+        "opencode" => lower_title.contains("opencode"),
+        "gemini_cli" => lower_title.contains("gemini"),
+        "qwen_code" => lower_title.contains("qwen"),
+        "workbuddy" => lower_title.contains("workbuddy"),
+        "codebuddy" => lower_title.contains("codebuddy"),
+        "cursor" => lower_title.contains("cursor"),
+        "trae" => lower_title.contains("trae"),
+        "deepseek_harness" => lower_title.contains("dsh") || lower_title.contains("deepseek"),
+        _ => false,
+    }
 }
 
 fn score_window_match(
@@ -983,7 +1072,7 @@ fn score_window_match(
     let cwd_base = cwd_hint.and_then(cwd_basename_lower);
     if let Some(ref base) = cwd_base {
         if lower_title.contains(base.as_str()) {
-            score += 60;
+            score += 55;
         }
     }
 
@@ -993,7 +1082,7 @@ fn score_window_match(
     {
         let th_lower = th.to_ascii_lowercase();
         if cwd_base.as_deref() != Some(th_lower.as_str()) && lower_title.contains(th_lower.as_str()) {
-            score += 40;
+            score += 35;
         }
     }
 
@@ -1007,48 +1096,43 @@ fn score_window_match(
         if dedicated_match {
             score += 50;
         }
+        if title_matches_specific_agent(&lower_title, agent) {
+            score += 70;
+        } else if [
+            "agy",
+            "antigravity",
+            "claude",
+            "codex",
+            "opencode",
+            "gemini",
+            "qwen",
+            "codebuddy",
+            "workbuddy",
+            "cursor",
+            "trae",
+            "dsh",
+        ]
+        .iter()
+        .any(|kw| lower_title.contains(kw))
+        {
+            score += 15;
+        }
+
+        if is_cli_agent(agent) && is_terminal_host(&lower_proc) {
+            score += 40;
+        }
     }
 
-    let has_agent_kw = [
-        "agy",
-        "antigravity",
-        "claude",
-        "codex",
-        "opencode",
-        "gemini",
-        "qwen",
-        "codebuddy",
-        "workbuddy",
-        "cursor",
-        "trae",
-        "dsh",
-    ]
-    .iter()
-    .any(|kw| lower_title.contains(kw));
-    if has_agent_kw {
-        score += 30;
-    }
-
-    let known_host = matches!(
-        lower_proc.as_str(),
-        "windowsterminal.exe"
-            | "pwsh.exe"
-            | "powershell.exe"
-            | "cmd.exe"
-            | "conhost.exe"
-            | "wezterm-gui.exe"
-            | "alacritty.exe"
-            | "mintty.exe"
-            | "warp.exe"
-            | "tabby.exe"
-            | "hyper.exe"
-            | "code.exe"
-            | "code - insiders.exe"
-            | "cursor.exe"
-            | "trae.exe"
-            | "workbuddy.exe"
-            | "antigravity.exe"
-    );
+    let known_host = is_terminal_host(&lower_proc)
+        || matches!(
+            lower_proc.as_str(),
+            "code.exe"
+                | "code - insiders.exe"
+                | "cursor.exe"
+                | "trae.exe"
+                | "workbuddy.exe"
+                | "antigravity.exe"
+        );
     if known_host {
         score += 20;
     }
@@ -1061,10 +1145,14 @@ fn pick_best_window<'a>(
     cwd_hint: Option<&str>,
     title_hint: Option<&str>,
     agent_hint: Option<&str>,
+    fg_hwnd: u64,
 ) -> Option<&'a VisibleAppWindow> {
     let mut best: Option<(&VisibleAppWindow, i32)> = None;
     for &win in candidates {
-        let score = score_window_match(&win.title, &win.proc_name, cwd_hint, title_hint, agent_hint);
+        let mut score = score_window_match(&win.title, &win.proc_name, cwd_hint, title_hint, agent_hint);
+        if fg_hwnd != 0 && win.hwnd == fg_hwnd {
+            score += 45;
+        }
         match best {
             None => best = Some((win, score)),
             Some((_, best_score)) if score > best_score => best = Some((win, score)),
@@ -1087,6 +1175,7 @@ pub fn find_window_for_caller_pid(
         return None;
     }
     let windows = enumerate_visible_app_windows();
+    let fg_hwnd = unsafe { GetForegroundWindow().0 as usize as u64 };
     for anc_pid in ancestors {
         let matches: Vec<&VisibleAppWindow> =
             windows.iter().filter(|w| w.pid == anc_pid).collect();
@@ -1094,7 +1183,7 @@ pub fn find_window_for_caller_pid(
             return Some((matches[0].hwnd, matches[0].pid));
         }
         if matches.len() > 1 {
-            if let Some(best) = pick_best_window(&matches, cwd_hint, title_hint, agent_hint) {
+            if let Some(best) = pick_best_window(&matches, cwd_hint, title_hint, agent_hint, fg_hwnd) {
                 return Some((best.hwnd, best.pid));
             }
         }
@@ -1164,19 +1253,24 @@ pub fn focus_agent_window(
     }
 
     let windows = enumerate_visible_app_windows();
+    let fg_hwnd = unsafe { GetForegroundWindow().0 as usize as u64 };
     if let Some(pid) = saved_pid.filter(|&p| p != 0) {
         let pid_matches: Vec<&VisibleAppWindow> =
             windows.iter().filter(|w| w.pid == pid).collect();
-        if let Some(best) = pick_best_window(&pid_matches, cwd, title, Some(agent_id)) {
+        if let Some(best) = pick_best_window(&pid_matches, cwd, title, Some(agent_id), fg_hwnd) {
             let hwnd = HWND(best.hwnd as usize as *mut core::ffi::c_void);
             return bring_window_to_foreground(hwnd);
         }
     }
 
+    let cli = is_cli_agent(agent_id);
     let mut best: Option<(&VisibleAppWindow, i32)> = None;
     for win in &windows {
+        if cli && is_browser_process(&win.proc_name) {
+            continue;
+        }
         let score = score_window_match(&win.title, &win.proc_name, cwd, title, Some(agent_id));
-        if score >= 30 {
+        if score >= 50 {
             match best {
                 None => best = Some((win, score)),
                 Some((_, best_score)) if score > best_score => best = Some((win, score)),
@@ -1287,9 +1381,17 @@ mod tests {
             Some("hanbaodesktop"),
             Some("agy"),
         );
+        let browser_same_repo = score_window_match(
+            "hanbaodesktop — Antigravity Docs",
+            "msedge.exe",
+            Some(r"E:\个人网站\hanbaodesktop"),
+            Some("hanbaodesktop"),
+            Some("agy"),
+        );
         assert!(wt_match > wt_other);
-        assert!(wt_match >= 90);
-        assert_eq!(wt_other, 20);
+        assert!(wt_match > browser_same_repo);
+        assert!(wt_match >= 160);
+        assert_eq!(wt_other, 60);
 
         let cursor_score = score_window_match(
             "notes.md - Cursor",
@@ -1298,6 +1400,6 @@ mod tests {
             None,
             Some("cursor"),
         );
-        assert!(cursor_score >= 100);
+        assert!(cursor_score >= 120);
     }
 }

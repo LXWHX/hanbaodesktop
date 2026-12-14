@@ -999,7 +999,21 @@ pub fn find_cli_ancestor_pid(caller_pid: u32) -> Option<u32> {
         ) {
             continue;
         }
-        if lower_proc == "cmd.exe" && idx + 1 < ancestors.len() {
+        // Hook runners (sh/bash/cmd/powershell/...) exit as soon as the hook
+        // finishes; tracking them as the "CLI process" made the liveness check
+        // drop the session while the agent was still thinking (capsule flicker).
+        if matches!(
+            lower_proc.as_str(),
+            "cmd.exe"
+                | "sh.exe"
+                | "bash.exe"
+                | "env.exe"
+                | "wsl.exe"
+                | "conhost.exe"
+                | "powershell.exe"
+                | "pwsh.exe"
+                | "curl.exe"
+        ) {
             continue;
         }
         return Some(pid);

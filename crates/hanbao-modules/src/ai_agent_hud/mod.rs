@@ -1139,6 +1139,9 @@ impl Module for AiAgentHudModule {
             let _ = tailer.poll_new_events(); // Initialize offsets without replaying old logs
 
             let mut ticker = tokio::time::interval(Duration::from_secs(2));
+            // A session is only dropped after being seen dead on two consecutive ticks,
+            // so a momentarily unreadable process/window never makes the capsule flicker.
+            let mut suspected_dead: std::collections::HashSet<String> = std::collections::HashSet::new();
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
@@ -1163,7 +1166,7 @@ impl Module for AiAgentHudModule {
                                 Vec::new()
                             }
                         };
-                        let dead_sids: Vec<String> = tracked_windows
+                        let dead_now: Vec<String> = tracked_windows
                             .into_iter()
                             .filter(|(_, h)| {
                                 (h.hwnd != 0 && !hanbao_platform::is_window_alive(h.hwnd))
@@ -1171,6 +1174,12 @@ impl Module for AiAgentHudModule {
                             })
                             .map(|(sid, _)| sid)
                             .collect();
+                        let dead_sids: Vec<String> = dead_now
+                            .iter()
+                            .filter(|s| suspected_dead.contains(*s))
+                            .cloned()
+                            .collect();
+                        suspected_dead = dead_now.into_iter().collect();
 
                         if let Ok(mut guard) = inner.lock() {
                             for ev in polled {

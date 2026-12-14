@@ -22,6 +22,6 @@ pub use events::{
     OnboardingProgress, PetForm, PomodoroFocusPayload, ProcMetricDto, ShelfEntryDto,
     SysinfoPayload, UpdateStateKind, UpdateStatusDto, WeatherDayDto, WeatherHourDto,
     WeatherPayload, WirelessBatteryDevice, WirelessBatteryPayload, WordBookMetaDto,
-    WordCardItemDto, WordCardsPayload, WordCardsQuizOptionDto,
+    WordCardIntervalPreviewDto, WordCardItemDto, WordCardsPayload, WordCardsQuizOptionDto,
 };
 pub use pet_map::{CooldownTracker, PetMapperInput, PetSignalCoordinator, PetStateMapper};

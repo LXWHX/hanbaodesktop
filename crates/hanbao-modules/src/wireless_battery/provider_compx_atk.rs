@@ -49,6 +49,10 @@ const COMPX_PRODUCTS: &[CompxProduct] = &[
     CompxProduct { vid: 0x373B, pid: 0x101A, name: "ATK X1 Pro", kind: "mouse", canonical_key: None },
     CompxProduct { vid: 0x373B, pid: 0x101B, name: "ATK Fire X 8K", kind: "mouse", canonical_key: None },
     CompxProduct { vid: 0x373B, pid: 0x1273, name: "VXE R1 Pro Max", kind: "mouse", canonical_key: Some("compx:3554f58a") },
+    CompxProduct { vid: 0x373B, pid: 0x1278, name: "ATK 8K 2.4G", kind: "mouse", canonical_key: None },
+    CompxProduct { vid: 0x373B, pid: 0x12E9, name: "ATK A9 Mini+", kind: "mouse", canonical_key: None },
+    CompxProduct { vid: 0x258A, pid: 0x01BB, name: "2.4G 键盘接收器", kind: "keyboard", canonical_key: None },
+    CompxProduct { vid: 0x258A, pid: 0x024F, name: "VGN V98 Pro V3", kind: "keyboard", canonical_key: None },
     // Pulsar / Lamzu / Hitscan / Scyrox / Zaopin / Teevolution / Redragon / Cougar / G-Wolves / HECATE / Corsair
     CompxProduct { vid: 0x3554, pid: 0xF5F7, name: "Scyrox 8K", kind: "mouse", canonical_key: None },
     CompxProduct { vid: 0x3554, pid: 0xF5F6, name: "Scyrox (wired)", kind: "mouse", canonical_key: None },

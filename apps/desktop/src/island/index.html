@@ -1119,24 +1119,26 @@
 
     .wc-srs-bar {
       display: grid;
-      grid-template-columns: 1fr 1fr 1.15fr auto;
-      gap: 8px;
+      grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+      gap: 6px;
       margin-top: auto;
       flex-shrink: 0;
     }
 
     .wc-srs-btn {
       display: inline-flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      padding: 9px 10px;
+      gap: 1px;
+      padding: 6px 6px;
       border-radius: 6px;
       border: 1px solid var(--np-border-strong);
       background: var(--np-bg-panel);
       color: var(--np-ink);
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
+      line-height: 1.15;
       cursor: pointer;
       transition: transform 90ms var(--ease-out), border-color 120ms var(--ease-out), background 120ms var(--ease-out);
     }
@@ -1185,6 +1187,18 @@
       border-color: #10B981;
       background: #10B981;
       color: #06281E;
+    }
+
+    .wc-btn-easy {
+      border-color: rgba(37, 99, 235, 0.45);
+      background: rgba(37, 99, 235, 0.10);
+      color: #1D4ED8;
+    }
+    html.np-console .wc-btn-easy,
+    :root[data-np-theme="console"] .wc-btn-easy {
+      color: #60A5FA;
+      border-color: rgba(96, 165, 250, 0.45);
+      background: rgba(96, 165, 250, 0.14);
     }
 
     .wc-quiz-grid {

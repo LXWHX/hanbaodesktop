@@ -1,4 +1,5 @@
 mod commands;
+pub mod mcp;
 mod state;
 mod tray;
 mod updater;
@@ -125,6 +126,9 @@ pub fn run() {
             commands::shelf_open_item,
             commands::shelf_reveal_item,
             commands::shelf_clear_all,
+            commands::clipboard_ocr_item,
+            commands::shelf_smart_read,
+            commands::shelf_batch_tool,
             commands::pomodoro_action,
             commands::health_action,
             commands::update_general_settings,
@@ -157,6 +161,7 @@ pub fn run() {
             commands::ai_quota_reorder_accounts,
             commands::ai_quota_select_account,
             commands::ai_agent_hud_action,
+            commands::mcp_get_client_config,
             commands::live_pay_action,
             commands::input_status_action,
             commands::word_cards_action,
@@ -240,6 +245,9 @@ pub fn run() {
                     }
                 });
             }
+
+            // Start local MCP bridge if enabled in config
+            app_state.sync_mcp_bridge();
 
             // Setup system tray
             tray::setup_tray(&handle, app_state.clone())?;
@@ -420,6 +428,9 @@ pub fn run() {
                 if let Some(hk) = slot.take() {
                     hk.unregister();
                 }
+            }
+            if let Ok(mut slot) = state_cleanup.mcp_bridge.lock() {
+                *slot = None;
             }
             state_cleanup.persist_config();
             state_cleanup.persist_runtime();

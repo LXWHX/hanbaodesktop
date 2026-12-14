@@ -1,8 +1,8 @@
 use crate::registry::{BoxModuleFuture, Module, ModuleContext};
 use chrono::{Duration as ChronoDuration, Local};
 use hanbao_core::{
-    ModuleCategory, ModuleManifest, WordBookMetaDto, WordCardItemDto, WordCardsPayload,
-    WordCardsQuizOptionDto,
+    ModuleCategory, ModuleManifest, WordBookMetaDto, WordCardIntervalPreviewDto, WordCardItemDto,
+    WordCardsPayload, WordCardsQuizOptionDto,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -12,8 +12,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-const SRS_INTERVALS: [u64; 8] = [0, 300, 1800, 43200, 86400, 259200, 604800, 1296000];
 const MAX_MISTAKES_PER_LANG: usize = 100;
+
+// FSRS-5 default parameters (reference: open-spaced-repetition/rs-fsrs, MIT License)
+const FSRS5_W: [f64; 19] = [
+    0.4072, 1.1829, 3.1262, 15.4722, 7.2102, 0.5316, 1.0651, 0.0589, 1.5060, 0.1544, 1.0070,
+    1.9395, 0.1100, 0.2960, 2.2698, 0.2315, 2.9898, 0.5165, 0.6621,
+];
+const REQUEST_RETENTION: f64 = 0.90;
+const FSRS_DECAY: f64 = -0.5;
+// (0.9^(1 / -0.5)) - 1 = 19 / 81
+const FSRS_FACTOR: f64 = 19.0 / 81.0;
+const LEARNING_STEPS_SEC: [u64; 2] = [60, 600];
+const RELEARNING_STEPS_SEC: [u64; 1] = [600];
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -64,25 +75,120 @@ struct FallbackWord {
 }
 
 const FALLBACK_EN: &[FallbackWord] = &[
-    FallbackWord { id: "en-cet-00001", w: "resilient", p: "/rɪˈzɪliənt/", k: "", ro: "", m: "adj. 有韧性的；能迅速恢复的", e: "A resilient system recovers quickly after failure." },
-    FallbackWord { id: "en-cet-00002", w: "pragmatic", p: "/præɡˈmætɪk/", k: "", ro: "", m: "adj. 务实的；实用主义的", e: "We took a pragmatic approach to ship on time." },
-    FallbackWord { id: "en-cet-00003", w: "ephemeral", p: "/ɪˈfemərəl/", k: "", ro: "", m: "adj. 短暂的；瞬息的", e: "Ephemeral notifications fade out cleanly." },
-    FallbackWord { id: "en-cet-00004", w: "ubiquitous", p: "/juːˈbɪkwɪtəs/", k: "", ro: "", m: "adj. 无处不在的；普遍存在的", e: "Smart devices have become ubiquitous." },
-    FallbackWord { id: "en-cet-00005", w: "concise", p: "/kənˈsaɪs/", k: "", ro: "", m: "adj. 简明扼要的", e: "Keep commit messages concise." },
-    FallbackWord { id: "en-cet-00006", w: "iterate", p: "/ˈɪtəreɪt/", k: "", ro: "", m: "v. 迭代；反复改进", e: "Teams iterate rapidly on feedback." },
+    FallbackWord {
+        id: "en-cet-00001",
+        w: "resilient",
+        p: "/rɪˈzɪliənt/",
+        k: "",
+        ro: "",
+        m: "adj. 有韧性的；能迅速恢复的",
+        e: "A resilient system recovers quickly after failure.",
+    },
+    FallbackWord {
+        id: "en-cet-00002",
+        w: "pragmatic",
+        p: "/præɡˈmætɪk/",
+        k: "",
+        ro: "",
+        m: "adj. 务实的；实用主义的",
+        e: "We took a pragmatic approach to ship on time.",
+    },
+    FallbackWord {
+        id: "en-cet-00003",
+        w: "ephemeral",
+        p: "/ɪˈfemərəl/",
+        k: "",
+        ro: "",
+        m: "adj. 短暂的；瞬息的",
+        e: "Ephemeral notifications fade out cleanly.",
+    },
+    FallbackWord {
+        id: "en-cet-00004",
+        w: "ubiquitous",
+        p: "/juːˈbɪkwɪtəs/",
+        k: "",
+        ro: "",
+        m: "adj. 无处不在的；普遍存在的",
+        e: "Smart devices have become ubiquitous.",
+    },
+    FallbackWord {
+        id: "en-cet-00005",
+        w: "concise",
+        p: "/kənˈsaɪs/",
+        k: "",
+        ro: "",
+        m: "adj. 简明扼要的",
+        e: "Keep commit messages concise.",
+    },
+    FallbackWord {
+        id: "en-cet-00006",
+        w: "iterate",
+        p: "/ˈɪtəreɪt/",
+        k: "",
+        ro: "",
+        m: "v. 迭代；反复改进",
+        e: "Teams iterate rapidly on feedback.",
+    },
 ];
 
 const FALLBACK_JA: &[FallbackWord] = &[
-    FallbackWord { id: "ja-n5-00001", w: "習慣", p: "", k: "しゅうかん", ro: "shuukan", m: "n. 习惯", e: "毎日単語を覚える習慣をつける。" },
-    FallbackWord { id: "ja-n5-00002", w: "集中", p: "", k: "しゅうちゅう", ro: "shuuchuu", m: "n./v. 集中；专注", e: "仕事に集中する。" },
-    FallbackWord { id: "ja-n5-00003", w: "休憩", p: "", k: "きゅうけい", ro: "kyuukei", m: "n./v. 休息；歇息", e: "少し休憩しましょう。" },
-    FallbackWord { id: "ja-n5-00004", w: "確認", p: "", k: "かくにん", ro: "kakunin", m: "n./v. 确认；核实", e: "設定内容をもう一度確認する。" },
-    FallbackWord { id: "ja-n5-00005", w: "天気", p: "", k: "てんき", ro: "tenki", m: "n. 天气", e: "今日はいい天気ですね。" },
-    FallbackWord { id: "ja-n5-00006", w: "約束", p: "", k: "やくそく", ro: "yakusoku", m: "n./v. 约定；承诺", e: "友達との約束を守る。" },
+    FallbackWord {
+        id: "ja-n5-00001",
+        w: "習慣",
+        p: "",
+        k: "しゅうかん",
+        ro: "shuukan",
+        m: "[名] 习惯",
+        e: "毎日単語を覚える習慣をつける。",
+    },
+    FallbackWord {
+        id: "ja-n5-00002",
+        w: "集中",
+        p: "",
+        k: "しゅうちゅう",
+        ro: "shuuchuu",
+        m: "[名·自3] 集中；专注",
+        e: "仕事に集中する。",
+    },
+    FallbackWord {
+        id: "ja-n5-00003",
+        w: "休憩",
+        p: "",
+        k: "きゅうけい",
+        ro: "kyuukei",
+        m: "[名·自3] 休息；歇息",
+        e: "少し休憩しましょう。",
+    },
+    FallbackWord {
+        id: "ja-n5-00004",
+        w: "確認",
+        p: "",
+        k: "かくにん",
+        ro: "kakunin",
+        m: "[名·他3] 确认；核实",
+        e: "設定内容をもう一度確認する。",
+    },
+    FallbackWord {
+        id: "ja-n5-00005",
+        w: "天気",
+        p: "",
+        k: "てんき",
+        ro: "tenki",
+        m: "[名] 天气",
+        e: "今日はいい天気ですね。",
+    },
+    FallbackWord {
+        id: "ja-n5-00006",
+        w: "約束",
+        p: "",
+        k: "やくそく",
+        ro: "yakusoku",
+        m: "[名·他3] 约定；承诺",
+        e: "友達との約束を守る。",
+    },
 ];
 
 fn book_meta_defs(lang: &str) -> &'static [(&'static str, &'static str, &'static str)] {
-    // (book_id, display_name, resource_key_and_id_prefix)
     if lang == "ja" {
         &[
             ("kana", "五十音", "ja_kana"),
@@ -157,6 +263,7 @@ pub struct WordCardsSettings {
     pub hide_furigana: bool,
     pub voice_accent: String,
     pub daily_goal: u32,
+    pub study_queue: String,
     pub show_in_capsule: bool,
     pub capsule_rotate_secs: u32,
 }
@@ -172,6 +279,7 @@ impl Default for WordCardsSettings {
             hide_furigana: false,
             voice_accent: "us".to_string(),
             daily_goal: 20,
+            study_queue: "mixed".to_string(),
             show_in_capsule: true,
             capsule_rotate_secs: 30,
         }
@@ -234,10 +342,48 @@ impl WordCardsSettings {
         if !matches!(self.voice_accent.as_str(), "us" | "uk") {
             self.voice_accent = "us".to_string();
         }
+        if !matches!(self.study_queue.as_str(), "mixed" | "review" | "new") {
+            self.study_queue = "mixed".to_string();
+        }
         self.daily_goal = self.daily_goal.clamp(5, 200);
         if self.capsule_rotate_secs > 0 {
             self.capsule_rotate_secs = self.capsule_rotate_secs.clamp(10, 300);
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum CardState {
+    #[default]
+    New,
+    Learning,
+    Review,
+    Relearning,
+}
+
+impl CardState {
+    fn as_str(self) -> &'static str {
+        match self {
+            CardState::New => "new",
+            CardState::Learning => "learning",
+            CardState::Review => "review",
+            CardState::Relearning => "relearning",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rating {
+    Again = 1,
+    Hard = 2,
+    Good = 3,
+    Easy = 4,
+}
+
+impl Rating {
+    fn grade(self) -> f64 {
+        (self as u8) as f64
     }
 }
 
@@ -247,6 +393,13 @@ struct SrsRecord {
     lv: u8,
     due_sec: u64,
     err: u32,
+    state: CardState,
+    stability: f64,
+    difficulty: f64,
+    reps: u32,
+    lapses: u32,
+    last_review_sec: u64,
+    step: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -268,6 +421,8 @@ struct CustomWordEntry {
 struct WordCardsPersisted {
     learned_day_key: String,
     learned_today: u32,
+    new_today_ids: Vec<String>,
+    reviewed_today_ids: Vec<String>,
     streak_days: u32,
     last_streak_day: String,
     srs: HashMap<String, SrsRecord>,
@@ -275,6 +430,291 @@ struct WordCardsPersisted {
     mistakes_ja: Vec<String>,
     custom_words: Vec<CustomWordEntry>,
     current_word_by_book: HashMap<String, String>,
+}
+
+fn fsrs_init_stability(rating: Rating) -> f64 {
+    FSRS5_W[(rating as usize) - 1].max(0.1)
+}
+
+fn fsrs_init_difficulty(rating: Rating) -> f64 {
+    let g = rating.grade();
+    (FSRS5_W[4] - (FSRS5_W[5] * (g - 1.0)).exp() + 1.0).clamp(1.0, 10.0)
+}
+
+fn fsrs_forgetting_curve(elapsed_days: f64, stability: f64) -> f64 {
+    (1.0 + FSRS_FACTOR * elapsed_days.max(0.0) / stability.max(0.1)).powf(FSRS_DECAY)
+}
+
+fn fsrs_next_interval_days(stability: f64) -> u64 {
+    let days = (stability / FSRS_FACTOR) * (REQUEST_RETENTION.powf(1.0 / FSRS_DECAY) - 1.0);
+    days.round().clamp(1.0, 36500.0) as u64
+}
+
+fn fsrs_next_difficulty(d: f64, rating: Rating) -> f64 {
+    let delta_d = -FSRS5_W[6] * (rating.grade() - 3.0);
+    let linear_damped = d + delta_d * (10.0 - d) / 9.0;
+    let d4 = fsrs_init_difficulty(Rating::Easy);
+    let mean_reverted = FSRS5_W[7] * d4 + (1.0 - FSRS5_W[7]) * linear_damped;
+    mean_reverted.clamp(1.0, 10.0)
+}
+
+fn fsrs_short_term_stability(s: f64, rating: Rating) -> f64 {
+    (s.max(0.1) * (FSRS5_W[17] * (rating.grade() - 3.0 + FSRS5_W[18])).exp()).clamp(0.1, 36500.0)
+}
+
+fn fsrs_next_recall_stability(d: f64, s: f64, r: f64, rating: Rating) -> f64 {
+    let hard_penalty = if rating == Rating::Hard {
+        FSRS5_W[15]
+    } else {
+        1.0
+    };
+    let easy_bonus = if rating == Rating::Easy {
+        FSRS5_W[16]
+    } else {
+        1.0
+    };
+    let factor = 1.0
+        + FSRS5_W[8].exp()
+            * (11.0 - d)
+            * s.max(0.1).powf(-FSRS5_W[9])
+            * (((1.0 - r) * FSRS5_W[10]).exp() - 1.0)
+            * hard_penalty
+            * easy_bonus;
+    (s.max(0.1) * factor).clamp(0.1, 36500.0)
+}
+
+fn fsrs_next_forget_stability(d: f64, s: f64, r: f64) -> f64 {
+    let s_min = s.max(0.1) / (FSRS5_W[17] * FSRS5_W[18]).exp();
+    let s_f = FSRS5_W[11]
+        * d.clamp(1.0, 10.0).powf(-FSRS5_W[12])
+        * ((s.max(0.1) + 1.0).powf(FSRS5_W[13]) - 1.0)
+        * ((1.0 - r) * FSRS5_W[14]).exp();
+    s_f.min(s_min).clamp(0.1, 36500.0)
+}
+
+fn compute_level_from_rec(rec: &SrsRecord) -> u8 {
+    match rec.state {
+        CardState::New => 0,
+        CardState::Learning | CardState::Relearning => 1,
+        CardState::Review => {
+            let s = rec.stability;
+            if s < 2.0 {
+                2
+            } else if s < 5.0 {
+                3
+            } else if s < 14.0 {
+                4
+            } else if s < 30.0 {
+                5
+            } else if s < 90.0 {
+                6
+            } else {
+                7
+            }
+        }
+    }
+}
+
+fn fsrs_schedule(rec: &SrsRecord, rating: Rating, now: u64) -> SrsRecord {
+    let mut next = rec.clone();
+    next.reps = next.reps.saturating_add(1);
+    if rating == Rating::Again {
+        next.err = next.err.saturating_add(1);
+    }
+
+    let elapsed_days = if next.last_review_sec > 0 && now > next.last_review_sec {
+        (now - next.last_review_sec) as f64 / 86400.0
+    } else {
+        0.0
+    };
+
+    match rec.state {
+        CardState::New => {
+            next.stability = fsrs_init_stability(rating);
+            next.difficulty = fsrs_init_difficulty(rating);
+            match rating {
+                Rating::Again => {
+                    next.state = CardState::Learning;
+                    next.step = 0;
+                    next.due_sec = now + LEARNING_STEPS_SEC[0];
+                }
+                Rating::Hard => {
+                    next.state = CardState::Learning;
+                    next.step = 0;
+                    next.due_sec = now + (LEARNING_STEPS_SEC[0] + LEARNING_STEPS_SEC[1]) / 2;
+                }
+                Rating::Good => {
+                    next.state = CardState::Learning;
+                    next.step = 1;
+                    next.due_sec = now + LEARNING_STEPS_SEC[1];
+                }
+                Rating::Easy => {
+                    next.state = CardState::Review;
+                    next.step = 0;
+                    let days = fsrs_next_interval_days(next.stability).max(1);
+                    next.due_sec = now + days * 86400;
+                }
+            }
+        }
+        CardState::Learning | CardState::Relearning => {
+            let steps: &[u64] = if rec.state == CardState::Learning {
+                &LEARNING_STEPS_SEC
+            } else {
+                &RELEARNING_STEPS_SEC
+            };
+            let s_base = if rec.stability > 0.0 {
+                rec.stability
+            } else {
+                fsrs_init_stability(rating)
+            };
+            let d_base = if rec.difficulty > 0.0 {
+                rec.difficulty
+            } else {
+                fsrs_init_difficulty(rating)
+            };
+            next.stability = if elapsed_days < 1.0 {
+                fsrs_short_term_stability(s_base, rating)
+            } else {
+                let r = fsrs_forgetting_curve(elapsed_days, s_base);
+                fsrs_next_recall_stability(d_base, s_base, r, rating)
+            };
+            next.difficulty = fsrs_next_difficulty(d_base, rating);
+
+            match rating {
+                Rating::Again => {
+                    next.state = rec.state;
+                    next.step = 0;
+                    next.due_sec = now + LEARNING_STEPS_SEC[0];
+                }
+                Rating::Hard => {
+                    next.state = rec.state;
+                    let idx = (rec.step as usize).min(steps.len() - 1);
+                    let delay = if idx == 0 { 360 } else { steps[idx] };
+                    next.due_sec = now + delay;
+                }
+                Rating::Good => {
+                    let next_step = rec.step as usize + 1;
+                    if next_step < steps.len() {
+                        next.state = rec.state;
+                        next.step = next_step as u8;
+                        next.due_sec = now + steps[next_step];
+                    } else {
+                        next.state = CardState::Review;
+                        next.step = 0;
+                        let days = fsrs_next_interval_days(next.stability).max(1);
+                        next.due_sec = now + days * 86400;
+                    }
+                }
+                Rating::Easy => {
+                    next.state = CardState::Review;
+                    next.step = 0;
+                    let good_days = fsrs_next_interval_days(next.stability).max(1);
+                    let days = good_days.max(4);
+                    next.stability = next.stability.max(days as f64);
+                    next.due_sec = now + days * 86400;
+                }
+            }
+        }
+        CardState::Review => {
+            let s_prev = rec.stability.max(0.5);
+            let d_prev = if rec.difficulty > 0.0 {
+                rec.difficulty
+            } else {
+                5.0
+            };
+            let r = fsrs_forgetting_curve(elapsed_days, s_prev);
+            next.difficulty = fsrs_next_difficulty(d_prev, rating);
+
+            if rating == Rating::Again {
+                next.lapses = next.lapses.saturating_add(1);
+                next.state = CardState::Relearning;
+                next.step = 0;
+                next.stability = fsrs_next_forget_stability(d_prev, s_prev, r);
+                next.due_sec = now + RELEARNING_STEPS_SEC[0];
+            } else {
+                next.state = CardState::Review;
+                next.step = 0;
+                let s_hard = fsrs_next_recall_stability(d_prev, s_prev, r, Rating::Hard);
+                let s_good = fsrs_next_recall_stability(d_prev, s_prev, r, Rating::Good);
+                let s_easy = fsrs_next_recall_stability(d_prev, s_prev, r, Rating::Easy);
+                let hard_days = fsrs_next_interval_days(s_hard).max(1);
+                let good_days = fsrs_next_interval_days(s_good).max(hard_days + 1);
+                let easy_days = fsrs_next_interval_days(s_easy).max(good_days + 1);
+                let (s_final, days) = match rating {
+                    Rating::Hard => (s_hard, hard_days),
+                    Rating::Good => (s_good, good_days),
+                    Rating::Easy => (s_easy, easy_days),
+                    Rating::Again => unreachable!(),
+                };
+                next.stability = s_final;
+                next.due_sec = now + days * 86400;
+            }
+        }
+    }
+
+    next.last_review_sec = now;
+    next.lv = compute_level_from_rec(&next);
+    next
+}
+
+fn format_interval_secs(delta_sec: u64) -> String {
+    if delta_sec < 60 {
+        "1m".to_string()
+    } else if delta_sec < 3600 {
+        format!("{}m", (delta_sec / 60).max(1))
+    } else if delta_sec < 86400 {
+        format!("{}h", (delta_sec / 3600).max(1))
+    } else {
+        let days = (delta_sec / 86400).max(1);
+        if days >= 365 {
+            format!("{:.1}年", days as f64 / 365.0)
+        } else {
+            format!("{}天", days)
+        }
+    }
+}
+
+fn preview_intervals(rec: Option<&SrsRecord>, now: u64) -> WordCardIntervalPreviewDto {
+    let base = rec.cloned().unwrap_or_default();
+    let again = fsrs_schedule(&base, Rating::Again, now);
+    let hard = fsrs_schedule(&base, Rating::Hard, now);
+    let good = fsrs_schedule(&base, Rating::Good, now);
+    let easy = fsrs_schedule(&base, Rating::Easy, now);
+    WordCardIntervalPreviewDto {
+        forgot: format_interval_secs(again.due_sec.saturating_sub(now)),
+        fuzzy: format_interval_secs(hard.due_sec.saturating_sub(now)),
+        know: format_interval_secs(good.due_sec.saturating_sub(now)),
+        easy: format_interval_secs(easy.due_sec.saturating_sub(now)),
+    }
+}
+
+fn migrate_legacy_record(rec: &mut SrsRecord) {
+    if rec.state == CardState::New && (rec.lv > 0 || rec.due_sec > 0 || rec.err > 0) {
+        if rec.lv == 0 {
+            rec.state = CardState::Learning;
+            rec.step = 0;
+            rec.stability = 0.4;
+            rec.difficulty = 5.5;
+        } else if rec.lv == 1 {
+            rec.state = CardState::Learning;
+            rec.step = 1;
+            rec.stability = 1.0;
+            rec.difficulty = 5.2;
+        } else {
+            rec.state = CardState::Review;
+            rec.step = 0;
+            rec.stability = match rec.lv {
+                2 => 1.5,
+                3 => 3.5,
+                4 => 14.0,
+                5 => 30.0,
+                6 => 60.0,
+                _ => 90.0,
+            };
+            rec.difficulty = 5.0;
+            rec.reps = rec.reps.max(rec.lv as u32);
+        }
+    }
 }
 
 fn kata_to_hira_char(c: char) -> char {
@@ -309,7 +749,6 @@ fn normalize_romaji(input: &str) -> String {
         };
         s.push(mapped);
     }
-    // Accept common Kunrei-shiki / Hepburn equivalences
     s = s
         .replace("sya", "sha")
         .replace("syu", "shu")
@@ -340,12 +779,23 @@ struct WordCardsInner {
     settings: Mutex<WordCardsSettings>,
     persisted: Mutex<WordCardsPersisted>,
     current_word_id: Mutex<Option<String>>,
+    capsule_word_id: Mutex<Option<String>>,
     history: Mutex<Vec<String>>,
     spell_hint_count: Mutex<u32>,
     notify: Notify,
 }
 
 impl WordCardsInner {
+    fn ensure_today_counters(p: &mut WordCardsPersisted) {
+        let today = today_key();
+        if p.learned_day_key != today {
+            p.learned_day_key = today;
+            p.learned_today = 0;
+            p.new_today_ids.clear();
+            p.reviewed_today_ids.clear();
+        }
+    }
+
     fn load_persisted(path: Option<&PathBuf>) -> WordCardsPersisted {
         let Some(p) = path else {
             return WordCardsPersisted {
@@ -360,9 +810,12 @@ impl WordCardsInner {
             };
         };
         let mut loaded = serde_json::from_str::<WordCardsPersisted>(&raw).unwrap_or_default();
-        if loaded.learned_day_key != today_key() {
-            loaded.learned_day_key = today_key();
-            loaded.learned_today = 0;
+        for rec in loaded.srs.values_mut() {
+            migrate_legacy_record(rec);
+        }
+        Self::ensure_today_counters(&mut loaded);
+        if !loaded.new_today_ids.is_empty() {
+            loaded.learned_today = loaded.new_today_ids.len() as u32;
         }
         loaded
     }
@@ -506,10 +959,12 @@ impl WordCardsInner {
         now: u64,
     ) -> WordCardItemDto {
         let rec = p_data.srs.get(&entry.id);
-        let level = rec.map(|r| r.lv).unwrap_or(0);
+        let state = rec.map(|r| r.state).unwrap_or(CardState::New);
+        let level = rec.map(compute_level_from_rec).unwrap_or(0);
         let due_sec = rec.map(|r| r.due_sec).unwrap_or(0);
         let err_count = rec.map(|r| r.err).unwrap_or(0);
-        let is_due = due_sec > 0 && due_sec <= now;
+        let stability_days = rec.map(|r| r.stability as f32).unwrap_or(0.0);
+        let is_due = state != CardState::New && due_sec > 0 && due_sec <= now;
         WordCardItemDto {
             id: entry.id.clone(),
             lang: lang.to_string(),
@@ -525,14 +980,20 @@ impl WordCardsInner {
             level,
             is_due,
             err_count,
+            state: state.as_str().to_string(),
+            stability_days,
+            interval_preview: preview_intervals(rec, now),
         }
     }
 
     fn custom_to_dto(c: &CustomWordEntry, p_data: &WordCardsPersisted, now: u64) -> WordCardItemDto {
         let rec = p_data.srs.get(&c.id);
-        let level = rec.map(|r| r.lv).unwrap_or(0);
+        let state = rec.map(|r| r.state).unwrap_or(CardState::New);
+        let level = rec.map(compute_level_from_rec).unwrap_or(0);
         let due_sec = rec.map(|r| r.due_sec).unwrap_or(0);
         let err_count = rec.map(|r| r.err).unwrap_or(0);
+        let stability_days = rec.map(|r| r.stability as f32).unwrap_or(0.0);
+        let is_due = state != CardState::New && due_sec > 0 && due_sec <= now;
         WordCardItemDto {
             id: c.id.clone(),
             lang: c.lang.clone(),
@@ -546,8 +1007,11 @@ impl WordCardsInner {
             example_cn: c.example_cn.clone(),
             custom: true,
             level,
-            is_due: due_sec > 0 && due_sec <= now,
+            is_due,
             err_count,
+            state: state.as_str().to_string(),
+            stability_days,
+            interval_preview: preview_intervals(rec, now),
         }
     }
 
@@ -611,6 +1075,8 @@ impl WordCardsInner {
     fn pick_next_word(
         pool: &[WordCardItemDto],
         p_data: &WordCardsPersisted,
+        study_queue: &str,
+        daily_goal: u32,
         exclude_id: Option<&str>,
         now: u64,
     ) -> Option<WordCardItemDto> {
@@ -622,11 +1088,10 @@ impl WordCardsInner {
             !allow_exclude || exclude_id != Some(item.id.as_str())
         };
 
-        // 1. Most overdue due word (due_sec > 0 && due_sec <= now)
-        let mut best_overdue: Option<(u64, &WordCardItemDto)> = None;
-        // 2. First unseen word (lv == 0 && due_sec == 0)
-        let mut first_unseen: Option<&WordCardItemDto> = None;
-        // 3. Soonest upcoming word
+        let mut best_due_learning: Option<(u64, &WordCardItemDto)> = None;
+        let mut best_due_review: Option<(u64, &WordCardItemDto)> = None;
+        let mut first_new: Option<&WordCardItemDto> = None;
+        let mut soon_learning: Option<(u64, &WordCardItemDto)> = None;
         let mut best_upcoming: Option<(u64, &WordCardItemDto)> = None;
 
         for item in pool {
@@ -634,27 +1099,104 @@ impl WordCardsInner {
                 continue;
             }
             let rec = p_data.srs.get(&item.id);
-            let lv = rec.map(|r| r.lv).unwrap_or(0);
+            let state = rec.map(|r| r.state).unwrap_or(CardState::New);
             let due = rec.map(|r| r.due_sec).unwrap_or(0);
 
-            if due > 0 && due <= now {
-                if best_overdue.map(|(d, _)| due < d).unwrap_or(true) {
-                    best_overdue = Some((due, item));
+            match state {
+                CardState::New => {
+                    if first_new.is_none() {
+                        first_new = Some(item);
+                    }
                 }
-            } else if lv == 0 && due == 0 {
-                if first_unseen.is_none() {
-                    first_unseen = Some(item);
+                CardState::Learning | CardState::Relearning => {
+                    if due > 0 && due <= now {
+                        if best_due_learning.map(|(d, _)| due < d).unwrap_or(true) {
+                            best_due_learning = Some((due, item));
+                        }
+                    } else if due > now && due <= now + 1200 {
+                        if soon_learning.map(|(d, _)| due < d).unwrap_or(true) {
+                            soon_learning = Some((due, item));
+                        }
+                    } else if best_upcoming.map(|(d, _)| due < d).unwrap_or(true) {
+                        best_upcoming = Some((due, item));
+                    }
                 }
-            } else if best_upcoming.map(|(d, _)| due < d).unwrap_or(true) {
-                best_upcoming = Some((due, item));
+                CardState::Review => {
+                    if due > 0 && due <= now {
+                        if best_due_review.map(|(d, _)| due < d).unwrap_or(true) {
+                            best_due_review = Some((due, item));
+                        }
+                    } else if best_upcoming.map(|(d, _)| due < d).unwrap_or(true) {
+                        best_upcoming = Some((due, item));
+                    }
+                }
             }
         }
 
-        best_overdue
-            .map(|(_, item)| item.clone())
-            .or_else(|| first_unseen.cloned())
-            .or_else(|| best_upcoming.map(|(_, item)| item.clone()))
-            .or_else(|| pool.first().cloned())
+        let new_today = p_data.new_today_ids.len() as u32;
+        match study_queue {
+            "new" => first_new
+                .cloned()
+                .or_else(|| best_due_learning.map(|(_, i)| i.clone()))
+                .or_else(|| best_due_review.map(|(_, i)| i.clone()))
+                .or_else(|| soon_learning.map(|(_, i)| i.clone()))
+                .or_else(|| best_upcoming.map(|(_, i)| i.clone()))
+                .or_else(|| pool.first().cloned()),
+            "review" => best_due_learning
+                .map(|(_, i)| i.clone())
+                .or_else(|| best_due_review.map(|(_, i)| i.clone()))
+                .or_else(|| soon_learning.map(|(_, i)| i.clone()))
+                .or_else(|| first_new.cloned())
+                .or_else(|| best_upcoming.map(|(_, i)| i.clone()))
+                .or_else(|| pool.first().cloned()),
+            _ => {
+                let mut picked = best_due_learning
+                    .map(|(_, i)| i.clone())
+                    .or_else(|| best_due_review.map(|(_, i)| i.clone()));
+                if picked.is_none() && new_today < daily_goal {
+                    picked = first_new.cloned();
+                }
+                picked
+                    .or_else(|| soon_learning.map(|(_, i)| i.clone()))
+                    .or_else(|| first_new.cloned())
+                    .or_else(|| best_upcoming.map(|(_, i)| i.clone()))
+                    .or_else(|| pool.first().cloned())
+            }
+        }
+    }
+
+    fn rotate_capsule_word(&self) {
+        let now = now_sec();
+        let s = self
+            .settings
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if s.capsule_rotate_secs == 0 {
+            return;
+        }
+        let book = s.active_book().to_string();
+        let p_data = self
+            .persisted
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let pool = self.pool_for_selection(&s.lang, &book, &p_data, now);
+        if pool.is_empty() {
+            return;
+        }
+        let prev_cap = self.capsule_word_id.lock().ok().and_then(|g| g.clone());
+        let next_cap = Self::pick_next_word(
+            &pool,
+            &p_data,
+            &s.study_queue,
+            s.daily_goal,
+            prev_cap.as_deref(),
+            now,
+        );
+        if let Ok(mut g) = self.capsule_word_id.lock() {
+            *g = next_cap.map(|x| x.id);
+        }
     }
 
     fn build_quiz_options(
@@ -684,7 +1226,6 @@ impl WordCardsInner {
             sublabel: target_sub,
         }];
 
-        // Supplement distractors from main deck if custom/mistakes deck has < 4 words
         let fallback_arc;
         let source: &[WordCardItemDto] = if pool.len() >= 4 {
             pool
@@ -695,7 +1236,16 @@ impl WordCardsInner {
             fallback_arc = entries
                 .iter()
                 .take(40)
-                .map(|e| Self::entry_to_dto(e, lang, if lang == "ja" { "n5" } else { "cet" }, false, &p_empty, 0))
+                .map(|e| {
+                    Self::entry_to_dto(
+                        e,
+                        lang,
+                        if lang == "ja" { "n5" } else { "cet" },
+                        false,
+                        &p_empty,
+                        0,
+                    )
+                })
                 .collect::<Vec<_>>();
             &fallback_arc
         };
@@ -734,57 +1284,78 @@ impl WordCardsInner {
         opts
     }
 
-    fn update_streak_on_learn(p: &mut WordCardsPersisted, daily_goal: u32) {
+    fn apply_rating(
+        p: &mut WordCardsPersisted,
+        id: &str,
+        lang: &str,
+        rating: Rating,
+        daily_goal: u32,
+        pool_ids: &[String],
+        now: u64,
+    ) {
+        Self::ensure_today_counters(p);
         let today = today_key();
-        if p.learned_day_key != today {
-            p.learned_day_key = today.clone();
-            p.learned_today = 0;
+        let prev_rec = p.srs.get(id).cloned().unwrap_or_default();
+        let prev_state = prev_rec.state;
+        let next_rec = fsrs_schedule(&prev_rec, rating, now);
+
+        if rating == Rating::Again {
+            let list = if lang == "ja" {
+                &mut p.mistakes_ja
+            } else {
+                &mut p.mistakes_en
+            };
+            list.retain(|x| x != id);
+            list.insert(0, id.to_string());
+            if list.len() > MAX_MISTAKES_PER_LANG {
+                list.truncate(MAX_MISTAKES_PER_LANG);
+            }
+        } else if next_rec.state == CardState::Review && next_rec.stability >= 3.0 {
+            p.mistakes_en.retain(|x| x != id);
+            p.mistakes_ja.retain(|x| x != id);
         }
-        p.learned_today = p.learned_today.saturating_add(1);
-        if p.learned_today >= daily_goal && p.last_streak_day != today {
+
+        p.srs.insert(id.to_string(), next_rec);
+
+        if prev_state == CardState::New {
+            if !p.new_today_ids.iter().any(|x| x == id) {
+                p.new_today_ids.push(id.to_string());
+            }
+        } else if rating != Rating::Again
+            && !p.new_today_ids.iter().any(|x| x == id)
+            && !p.reviewed_today_ids.iter().any(|x| x == id)
+        {
+            p.reviewed_today_ids.push(id.to_string());
+        }
+
+        p.learned_today = p.new_today_ids.len() as u32;
+
+        let has_remaining_new = pool_ids.iter().any(|pid| {
+            p.srs
+                .get(pid)
+                .map(|r| r.state == CardState::New)
+                .unwrap_or(true)
+        });
+        let due_after = pool_ids
+            .iter()
+            .filter(|pid| {
+                p.srs
+                    .get(*pid)
+                    .map(|r| r.state != CardState::New && r.due_sec > 0 && r.due_sec <= now)
+                    .unwrap_or(false)
+            })
+            .count();
+
+        let goal_reached = p.learned_today >= daily_goal
+            || (!has_remaining_new && !p.reviewed_today_ids.is_empty() && due_after == 0);
+
+        if goal_reached && p.last_streak_day != today {
             if p.last_streak_day == yesterday_key() {
                 p.streak_days = p.streak_days.saturating_add(1);
             } else {
                 p.streak_days = 1;
             }
             p.last_streak_day = today;
-        }
-    }
-
-    fn record_know(p: &mut WordCardsPersisted, id: &str, daily_goal: u32, now: u64) {
-        let rec = p.srs.entry(id.to_string()).or_default();
-        rec.lv = (rec.lv + 1).min(7);
-        rec.due_sec = now + SRS_INTERVALS[rec.lv as usize];
-        let new_lv = rec.lv;
-        if new_lv >= 2 {
-            p.mistakes_en.retain(|x| x != id);
-            p.mistakes_ja.retain(|x| x != id);
-        }
-        Self::update_streak_on_learn(p, daily_goal);
-    }
-
-    fn record_fuzzy(p: &mut WordCardsPersisted, id: &str, daily_goal: u32, now: u64) {
-        let rec = p.srs.entry(id.to_string()).or_default();
-        rec.lv = rec.lv.clamp(1, 2);
-        rec.due_sec = now + 300;
-        Self::update_streak_on_learn(p, daily_goal);
-    }
-
-    fn record_forgot(p: &mut WordCardsPersisted, id: &str, lang: &str, now: u64) {
-        let rec = p.srs.entry(id.to_string()).or_default();
-        rec.lv = 0;
-        rec.due_sec = now + 120;
-        rec.err = rec.err.saturating_add(1);
-
-        let list = if lang == "ja" {
-            &mut p.mistakes_ja
-        } else {
-            &mut p.mistakes_en
-        };
-        list.retain(|x| x != id);
-        list.insert(0, id.to_string());
-        if list.len() > MAX_MISTAKES_PER_LANG {
-            list.truncate(MAX_MISTAKES_PER_LANG);
         }
     }
 
@@ -808,7 +1379,7 @@ impl WordCardsInner {
                         p_data
                             .srs
                             .get(&c.id)
-                            .map(|r| r.due_sec > 0 && r.due_sec <= now)
+                            .map(|r| r.state != CardState::New && r.due_sec > 0 && r.due_sec <= now)
                             .unwrap_or(false)
                     })
                     .count() as u32;
@@ -850,7 +1421,12 @@ impl WordCardsInner {
                 let due = p_data
                     .srs
                     .iter()
-                    .filter(|(k, r)| k.starts_with(prefix) && r.due_sec > 0 && r.due_sec <= now)
+                    .filter(|(k, r)| {
+                        k.starts_with(prefix)
+                            && r.state != CardState::New
+                            && r.due_sec > 0
+                            && r.due_sec <= now
+                    })
                     .count() as u32;
                 out.push(WordBookMetaDto {
                     id: book_id.to_string(),
@@ -876,11 +1452,7 @@ impl WordCardsInner {
             .persisted
             .lock()
             .map(|mut g| {
-                let today = today_key();
-                if g.learned_day_key != today {
-                    g.learned_day_key = today;
-                    g.learned_today = 0;
-                }
+                Self::ensure_today_counters(&mut g);
                 g.clone()
             })
             .unwrap_or_default();
@@ -895,11 +1467,25 @@ impl WordCardsInner {
             let found = cur_id
                 .or(persisted_id)
                 .and_then(|cid| pool.iter().find(|i| i.id == cid).cloned());
-            let selected = found.or_else(|| Self::pick_next_word(&pool, &p_data, None, now));
+            let selected = found.or_else(|| {
+                Self::pick_next_word(&pool, &p_data, &s.study_queue, s.daily_goal, None, now)
+            });
             if let Ok(mut g) = self.current_word_id.lock() {
                 *g = selected.as_ref().map(|x| x.id.clone());
             }
             selected
+        };
+
+        let capsule_word = if s.capsule_rotate_secs == 0 {
+            current.clone()
+        } else {
+            let cap_id = self.capsule_word_id.lock().ok().and_then(|g| g.clone());
+            let found_cap = cap_id.and_then(|cid| pool.iter().find(|i| i.id == cid).cloned());
+            let chosen = found_cap.or_else(|| current.clone());
+            if let Ok(mut g) = self.capsule_word_id.lock() {
+                *g = chosen.as_ref().map(|x| x.id.clone());
+            }
+            chosen
         };
 
         let quiz_options = if s.mode == "quiz" {
@@ -911,15 +1497,21 @@ impl WordCardsInner {
             Vec::new()
         };
 
-        let mastered_count = pool.iter().filter(|i| i.level >= 4).count() as u32;
+        let mastered_count = pool
+            .iter()
+            .filter(|i| i.state == "review" && i.stability_days >= 14.0)
+            .count() as u32;
+        let learning_count = pool
+            .iter()
+            .filter(|i| i.state == "learning" || i.state == "relearning")
+            .count() as u32;
         let due_count = pool.iter().filter(|i| i.is_due).count() as u32;
         let mistake_count = if s.lang == "ja" {
             p_data.mistakes_ja.len() as u32
         } else {
             p_data.mistakes_en.len() as u32
         };
-        let available_books =
-            self.build_available_books(&s.lang, &book, &pool, &p_data, now);
+        let available_books = self.build_available_books(&s.lang, &book, &pool, &p_data, now);
         let custom_words = p_data
             .custom_words
             .iter()
@@ -927,6 +1519,8 @@ impl WordCardsInner {
             .map(|c| Self::custom_to_dto(c, &p_data, now))
             .collect();
         let spell_hint_count = self.spell_hint_count.lock().map(|g| *g).unwrap_or(0);
+        let new_today = p_data.new_today_ids.len() as u32;
+        let reviewed_today = p_data.reviewed_today_ids.len() as u32;
 
         WordCardsPayload {
             lang: s.lang,
@@ -936,17 +1530,22 @@ impl WordCardsInner {
             hide_furigana: s.hide_furigana,
             voice_accent: s.voice_accent,
             daily_goal: s.daily_goal,
-            learned_today: p_data.learned_today,
+            learned_today: new_today,
+            new_today,
+            reviewed_today,
             total_words: pool.len() as u32,
             mastered_count,
+            learning_count,
             due_count,
             mistake_count,
             streak_days: p_data.streak_days,
             spell_hint_count,
+            study_queue: s.study_queue,
             show_in_capsule: s.show_in_capsule,
             capsule_rotate_secs: s.capsule_rotate_secs,
             available_books,
             current,
+            capsule_word,
             quiz_options,
             custom_words,
             updated_at_ms: now_ms(),
@@ -977,7 +1576,14 @@ impl WordCardsInner {
                 }
             }
         }
-        let next_item = Self::pick_next_word(&pool, &p_data, exclude_id, now);
+        let next_item = Self::pick_next_word(
+            &pool,
+            &p_data,
+            &s.study_queue,
+            s.daily_goal,
+            exclude_id,
+            now,
+        );
         let next_id = next_item.as_ref().map(|x| x.id.clone());
         if let Ok(mut cur) = self.current_word_id.lock() {
             *cur = next_id.clone();
@@ -1012,6 +1618,7 @@ impl WordCardsModule {
                 settings: Mutex::new(WordCardsSettings::default()),
                 persisted: Mutex::new(persisted),
                 current_word_id: Mutex::new(None),
+                capsule_word_id: Mutex::new(None),
                 history: Mutex::new(Vec::new()),
                 spell_hint_count: Mutex::new(0),
                 notify: Notify::new(),
@@ -1025,19 +1632,52 @@ impl WordCardsModule {
         }
     }
 
-    fn resolve_target_id(&self, payload: &serde_json::Value) -> Option<String> {
-        payload
-            .get("id")
-            .and_then(|x| x.as_str())
-            .map(|s| s.to_string())
-            .or_else(|| {
-                self.inner
-                    .current_word_id
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.clone())
-            })
-            .or_else(|| self.inner.build_payload().current.map(|c| c.id))
+    fn ensure_current_id(&self) -> Option<String> {
+        if let Ok(g) = self.inner.current_word_id.lock() {
+            if let Some(id) = g.clone() {
+                return Some(id);
+            }
+        }
+        self.inner.build_payload().current.map(|c| c.id)
+    }
+
+    fn resolve_verified_target_id(&self, payload: &serde_json::Value) -> Result<Option<String>, ()> {
+        let cur_id = self.ensure_current_id();
+        if let Some(req_id) = payload.get("id").and_then(|x| x.as_str()) {
+            if cur_id.as_deref() != Some(req_id) {
+                return Err(());
+            }
+            return Ok(Some(req_id.to_string()));
+        }
+        Ok(cur_id)
+    }
+
+    fn apply_rating_and_advance(&self, id: &str, rating: Rating) {
+        let (lang, book, goal) = self
+            .inner
+            .settings
+            .lock()
+            .map(|g| (g.lang.clone(), g.active_book().to_string(), g.daily_goal))
+            .unwrap_or_else(|_| ("en".to_string(), "cet".to_string(), 20));
+        let now = now_sec();
+        let p_snapshot = self
+            .inner
+            .persisted
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let pool_ids: Vec<String> = self
+            .inner
+            .pool_for_selection(&lang, &book, &p_snapshot, now)
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+
+        if let Ok(mut p) = self.inner.persisted.lock() {
+            WordCardsInner::apply_rating(&mut p, id, &lang, rating, goal, &pool_ids, now);
+            self.inner.save_persisted(&p);
+        }
+        self.inner.advance_to_next(Some(id));
     }
 
     pub fn apply_action(
@@ -1088,6 +1728,9 @@ impl WordCardsModule {
                     if let Some(v) = payload.get("daily_goal").and_then(|x| x.as_u64()) {
                         guard.daily_goal = v as u32;
                     }
+                    if let Some(v) = payload.get("study_queue").and_then(|x| x.as_str()) {
+                        guard.study_queue = v.to_string();
+                    }
                     if let Some(v) = payload.get("show_in_capsule").and_then(|x| x.as_bool()) {
                         guard.show_in_capsule = v;
                     }
@@ -1099,6 +1742,9 @@ impl WordCardsModule {
                     if guard.lang != prev_lang || guard.active_book() != prev_book {
                         if let Ok(mut c) = self.inner.current_word_id.lock() {
                             *c = None;
+                        }
+                        if let Ok(mut cap) = self.inner.capsule_word_id.lock() {
+                            *cap = None;
                         }
                         if let Ok(mut h) = self.inner.history.lock() {
                             h.clear();
@@ -1146,51 +1792,23 @@ impl WordCardsModule {
                 }
             }
             "know" => {
-                if let Some(id) = self.resolve_target_id(&payload) {
-                    let goal = self
-                        .inner
-                        .settings
-                        .lock()
-                        .map(|g| g.daily_goal)
-                        .unwrap_or(20);
-                    let now = now_sec();
-                    if let Ok(mut p) = self.inner.persisted.lock() {
-                        WordCardsInner::record_know(&mut p, &id, goal, now);
-                        self.inner.save_persisted(&p);
-                    }
-                    self.inner.advance_to_next(Some(&id));
+                if let Ok(Some(id)) = self.resolve_verified_target_id(&payload) {
+                    self.apply_rating_and_advance(&id, Rating::Good);
+                }
+            }
+            "easy" => {
+                if let Ok(Some(id)) = self.resolve_verified_target_id(&payload) {
+                    self.apply_rating_and_advance(&id, Rating::Easy);
                 }
             }
             "fuzzy" => {
-                if let Some(id) = self.resolve_target_id(&payload) {
-                    let goal = self
-                        .inner
-                        .settings
-                        .lock()
-                        .map(|g| g.daily_goal)
-                        .unwrap_or(20);
-                    let now = now_sec();
-                    if let Ok(mut p) = self.inner.persisted.lock() {
-                        WordCardsInner::record_fuzzy(&mut p, &id, goal, now);
-                        self.inner.save_persisted(&p);
-                    }
-                    self.inner.advance_to_next(Some(&id));
+                if let Ok(Some(id)) = self.resolve_verified_target_id(&payload) {
+                    self.apply_rating_and_advance(&id, Rating::Hard);
                 }
             }
             "forgot" => {
-                if let Some(id) = self.resolve_target_id(&payload) {
-                    let lang = self
-                        .inner
-                        .settings
-                        .lock()
-                        .map(|g| g.lang.clone())
-                        .unwrap_or_else(|_| "en".to_string());
-                    let now = now_sec();
-                    if let Ok(mut p) = self.inner.persisted.lock() {
-                        WordCardsInner::record_forgot(&mut p, &id, &lang, now);
-                        self.inner.save_persisted(&p);
-                    }
-                    self.inner.advance_to_next(Some(&id));
+                if let Ok(Some(id)) = self.resolve_verified_target_id(&payload) {
+                    self.apply_rating_and_advance(&id, Rating::Again);
                 }
             }
             "quiz_answer" => {
@@ -1199,23 +1817,39 @@ impl WordCardsModule {
                     .and_then(|x| x.as_str())
                     .unwrap_or_default()
                     .to_string();
-                if let Some(target_id) = self.resolve_target_id(&payload) {
+                if let Ok(Some(target_id)) = self.resolve_verified_target_id(&payload) {
                     let correct = chosen == target_id;
                     extra_correct = Some(correct);
-                    let (lang, goal) = self
+                    let (lang, book, goal) = self
                         .inner
                         .settings
                         .lock()
-                        .map(|g| (g.lang.clone(), g.daily_goal))
-                        .unwrap_or_else(|_| ("en".to_string(), 20));
+                        .map(|g| (g.lang.clone(), g.active_book().to_string(), g.daily_goal))
+                        .unwrap_or_else(|_| ("en".to_string(), "cet".to_string(), 20));
                     let now = now_sec();
+                    let p_snap = self
+                        .inner
+                        .persisted
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let pool_ids: Vec<String> = self
+                        .inner
+                        .pool_for_selection(&lang, &book, &p_snap, now)
+                        .into_iter()
+                        .map(|x| x.id)
+                        .collect();
                     if let Ok(mut p) = self.inner.persisted.lock() {
-                        if correct {
-                            WordCardsInner::record_know(&mut p, &target_id, goal, now);
-                        } else {
-                            // Record mistake without advancing so user can retry immediately
-                            WordCardsInner::record_forgot(&mut p, &target_id, &lang, now);
-                        }
+                        let rating = if correct { Rating::Good } else { Rating::Again };
+                        WordCardsInner::apply_rating(
+                            &mut p,
+                            &target_id,
+                            &lang,
+                            rating,
+                            goal,
+                            &pool_ids,
+                            now,
+                        );
                         self.inner.save_persisted(&p);
                     }
                     if correct {
@@ -1251,42 +1885,62 @@ impl WordCardsModule {
                     .unwrap_or_default()
                     .trim()
                     .to_string();
-                let current_payload = self.inner.build_payload();
-                if let Some(cur) = current_payload.current {
-                    let target_id = cur.id.clone();
-                    let correct = if cur.lang == "ja" {
-                        let in_kana = normalize_kana(&input);
-                        let w_kana = normalize_kana(&cur.word);
-                        let k_kana = normalize_kana(&cur.kana);
-                        let in_ro = normalize_romaji(&input);
-                        let t_ro = normalize_romaji(&cur.romaji);
-                        (!in_kana.is_empty() && (in_kana == w_kana || (!k_kana.is_empty() && in_kana == k_kana)))
-                            || (!in_ro.is_empty() && !t_ro.is_empty() && in_ro == t_ro)
-                    } else {
-                        !input.is_empty()
-                            && input.eq_ignore_ascii_case(cur.word.trim())
-                    };
-                    extra_correct = Some(correct);
-
-                    let (lang, goal) = self
-                        .inner
-                        .settings
-                        .lock()
-                        .map(|g| (g.lang.clone(), g.daily_goal))
-                        .unwrap_or_else(|_| ("en".to_string(), 20));
-                    let now = now_sec();
-                    if let Ok(mut p) = self.inner.persisted.lock() {
-                        if correct {
-                            WordCardsInner::record_know(&mut p, &target_id, goal, now);
+                if let Ok(Some(verified_id)) = self.resolve_verified_target_id(&payload) {
+                    let current_payload = self.inner.build_payload();
+                    if let Some(cur) = current_payload.current.filter(|c| c.id == verified_id) {
+                        let target_id = cur.id.clone();
+                        let correct = if cur.lang == "ja" {
+                            let in_kana = normalize_kana(&input);
+                            let w_kana = normalize_kana(&cur.word);
+                            let k_kana = normalize_kana(&cur.kana);
+                            let in_ro = normalize_romaji(&input);
+                            let t_ro = normalize_romaji(&cur.romaji);
+                            (!in_kana.is_empty()
+                                && (in_kana == w_kana
+                                    || (!k_kana.is_empty() && in_kana == k_kana)))
+                                || (!in_ro.is_empty() && !t_ro.is_empty() && in_ro == t_ro)
                         } else {
-                            WordCardsInner::record_forgot(&mut p, &target_id, &lang, now);
+                            !input.is_empty() && input.eq_ignore_ascii_case(cur.word.trim())
+                        };
+                        extra_correct = Some(correct);
+
+                        let (lang, book, goal) = self
+                            .inner
+                            .settings
+                            .lock()
+                            .map(|g| (g.lang.clone(), g.active_book().to_string(), g.daily_goal))
+                            .unwrap_or_else(|_| ("en".to_string(), "cet".to_string(), 20));
+                        let now = now_sec();
+                        let p_snap = self
+                            .inner
+                            .persisted
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let pool_ids: Vec<String> = self
+                            .inner
+                            .pool_for_selection(&lang, &book, &p_snap, now)
+                            .into_iter()
+                            .map(|x| x.id)
+                            .collect();
+                        if let Ok(mut p) = self.inner.persisted.lock() {
+                            let rating = if correct { Rating::Good } else { Rating::Again };
+                            WordCardsInner::apply_rating(
+                                &mut p,
+                                &target_id,
+                                &lang,
+                                rating,
+                                goal,
+                                &pool_ids,
+                                now,
+                            );
+                            self.inner.save_persisted(&p);
                         }
-                        self.inner.save_persisted(&p);
-                    }
-                    if correct {
-                        self.inner.advance_to_next(Some(&target_id));
-                    } else if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
-                        *hint = (*hint + 1).min(16);
+                        if correct {
+                            self.inner.advance_to_next(Some(&target_id));
+                        } else if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
+                            *hint = (*hint + 1).min(16);
+                        }
                     }
                 }
             }
@@ -1390,6 +2044,11 @@ impl WordCardsModule {
                         .retain(|id, _| !id.starts_with(prefix) && !id.starts_with(&custom_prefix));
                     p.current_word_by_book
                         .retain(|k, _| !k.starts_with(&book_prefix));
+                    p.new_today_ids
+                        .retain(|id| !id.starts_with(prefix) && !id.starts_with(&custom_prefix));
+                    p.reviewed_today_ids
+                        .retain(|id| !id.starts_with(prefix) && !id.starts_with(&custom_prefix));
+                    p.learned_today = p.new_today_ids.len() as u32;
                     if lang == "ja" {
                         p.mistakes_ja.clear();
                     } else {
@@ -1399,6 +2058,9 @@ impl WordCardsModule {
                 }
                 if let Ok(mut cur) = self.inner.current_word_id.lock() {
                     *cur = None;
+                }
+                if let Ok(mut cap) = self.inner.capsule_word_id.lock() {
+                    *cap = None;
                 }
                 if let Ok(mut h) = self.inner.history.lock() {
                     h.clear();
@@ -1438,7 +2100,7 @@ impl Module for WordCardsModule {
         ModuleManifest {
             id: "word-cards".to_string(),
             name: "随手背词".to_string(),
-            description: "全量英/日分级词库（四六级/雅思/科研/五十音/JLPT N5–N1），支持艾宾浩斯复习、假名注音与拼写听写".to_string(),
+            description: "全量英/日分级词库（四六级/雅思/科研/五十音/JLPT N5–N1），搭载 FSRS-5 记忆算法、假名注音与拼写听写".to_string(),
             category: ModuleCategory::Productivity,
             icon: "book".to_string(),
             default_enabled: false,
@@ -1479,8 +2141,8 @@ impl Module for WordCardsModule {
                         _ = cancel.cancelled() => break,
                         _ = inner.notify.notified() => {}
                         _ = tokio::time::sleep(Duration::from_secs(secs as u64)) => {
-                            let cur = inner.current_word_id.lock().ok().and_then(|g| g.clone());
-                            inner.advance_to_next(cur.as_deref());
+                            // Only rotate the collapsed capsule preview; never alter current_word_id.
+                            inner.rotate_capsule_word();
                             inner.emit(&ctx);
                         }
                     }
@@ -1503,7 +2165,7 @@ mod tests {
     }
 
     #[test]
-    fn srs_three_tiers_and_mistakes_book() {
+    fn srs_fsrs_four_ratings_and_mistakes_book() {
         let reg = ModuleRegistry::new(Arc::new(DummySink));
         let ctx = reg.context();
         let mod_wc = WordCardsModule::new(None);
@@ -1513,39 +2175,186 @@ mod tests {
         assert_eq!(p0.book, "cet");
         assert!(!p0.available_books.is_empty());
         let first = p0.current.clone().unwrap();
+        assert_eq!(first.state, "new");
 
-        // Forgot -> lv = 0, added to mistakes
+        // Forgot -> Learning/Relearning, added to mistakes
         mod_wc
             .apply_action(&ctx, "forgot", serde_json::json!({ "id": first.id }))
             .unwrap();
         let p_forgot = mod_wc.inner.build_payload();
         assert_eq!(p_forgot.mistake_count, 1);
 
-        // Fuzzy -> lv = 1, still in mistakes until lv >= 2
+        // Manually focus back on `first.id` to test fuzzy -> good -> easy progression
+        {
+            let mut cur = mod_wc.inner.current_word_id.lock().unwrap();
+            *cur = Some(first.id.clone());
+        }
         mod_wc
             .apply_action(&ctx, "fuzzy", serde_json::json!({ "id": first.id }))
             .unwrap();
         {
             let p = mod_wc.inner.persisted.lock().unwrap();
-            assert_eq!(p.srs.get(&first.id).unwrap().lv, 1);
+            assert_eq!(p.srs.get(&first.id).unwrap().state, CardState::Learning);
         }
 
-        // Know once -> lv = 2 -> removed from mistakes
+        // Good graduates Learning -> Review; if stability >= 3.0 it clears mistakes, else Easy pushes >= 4d
+        {
+            let mut cur = mod_wc.inner.current_word_id.lock().unwrap();
+            *cur = Some(first.id.clone());
+        }
         mod_wc
-            .apply_action(&ctx, "know", serde_json::json!({ "id": first.id }))
+            .apply_action(&ctx, "easy", serde_json::json!({ "id": first.id }))
             .unwrap();
-        let p_know2 = mod_wc.inner.build_payload();
-        assert_eq!(p_know2.mistake_count, 0);
+        let p_easy = mod_wc.inner.build_payload();
+        assert_eq!(p_easy.mistake_count, 0);
+        {
+            let p = mod_wc.inner.persisted.lock().unwrap();
+            let rec = p.srs.get(&first.id).unwrap();
+            assert_eq!(rec.state, CardState::Review);
+            assert!(rec.stability >= 4.0);
+        }
+    }
 
-        // Know twice more -> lv = 4 -> mastered
+    #[test]
+    fn review_does_not_increment_new_today() {
+        let reg = ModuleRegistry::new(Arc::new(DummySink));
+        let ctx = reg.context();
+        let mod_wc = WordCardsModule::new(None);
+
+        let p0 = mod_wc.inner.build_payload();
+        let first_id = p0.current.clone().unwrap().id;
         mod_wc
-            .apply_action(&ctx, "know", serde_json::json!({ "id": first.id }))
+            .apply_action(&ctx, "next", serde_json::json!({}))
             .unwrap();
+        let second_id = mod_wc.inner.build_payload().current.unwrap().id;
+        assert_ne!(first_id, second_id);
+
+        // Seed `first_id` as an already-learned Review word due from yesterday
+        {
+            let mut p = mod_wc.inner.persisted.lock().unwrap();
+            p.srs.insert(
+                first_id.clone(),
+                SrsRecord {
+                    lv: 3,
+                    due_sec: now_sec().saturating_sub(120),
+                    err: 0,
+                    state: CardState::Review,
+                    stability: 4.0,
+                    difficulty: 5.0,
+                    reps: 2,
+                    lapses: 0,
+                    last_review_sec: now_sec().saturating_sub(4 * 86400),
+                    step: 0,
+                },
+            );
+            let mut cur = mod_wc.inner.current_word_id.lock().unwrap();
+            *cur = Some(first_id.clone());
+        }
+
+        // Review `first_id` -> increments reviewed_today, NOT new_today / learned_today
         mod_wc
-            .apply_action(&ctx, "know", serde_json::json!({ "id": first.id }))
+            .apply_action(&ctx, "know", serde_json::json!({ "id": first_id }))
             .unwrap();
-        let p_master = mod_wc.inner.build_payload();
-        assert_eq!(p_master.mastered_count, 1);
+        let p_after_rev = mod_wc.inner.build_payload();
+        assert_eq!(p_after_rev.reviewed_today, 1);
+        assert_eq!(p_after_rev.new_today, 0);
+        assert_eq!(p_after_rev.learned_today, 0);
+
+        // Now learn `second_id` (a New word) with `fuzzy` -> increments new_today to 1
+        {
+            let mut cur = mod_wc.inner.current_word_id.lock().unwrap();
+            *cur = Some(second_id.clone());
+        }
+        mod_wc
+            .apply_action(&ctx, "fuzzy", serde_json::json!({ "id": second_id }))
+            .unwrap();
+        let p_after_new = mod_wc.inner.build_payload();
+        assert_eq!(p_after_new.new_today, 1);
+        assert_eq!(p_after_new.learned_today, 1);
+        assert_eq!(p_after_new.reviewed_today, 1);
+
+        // Answering `second_id` again later the same day must NOT double-count new_today or reviewed_today
+        {
+            let mut cur = mod_wc.inner.current_word_id.lock().unwrap();
+            *cur = Some(second_id.clone());
+        }
+        mod_wc
+            .apply_action(&ctx, "know", serde_json::json!({ "id": second_id }))
+            .unwrap();
+        let p_after_repeat = mod_wc.inner.build_payload();
+        assert_eq!(p_after_repeat.new_today, 1);
+        assert_eq!(p_after_repeat.learned_today, 1);
+        assert_eq!(p_after_repeat.reviewed_today, 1);
+    }
+
+    #[test]
+    fn capsule_rotation_never_skips_current_word() {
+        let mod_wc = WordCardsModule::new(None);
+        let p0 = mod_wc.inner.build_payload();
+        let cur_id = p0.current.clone().unwrap().id;
+        let cap0_id = p0.capsule_word.clone().unwrap().id;
+        assert_eq!(cur_id, cap0_id);
+
+        mod_wc.inner.rotate_capsule_word();
+        let p1 = mod_wc.inner.build_payload();
+        assert_eq!(p1.current.as_ref().map(|c| c.id.as_str()), Some(cur_id.as_str()));
+        assert_ne!(
+            p1.capsule_word.as_ref().map(|c| c.id.as_str()),
+            Some(cap0_id.as_str())
+        );
+    }
+
+    #[test]
+    fn stale_id_action_is_ignored() {
+        let reg = ModuleRegistry::new(Arc::new(DummySink));
+        let ctx = reg.context();
+        let mod_wc = WordCardsModule::new(None);
+
+        let first_id = mod_wc.inner.build_payload().current.unwrap().id;
+        mod_wc
+            .apply_action(&ctx, "know", serde_json::json!({ "id": first_id }))
+            .unwrap();
+        let second_id = mod_wc.inner.build_payload().current.unwrap().id;
+        assert_ne!(first_id, second_id);
+
+        // Duplicate / stale click with `first_id` must NOT advance past `second_id`
+        mod_wc
+            .apply_action(&ctx, "know", serde_json::json!({ "id": first_id }))
+            .unwrap();
+        let still_second = mod_wc.inner.build_payload().current.unwrap().id;
+        assert_eq!(still_second, second_id);
+        assert_eq!(mod_wc.inner.build_payload().new_today, 1);
+    }
+
+    #[test]
+    fn legacy_v2_srs_migrates_cleanly() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hanbao_wc_legacy_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let legacy_path = tmp_dir.join("word_cards_v2.json");
+        let legacy_json = serde_json::json!({
+            "learned_day_key": today_key(),
+            "learned_today": 3,
+            "streak_days": 2,
+            "srs": {
+                "en-cet-00001": { "lv": 4, "due_sec": now_sec() + 86400, "err": 0 },
+                "en-cet-00002": { "lv": 1, "due_sec": now_sec() + 300, "err": 1 }
+            }
+        });
+        std::fs::write(&legacy_path, legacy_json.to_string()).unwrap();
+
+        let mod_wc = WordCardsModule::new(Some(tmp_dir.clone()));
+        let p = mod_wc.inner.persisted.lock().unwrap();
+        let r1 = p.srs.get("en-cet-00001").unwrap();
+        assert_eq!(r1.state, CardState::Review);
+        assert!(r1.stability >= 14.0);
+        let r2 = p.srs.get("en-cet-00002").unwrap();
+        assert_eq!(r2.state, CardState::Learning);
+        drop(p);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -1562,7 +2371,6 @@ mod tests {
         let second_id = mod_wc.inner.build_payload().current.unwrap().id;
         assert_ne!(first_id, second_id);
 
-        // Make first_id overdue in the past
         {
             let mut p = mod_wc.inner.persisted.lock().unwrap();
             p.srs.insert(
@@ -1571,6 +2379,13 @@ mod tests {
                     lv: 1,
                     due_sec: now_sec().saturating_sub(60),
                     err: 1,
+                    state: CardState::Learning,
+                    stability: 1.0,
+                    difficulty: 5.0,
+                    reps: 1,
+                    lapses: 0,
+                    last_review_sec: now_sec().saturating_sub(600),
+                    step: 1,
                 },
             );
         }
@@ -1608,7 +2423,6 @@ mod tests {
             .id
             .clone();
 
-        // Wrong answer records mistake and keeps same target word
         let (_, res_wrong) = mod_wc
             .apply_action(
                 &ctx,
@@ -1616,14 +2430,16 @@ mod tests {
                 serde_json::json!({ "id": target.id, "chosen_id": wrong_opt }),
             )
             .unwrap();
-        assert_eq!(res_wrong.get("correct").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            res_wrong.get("correct").and_then(|v| v.as_bool()),
+            Some(false)
+        );
         assert_eq!(
             mod_wc.inner.build_payload().current.as_ref().unwrap().id,
             target.id
         );
         assert_eq!(mod_wc.inner.build_payload().mistake_count, 1);
 
-        // Correct answer advances
         let (_, res_ok) = mod_wc
             .apply_action(
                 &ctx,
@@ -1649,35 +2465,34 @@ mod tests {
             .unwrap();
         let cur_en = mod_wc.inner.build_payload().current.unwrap();
 
-        // Hint increases counter
         mod_wc
             .apply_action(&ctx, "spell_hint", serde_json::json!({}))
             .unwrap();
         assert_eq!(mod_wc.inner.build_payload().spell_hint_count, 1);
 
-        // Wrong spell stays and increments hint
         let (_, res_bad) = mod_wc
             .apply_action(
                 &ctx,
                 "submit_spell",
-                serde_json::json!({ "input": "wrong_xyz" }),
+                serde_json::json!({ "id": cur_en.id, "input": "wrong_xyz" }),
             )
             .unwrap();
-        assert_eq!(res_bad.get("correct").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            res_bad.get("correct").and_then(|v| v.as_bool()),
+            Some(false)
+        );
         assert_eq!(mod_wc.inner.build_payload().spell_hint_count, 2);
 
-        // Case-insensitive exact match succeeds and advances
         let (_, res_ok) = mod_wc
             .apply_action(
                 &ctx,
                 "submit_spell",
-                serde_json::json!({ "input": cur_en.word.to_uppercase() }),
+                serde_json::json!({ "id": cur_en.id, "input": cur_en.word.to_uppercase() }),
             )
             .unwrap();
         assert_eq!(res_ok.get("correct").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(mod_wc.inner.build_payload().spell_hint_count, 0);
 
-        // Japanese romaji & kana spelling
         mod_wc
             .apply_action(
                 &ctx,
@@ -1690,7 +2505,7 @@ mod tests {
             .apply_action(
                 &ctx,
                 "submit_spell",
-                serde_json::json!({ "input": cur_ja.romaji }),
+                serde_json::json!({ "id": cur_ja.id, "input": cur_ja.romaji }),
             )
             .unwrap();
         assert_eq!(res_ja.get("correct").and_then(|v| v.as_bool()), Some(true));
@@ -1717,14 +2532,15 @@ mod tests {
                 .apply_action(&ctx, "know", serde_json::json!({ "id": first_id }))
                 .unwrap();
             let p1 = mod_wc.inner.build_payload();
+            assert_eq!(p1.new_today, 1);
             assert_eq!(p1.learned_today, 1);
             expected_id = p1.current.clone().unwrap().id;
             assert_ne!(expected_id, first_id);
         }
 
-        // Simulate app restart with a fresh WordCardsModule reading the same storage dir
         let restarted = WordCardsModule::new(Some(tmp_dir.clone()));
         let restored = restarted.inner.build_payload();
+        assert_eq!(restored.new_today, 1);
         assert_eq!(restored.learned_today, 1);
         assert_eq!(
             restored.current.as_ref().map(|c| c.id.as_str()),
@@ -1732,7 +2548,7 @@ mod tests {
         );
         {
             let p = restarted.inner.persisted.lock().unwrap();
-            assert_eq!(p.srs.get(&first_id).map(|r| r.lv), Some(1));
+            assert_eq!(p.srs.get(&first_id).map(|r| r.state), Some(CardState::Learning));
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

@@ -455,6 +455,59 @@ pub fn shelf_clear_all(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn clipboard_ocr_item(
+    id: i64,
+    state: State<'_, Arc<AppState>>,
+) -> Result<hanbao_modules::shelf_tools::ShelfSmartResult, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.clipboard_mod.ocr_clip_item(&state.module_ctx, id))
+        .await
+        .map_err(|e| format!("OCR 任务异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn shelf_smart_read(
+    path: String,
+    copy_to_clipboard: Option<bool>,
+) -> Result<hanbao_modules::shelf_tools::ShelfSmartResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let res = hanbao_modules::shelf_tools::smart_read_file(std::path::Path::new(&path))?;
+        if copy_to_clipboard.unwrap_or(false) {
+            let _ = hanbao_modules::clipboard_shelf_mod::write_text_to_clipboard(&res.text);
+        }
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("智能识别任务异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn shelf_batch_tool(
+    op: hanbao_modules::shelf_tools::ShelfToolOp,
+    paths: Vec<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<String>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let path_bufs: Vec<std::path::PathBuf> =
+            paths.into_iter().map(std::path::PathBuf::from).collect();
+        let exported = hanbao_modules::shelf_tools::run_shelf_tool(op, &path_bufs)?;
+        let out_strs: Vec<String> = exported
+            .iter()
+            .filter_map(|p| p.to_str().map(str::to_string))
+            .collect();
+        if !out_strs.is_empty() {
+            let _ = state
+                .clipboard_mod
+                .add_shelf_paths(&state.module_ctx, out_strs.clone());
+        }
+        Ok(out_strs)
+    })
+    .await
+    .map_err(|e| format!("批处理任务异常: {e}"))?
+}
+
+#[tauri::command]
 pub fn pomodoro_action(
     action: String,
     focus_mins: Option<u32>,
@@ -544,6 +597,7 @@ pub fn update_general_settings(
     let mut avoid_changed = false;
     let mut oled_disabled = false;
     let mut passthrough_changed = false;
+    let mut mcp_changed = false;
 
     let snapshot_cfg = if let Ok(mut cfg) = state.config.lock() {
         let g = &mut cfg.general;
@@ -671,6 +725,12 @@ pub fn update_general_settings(
         if let Some(v) = patch.get("input_language_hud").and_then(|x| x.as_bool()) {
             g.input_language_hud = v;
         }
+        if let Some(v) = patch.get("mcp_enabled").and_then(|x| x.as_bool()) {
+            if g.mcp_enabled != v {
+                g.mcp_enabled = v;
+                mcp_changed = true;
+            }
+        }
         if let Some(v) = patch.get("update_feed_url").and_then(|x| x.as_str()) {
             g.update_feed_url = v.trim().to_string();
         }
@@ -703,10 +763,18 @@ pub fn update_general_settings(
     if passthrough_changed {
         state.sync_mouse_passthrough();
     }
+    if mcp_changed {
+        state.sync_mcp_bridge();
+    }
     if let Some(cfg) = snapshot_cfg {
         state.bus.broadcast(AppEvent::ConfigUpdated { config: cfg });
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn mcp_get_client_config(format: String) -> String {
+    crate::mcp::client_config_snippet(format.eq_ignore_ascii_case("toml") || format.eq_ignore_ascii_case("codex"))
 }
 
 #[tauri::command]

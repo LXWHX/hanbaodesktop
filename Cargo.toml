@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.7"
+version = "1.0.8"
 edition = "2021"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 
@@ -28,11 +28,18 @@ sysinfo = "0.33"
 windows = { version = "0.58", features = [
   "Foundation",
   "Foundation_Collections",
+  "Data_Pdf",
   "Devices_Bluetooth",
   "Devices_Bluetooth_GenericAttributeProfile",
   "Devices_Enumeration",
+  "Devices_Power",
+  "Gaming_Input",
+  "Graphics_Imaging",
   "Media_Control",
+  "Media_Ocr",
+  "Storage",
   "Storage_Streams",
+  "System_Power",
   "Wdk_Graphics_Direct3D",
   "Wdk_System_SystemInformation",
   "Win32_Devices_DeviceAndDriverInstallation",

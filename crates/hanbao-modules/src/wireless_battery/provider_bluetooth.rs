@@ -1,4 +1,7 @@
 use super::types::{classify_device_kind, wait_async, RawBatterySample};
+use super::usb_receivers::{
+    is_xbox_wireless_adapter, lookup_usb_receiver, parse_vid_pid_from_instance,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
@@ -401,13 +404,26 @@ pub fn probe_bluetooth_and_pnp(abort: &AtomicBool) -> Vec<RawBatterySample> {
         }
     }
 
-    // Fallback: emit unmatched PnP battery nodes (e.g. HID over GATT mice/keyboards missed by WinRT AEP)
+    // Fallback: emit unmatched PnP battery nodes (e.g. HID over GATT mice/keyboards or 2.4G receivers)
     for (idx, item) in pnp.into_iter().enumerate() {
         if matched_pnp.contains(&idx) {
             continue;
         }
-        let Some(name) = item.friendly_name.filter(|n| !is_generic_pnp_name(n)) else {
+        let vid_pid = parse_vid_pid_from_instance(&item.instance);
+        if vid_pid.is_some_and(|(vid, pid)| is_xbox_wireless_adapter(vid, pid)) {
             continue;
+        }
+        let resolved = vid_pid.and_then(|(vid, pid)| {
+            lookup_usb_receiver(vid, pid, item.friendly_name.as_deref())
+        });
+        let (name, kind) = if let Some((rx_name, rx_kind)) = resolved {
+            (rx_name, rx_kind.to_string())
+        } else {
+            let Some(name) = item.friendly_name.filter(|n| !is_generic_pnp_name(n)) else {
+                continue;
+            };
+            let k = classify_device_kind(&name).to_string();
+            (name, k)
         };
         let dev_key = if !item.address.is_empty() {
             format!("bt:{}", item.address)
@@ -421,7 +437,7 @@ pub fn probe_bluetooth_and_pnp(abort: &AtomicBool) -> Vec<RawBatterySample> {
         }
         samples.push(RawBatterySample {
             id: dev_key,
-            kind: classify_device_kind(&name).to_string(),
+            kind,
             name,
             percent: item.percent,
             charging: false,

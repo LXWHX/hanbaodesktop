@@ -8,8 +8,10 @@ notices are reproduced below.
 1. xiaotang-daozai (https://github.com/Renly1994/xiaotang-daozai)
    Used as design reference for Windows non-activating layered/regioned overlay
    window mechanics (WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, SetWindowRgn,
-   WM_MOUSEACTIVATE, SetWinEventHook foreground detection), as well as AI quota
-   provider protocol specifications and quota UI patterns.
+   WM_MOUSEACTIVATE, SetWinEventHook foreground detection), AI quota
+   provider protocol specifications and quota UI patterns, wireless 2.4G
+   receiver VID/PID tables, Alienware AW610M / Xbox WinRT battery probing,
+   native WinRT OCR/PDF shelf tools, and local stdio MCP bridge architecture.
    License: MIT License
 
 MIT License
@@ -133,6 +135,46 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2026 Bluskyo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+7. Japanese-Chinese-thesaurus (https://github.com/lxl66566/Japanese-Chinese-thesaurus)
+   Used as the native Japanese-to-Chinese lexicon source for JLPT N5-N1
+   wordbook glosses.
+   License: The Unlicense (Public Domain)
+
+This is free and unencumbered software released into the public domain.
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+this software, either in source code form or as a compiled binary, for any
+purpose, commercial or non-commercial, and by any means.
+For more information, please refer to <https://unlicense.org>
+
+================================================================================
+8. rs-fsrs (https://github.com/open-spaced-repetition/rs-fsrs)
+   Used as algorithmic design reference for the FSRS-5 spaced repetition
+   scheduler in crates/hanbao-modules/src/word_cards_mod.rs.
+   License: MIT License
+
+MIT License
+
+Copyright (c) 2023 Open Spaced Repetition
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

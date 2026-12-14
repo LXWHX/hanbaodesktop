@@ -163,6 +163,14 @@ let weatherCooldownTimer: number | null = null;
 let healthSubTab: "water" | "sedentary" = "water";
 let waterChartMode: "ring" | "chart" = "ring";
 let clipToast = "";
+let shelfToolBusy = false;
+let shelfSmartResult: {
+  kind: string;
+  text: string;
+  lines: string[];
+  pages?: number | null;
+  sourceName?: string;
+} | null = null;
 let confirmClearShelfUntil = 0;
 let confirmClearClipsUntil = 0;
 let aiDetailExpanded = false;
@@ -171,6 +179,8 @@ let wordCardRevealed = false;
 let wordQuizWordId: string | null = null;
 let wordQuizWrongIds = new Set<string>();
 let wordQuizCorrectPicked = false;
+let wordQuizTimer: number | null = null;
+let wordActionLockedId: string | null = null;
 let wordSpellInput = "";
 let wordSpellFeedback: "idle" | "wrong" | "correct" = "idle";
 let wordSpellComposing = false;
@@ -1270,11 +1280,12 @@ function updateCapsuleClockAndChips() {
 
       case "word-cards": {
         const wc = state.module_data["word-cards"] as WordCardsPayload | undefined;
-        if (wc?.show_in_capsule && wc.current) {
+        const capWord = wc?.capsule_word ?? wc?.current;
+        if (wc?.show_in_capsule && capWord) {
           chips.push({
             moduleId: mod.manifest.id,
             iconName: "book",
-            text: isSide ? wc.current.word.slice(0, 6) : wc.current.word,
+            text: isSide ? capWord.word.slice(0, 6) : capWord.word,
           });
         }
         break;
@@ -3279,6 +3290,11 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
     </div>
   `;
 
+  const isImageFile = (p: string) => /\.(png|jpe?g|webp|bmp|tiff?|gif|heic)$/i.test(p);
+  const isPdfFile = (p: string) => /\.pdf$/i.test(p);
+  const shelfFiles = shelf.filter((s) => !s.is_dir).map((s) => s.path);
+  const shelfImages = shelfFiles.filter(isImageFile);
+
   const shelfBodyHtml =
     shelf.length === 0
       ? `<div class="shelf-drop-compact">
@@ -3287,18 +3303,28 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
         </div>`
       : `<div class="shelf-grid-compact">${shelf
           .map(
-            (s) => `
+            (s) => {
+              const smartTag = !s.is_dir
+                ? isPdfFile(s.path)
+                  ? "摘要"
+                  : isImageFile(s.path)
+                    ? "OCR"
+                    : ""
+                : "";
+              return `
             <div class="shelf-card" data-shelf-open="${escapeHtml(s.path)}" title="${escapeHtml(s.path)}">
               <span style="color:var(--np-accent)">${icon(s.is_dir ? "folder" : "file", 15)}</span>
               <div class="shelf-card-name">${escapeHtml(s.name)}</div>
               <div class="muted" style="font-size:8px">${s.is_dir ? "文件夹" : formatBytes(s.size_bytes)}</div>
               <div class="shelf-card-actions">
+                ${smartTag ? `<button class="shelf-act-btn" data-shelf-smart="${escapeHtml(s.path)}" data-shelf-smart-name="${escapeHtml(s.name)}" title="本机${smartTag}">${smartTag}</button>` : ""}
                 <button class="shelf-act-btn" data-shelf-reveal="${escapeHtml(s.path)}" title="在文件夹中显示">${icon("externalLink", 8)}</button>
                 <button class="shelf-act-btn" data-shelf-copy="${escapeHtml(s.path)}" title="复制路径">${icon("copy", 8)}</button>
                 <button class="shelf-act-btn" data-shelf-del="${s.id}" title="移除">${icon("close", 8)}</button>
               </div>
             </div>
-          `
+          `;
+            }
           )
           .join("")}</div>`;
 
@@ -3318,6 +3344,7 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
               <div class="clip-preview">${escapeHtml(c.preview)}</div>
               <span class="muted np-mono" style="font-size:8.5px;flex-shrink:0">${formatRelativeTime(c.updated_at_ms)}</span>
               <div style="display:flex;gap:3px">
+                ${c.kind === "image" ? `<button class="np-btn mini" data-clip-ocr="${c.id}" title="本机 OCR 提取文字" style="font-size:8.5px;padding:1px 4px">OCR</button>` : ""}
                 <button class="np-btn mini${c.pinned ? " is-active" : ""}" data-clip-pin="${c.id}" title="${c.pinned ? "取消置顶" : "置顶"}">${icon("pin", 10)}</button>
                 <button class="np-btn mini" data-clip-del="${c.id}" title="删除">${icon("close", 10)}</button>
               </div>
@@ -3326,12 +3353,41 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
           )
           .join("")}</div>`;
 
+  const shelfToolsHtml =
+    shelfFiles.length > 0
+      ? `<div style="display:flex;gap:3px;align-items:center;flex-wrap:wrap">
+          ${shelfToolBusy ? `<span class="muted" style="font-size:9px">处理中…</span>` : `
+          <button class="np-btn mini" data-shelf-tool="zip" style="padding:1px 5px;font-size:9px" title="打包所有暂存文件到下载/汉堡导出">ZIP</button>
+          ${shelfImages.length >= 1 ? `<button class="np-btn mini" data-shelf-tool="compress" style="padding:1px 5px;font-size:9px" title="转为高压缩 JPG">压缩</button><button class="np-btn mini" data-shelf-tool="half" style="padding:1px 5px;font-size:9px" title="尺寸缩小 50%">缩小</button>` : ""}
+          ${shelfImages.length >= 2 ? `<button class="np-btn mini" data-shelf-tool="join" style="padding:1px 5px;font-size:9px" title="多图纵向拼接长图">拼长图</button>` : ""}
+          `}
+        </div>`
+      : "";
+
+  const smartPreviewHtml = shelfSmartResult
+    ? `<div class="np-well" style="margin-top:6px;padding:6px 8px;border-radius:6px;display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <span style="font-size:10px;font-weight:600;color:var(--np-accent)">
+            ${shelfSmartResult.kind === "pdf_summary" ? `PDF 摘要${shelfSmartResult.pages ? ` (${shelfSmartResult.pages}页)` : ""}` : "OCR 识别结果"}${shelfSmartResult.sourceName ? ` · ${escapeHtml(shelfSmartResult.sourceName)}` : ""}
+          </span>
+          <div style="display:flex;gap:4px">
+            <button id="btn-smart-copy" class="np-btn mini" style="padding:1px 6px;font-size:9px">复制</button>
+            <button id="btn-smart-close" class="np-btn mini" style="padding:1px 5px;font-size:9px">${icon("close", 9)}</button>
+          </div>
+        </div>
+        <div style="font-size:10px;line-height:1.4;max-height:74px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;user-select:text">${escapeHtml(shelfSmartResult.text)}</div>
+      </div>`
+    : "";
+
   const bodyHtml = `
     <div class="clip-shelf-split is-${splitMode}">
       <div class="shelf-pane">
         <div class="pane-head">
           <span>${icon("folder", 10)} 暂存架 (${shelf.length})</span>
-          ${shelf.length > 0 ? `<button id="btn-clear-shelf" class="np-btn mini${shelfConfirming ? " is-danger" : ""}" style="padding:1px 5px;font-size:9px">${shelfConfirming ? "确认清空?" : "清空"}</button>` : ""}
+          <div style="display:flex;gap:4px;align-items:center">
+            ${shelfToolsHtml}
+            ${shelf.length > 0 ? `<button id="btn-clear-shelf" class="np-btn mini${shelfConfirming ? " is-danger" : ""}" style="padding:1px 5px;font-size:9px">${shelfConfirming ? "确认清空?" : "清空"}</button>` : ""}
+          </div>
         </div>
         ${shelfBodyHtml}
       </div>
@@ -3343,6 +3399,7 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
         ${clipsBodyHtml}
       </div>
     </div>
+    ${smartPreviewHtml}
   `;
 
   card.innerHTML = `${headerHtml}${bodyHtml}`;
@@ -3459,6 +3516,102 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
       e.stopPropagation();
       void invoke("shelf_remove_item", { id: Number(btn.dataset.shelfDel) });
     });
+  });
+
+  const showClipToast = (msg: string) => {
+    clipToast = msg;
+    renderClipboardShelfCard(card, mod, true);
+    window.setTimeout(() => {
+      if (clipToast === msg) {
+        clipToast = "";
+        renderClipboardShelfCard(card, mod, true);
+      }
+    }, 2000);
+  };
+
+  card.querySelectorAll<HTMLButtonElement>("[data-clip-ocr]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = Number(btn.dataset.clipOcr);
+      shelfToolBusy = true;
+      renderClipboardShelfCard(card, mod, true);
+      void invoke<{ kind: string; text: string; lines: string[]; pages?: number | null }>(
+        "clipboard_ocr_item",
+        { id }
+      )
+        .then((res) => {
+          shelfToolBusy = false;
+          shelfSmartResult = { ...res, sourceName: "剪贴板截图" };
+          capMascot.react("happy");
+          headerMascot.react("happy");
+          showClipToast("OCR 已复制");
+        })
+        .catch((err) => {
+          shelfToolBusy = false;
+          showClipToast(String(err).slice(0, 24));
+        });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-shelf-smart]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const path = btn.dataset.shelfSmart;
+      const sourceName = btn.dataset.shelfSmartName ?? "";
+      if (!path) return;
+      shelfToolBusy = true;
+      renderClipboardShelfCard(card, mod, true);
+      void invoke<{ kind: string; text: string; lines: string[]; pages?: number | null }>(
+        "shelf_smart_read",
+        { path, copyToClipboard: false }
+      )
+        .then((res) => {
+          shelfToolBusy = false;
+          shelfSmartResult = { ...res, sourceName };
+          capMascot.react("happy");
+          headerMascot.react("happy");
+          renderClipboardShelfCard(card, mod, true);
+        })
+        .catch((err) => {
+          shelfToolBusy = false;
+          showClipToast(String(err).slice(0, 24));
+        });
+    });
+  });
+
+  card.querySelectorAll<HTMLButtonElement>("[data-shelf-tool]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const op = btn.dataset.shelfTool;
+      if (!op) return;
+      const paths = op === "zip" ? shelfFiles : shelfImages;
+      if (paths.length === 0) return;
+      shelfToolBusy = true;
+      renderClipboardShelfCard(card, mod, true);
+      void invoke<string[]>("shelf_batch_tool", { op, paths })
+        .then((out) => {
+          shelfToolBusy = false;
+          capMascot.react("happy");
+          headerMascot.react("happy");
+          showClipToast(`已导出 ${out.length} 个文件`);
+        })
+        .catch((err) => {
+          shelfToolBusy = false;
+          showClipToast(String(err).slice(0, 24));
+        });
+    });
+  });
+
+  card.querySelector("#btn-smart-copy")?.addEventListener("click", () => {
+    if (!shelfSmartResult?.text) return;
+    void navigator.clipboard.writeText(shelfSmartResult.text).then(() => {
+      showClipToast("RESULT COPIED");
+    });
+  });
+
+  card.querySelector("#btn-smart-close")?.addEventListener("click", () => {
+    shelfSmartResult = null;
+    renderClipboardShelfCard(card, mod, true);
   });
 }
 
@@ -4822,7 +4975,12 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   const cur = wc.current;
   const wordChanged = Boolean(cur && cur.id !== wordQuizWordId);
   if (wordChanged && cur) {
+    if (wordQuizTimer !== null) {
+      window.clearTimeout(wordQuizTimer);
+      wordQuizTimer = null;
+    }
     wordQuizWordId = cur.id;
+    wordActionLockedId = null;
     wordQuizWrongIds = new Set<string>();
     wordQuizCorrectPicked = false;
     wordCardRevealed = false;
@@ -4830,8 +4988,13 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     wordSpellFeedback = "idle";
   }
 
+  const newToday = wc.new_today ?? wc.learned_today;
+  const reviewedToday = wc.reviewed_today ?? 0;
+
   if (!fullPage) {
-    const subTag = cur ? `${wc.lang === "ja" ? "JP" : "EN"} · ${wc.learned_today}/${wc.daily_goal}` : "空";
+    const subTag = cur
+      ? `${wc.lang === "ja" ? "JP" : "EN"} · 新${newToday}/${wc.daily_goal}${reviewedToday > 0 ? ` · 复${reviewedToday}` : ""}`
+      : "空";
     const wordSub = cur
       ? wc.lang === "ja" && cur.kana && cur.kana !== cur.word && !wc.hide_furigana
         ? `${cur.word} (${cur.kana})`
@@ -4856,9 +5019,9 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   const prevSelStart = prevSpellEl?.selectionStart ?? wordSpellInput.length;
   const prevSelEnd = prevSpellEl?.selectionEnd ?? wordSpellInput.length;
 
-  const goalPct = wc.daily_goal > 0 ? Math.min(100, Math.round((wc.learned_today / wc.daily_goal) * 100)) : 0;
+  const goalPct = wc.daily_goal > 0 ? Math.min(100, Math.round((newToday / wc.daily_goal) * 100)) : 0;
   const mascotExpr: MiniMascotExpr =
-    wordMascotReaction === "happy" || wc.learned_today >= wc.daily_goal
+    wordMascotReaction === "happy" || newToday >= wc.daily_goal
       ? "celebrate"
       : wordMascotReaction === "encourage"
         ? "encourage"
@@ -4890,6 +5053,24 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     </div>
   `;
 
+  const activeQueue = wc.study_queue || "mixed";
+  const queueSeg = `
+    <div class="theme-seg" title="切换出词队列策略">
+      ${(
+        [
+          ["mixed", "混合"],
+          ["review", "复习"],
+          ["new", "新词"],
+        ] as const
+      )
+        .map(
+          ([id, lbl]) =>
+            `<button type="button" class="theme-seg-btn${activeQueue === id ? " is-active" : ""}" data-wc-queue="${id}">${lbl}</button>`
+        )
+        .join("")}
+    </div>
+  `;
+
   const quizTypeToggle =
     wc.lang === "ja" && wc.mode === "quiz"
       ? `<div class="theme-seg">
@@ -4903,11 +5084,15 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   const statusTag = cur
     ? cur.is_due
       ? `<span class="np-tag" style="color:var(--np-warn);border-color:var(--np-warn-border)">到期复习</span>`
-      : cur.level >= 4
-        ? `<span class="np-tag is-live">Lv.${cur.level}</span>`
-        : cur.level > 0
-          ? `<span class="np-tag">Lv.${cur.level}</span>`
-          : `<span class="np-tag">新词</span>`
+      : cur.state === "relearning"
+        ? `<span class="np-tag" style="color:var(--np-warn);border-color:var(--np-warn-border)">重学中</span>`
+        : cur.state === "learning"
+          ? `<span class="np-tag">学习中</span>`
+          : cur.state === "review"
+            ? cur.stability_days >= 14
+              ? `<span class="np-tag is-live">已掌握</span>`
+              : `<span class="np-tag is-live">Lv.${cur.level}</span>`
+            : `<span class="np-tag">新词</span>`
     : "";
 
   const masteryDots = cur
@@ -5085,16 +5270,18 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
                          : ""
                      }
                    </div>`
-                : `<div class="muted" style="font-size:10px;margin-top:4px">点击卡片或按空格翻面 · 1/2/3 快速自评</div>`
+                : `<div class="muted" style="font-size:10px;margin-top:4px">点击卡片或按空格翻面 · 1/2/3/4 快速自评</div>`
             }
           </div>
         </div>
       `;
+      const prevInt = cur.interval_preview;
       footerHtml = `
         <div class="wc-srs-bar">
-          <button id="btn-wc-forgot" class="wc-srs-btn wc-btn-forgot" title="快捷键 1">不认识<span class="wc-srs-sub">2m</span></button>
-          <button id="btn-wc-fuzzy" class="wc-srs-btn wc-btn-fuzzy" title="快捷键 2">模糊<span class="wc-srs-sub">5m</span></button>
-          <button id="btn-wc-know" class="wc-srs-btn wc-btn-know" title="快捷键 3">认识 ✓</button>
+          <button id="btn-wc-forgot" class="wc-srs-btn wc-btn-forgot" title="快捷键 1">不认识<span class="wc-srs-sub">${escapeHtml(prevInt?.forgot || "1m")}</span></button>
+          <button id="btn-wc-fuzzy" class="wc-srs-btn wc-btn-fuzzy" title="快捷键 2">模糊<span class="wc-srs-sub">${escapeHtml(prevInt?.fuzzy || "6m")}</span></button>
+          <button id="btn-wc-know" class="wc-srs-btn wc-btn-know" title="快捷键 3">认识<span class="wc-srs-sub">${escapeHtml(prevInt?.know || "10m")}</span></button>
+          <button id="btn-wc-easy" class="wc-srs-btn wc-btn-easy" title="快捷键 4">简单<span class="wc-srs-sub">${escapeHtml(prevInt?.easy || "4天")}</span></button>
           <button id="btn-wc-next" class="np-btn mini" title="换一词">换词</button>
         </div>
       `;
@@ -5112,7 +5299,7 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
         <div class="wc-header-right">
           <span class="wc-meta-left">${statusTag}${masteryDots}</span>
           <button type="button" id="btn-wc-mascot" class="wc-pet-btn is-${wordMascotReaction}" title="点我打个招呼">
-            ${buildMiniMascotSvg(mascotExpr, { sparkle: wc.learned_today >= wc.daily_goal || wordMascotReaction === "happy" })}
+            ${buildMiniMascotSvg(mascotExpr, { sparkle: newToday >= wc.daily_goal || wordMascotReaction === "happy" })}
           </button>
           ${langSeg}
           <button id="btn-wc-cfg" class="np-btn mini">词本</button>
@@ -5121,12 +5308,12 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       <div class="wc-controls-row">
         <div style="display:inline-flex;align-items:center;gap:5px">
           ${modeSeg}
-          ${quizTypeToggle}
+          ${quizTypeToggle || queueSeg}
         </div>
-        <span class="np-mono muted" style="font-size:9.5px">${wc.mode === "quiz" ? `今日 ${wc.learned_today}/${wc.daily_goal} · ` : ""}待复习 ${wc.due_count} · 连续 ${wc.streak_days}天</span>
+        <span class="np-mono muted" style="font-size:9.5px">复习 ${reviewedToday} · 待复 ${wc.due_count} · 连续 ${wc.streak_days}天</span>
       </div>
       <div class="wc-goal-row">
-        <span class="np-mono">今日 ${wc.learned_today}/${wc.daily_goal}</span>
+        <span class="np-mono">新学 ${newToday}/${wc.daily_goal}</span>
         <div class="wc-goal-bar"><div class="wc-goal-fill" style="width:${goalPct}%"></div></div>
         <span class="np-mono">掌握 ${wc.mastered_count}/${wc.total_words}</span>
       </div>
@@ -5140,10 +5327,19 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     triggerWordMascot(card, "happy");
   });
 
+  const clearPendingQuizTimer = () => {
+    if (wordQuizTimer !== null) {
+      window.clearTimeout(wordQuizTimer);
+      wordQuizTimer = null;
+    }
+  };
+
   card.querySelectorAll<HTMLButtonElement>("[data-wc-lang]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const lang = btn.dataset.wcLang;
       if (!lang || lang === wc.lang) return;
+      clearPendingQuizTimer();
+      wordActionLockedId = null;
       wordCardRevealed = false;
       wordQuizWrongIds.clear();
       wordQuizCorrectPicked = false;
@@ -5158,6 +5354,8 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     btn.addEventListener("click", () => {
       const book = btn.dataset.wcBook;
       if (!book || book === wc.book) return;
+      clearPendingQuizTimer();
+      wordActionLockedId = null;
       wordCardRevealed = false;
       wordQuizWrongIds.clear();
       wordQuizCorrectPicked = false;
@@ -5171,6 +5369,8 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     btn.addEventListener("click", () => {
       const mode = btn.dataset.wcMode;
       if (!mode || mode === wc.mode) return;
+      clearPendingQuizTimer();
+      wordActionLockedId = null;
       wordCardRevealed = false;
       wordQuizWrongIds.clear();
       wordQuizCorrectPicked = false;
@@ -5183,10 +5383,20 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     });
   });
 
+  card.querySelectorAll<HTMLButtonElement>("[data-wc-queue]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = btn.dataset.wcQueue;
+      if (!q || q === activeQueue) return;
+      clearPendingQuizTimer();
+      void invoke("word_cards_action", { action: "set_settings", payload: { study_queue: q } });
+    });
+  });
+
   card.querySelectorAll<HTMLButtonElement>("[data-wc-qtype]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const qtype = btn.dataset.wcQtype;
       if (!qtype || qtype === wc.quiz_type) return;
+      clearPendingQuizTimer();
       wordQuizWrongIds.clear();
       wordQuizCorrectPicked = false;
       void invoke("word_cards_action", { action: "set_settings", payload: { quiz_type: qtype } });
@@ -5226,19 +5436,23 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
 
   card.querySelectorAll<HTMLButtonElement>("[data-wc-opt]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!cur || wordQuizCorrectPicked) return;
+      if (!cur || wordQuizCorrectPicked || wordActionLockedId === cur.id) return;
       const chosenId = btn.dataset.wcOpt ?? "";
       if (!chosenId || wordQuizWrongIds.has(chosenId)) return;
-      const correct = chosenId === cur.id;
+      const targetId = cur.id;
+      const correct = chosenId === targetId;
       if (correct) {
         wordQuizCorrectPicked = true;
+        wordActionLockedId = targetId;
         wordComboCount += 1;
         wordMascotReaction = "happy";
         renderWordCardsCard(card, mod, fullPage);
-        window.setTimeout(() => {
+        clearPendingQuizTimer();
+        wordQuizTimer = window.setTimeout(() => {
+          wordQuizTimer = null;
           void invoke("word_cards_action", {
             action: "quiz_answer",
-            payload: { id: cur.id, chosen_id: chosenId },
+            payload: { id: targetId, chosen_id: chosenId },
           });
         }, 460);
       } else {
@@ -5248,7 +5462,7 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
         renderWordCardsCard(card, mod, fullPage);
         void invoke("word_cards_action", {
           action: "quiz_answer",
-          payload: { id: cur.id, chosen_id: chosenId },
+          payload: { id: targetId, chosen_id: chosenId },
         });
       }
     });
@@ -5351,7 +5565,9 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     void invoke("word_cards_action", { action: "spell_hint" });
   });
   card.querySelector("#btn-wc-skip-spell")?.addEventListener("click", () => {
-    if (!cur) return;
+    if (!cur || wordActionLockedId === cur.id) return;
+    wordActionLockedId = cur.id;
+    clearPendingQuizTimer();
     wordSpellInput = "";
     wordSpellFeedback = "idle";
     wordComboCount = 0;
@@ -5360,6 +5576,8 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   });
 
   card.querySelector("#btn-wc-prev")?.addEventListener("click", () => {
+    clearPendingQuizTimer();
+    wordActionLockedId = null;
     wordCardRevealed = false;
     wordQuizWrongIds.clear();
     wordQuizCorrectPicked = false;
@@ -5368,6 +5586,8 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     void invoke("word_cards_action", { action: "prev" });
   });
   card.querySelector("#btn-wc-next")?.addEventListener("click", () => {
+    clearPendingQuizTimer();
+    wordActionLockedId = null;
     wordCardRevealed = false;
     wordQuizWrongIds.clear();
     wordQuizCorrectPicked = false;
@@ -5376,7 +5596,9 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     void invoke("word_cards_action", { action: "next" });
   });
   card.querySelector("#btn-wc-forgot")?.addEventListener("click", () => {
-    if (!cur) return;
+    if (!cur || wordActionLockedId === cur.id) return;
+    wordActionLockedId = cur.id;
+    clearPendingQuizTimer();
     wordCardRevealed = false;
     wordQuizWrongIds.clear();
     wordQuizCorrectPicked = false;
@@ -5385,7 +5607,9 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     void invoke("word_cards_action", { action: "forgot", payload: { id: cur.id } });
   });
   card.querySelector("#btn-wc-fuzzy")?.addEventListener("click", () => {
-    if (!cur) return;
+    if (!cur || wordActionLockedId === cur.id) return;
+    wordActionLockedId = cur.id;
+    clearPendingQuizTimer();
     wordCardRevealed = false;
     wordQuizWrongIds.clear();
     wordQuizCorrectPicked = false;
@@ -5393,13 +5617,26 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     void invoke("word_cards_action", { action: "fuzzy", payload: { id: cur.id } });
   });
   card.querySelector("#btn-wc-know")?.addEventListener("click", () => {
-    if (!cur) return;
+    if (!cur || wordActionLockedId === cur.id) return;
+    wordActionLockedId = cur.id;
+    clearPendingQuizTimer();
     wordCardRevealed = false;
     wordQuizWrongIds.clear();
     wordQuizCorrectPicked = false;
     wordComboCount += 1;
     triggerWordMascot(card, "happy");
     void invoke("word_cards_action", { action: "know", payload: { id: cur.id } });
+  });
+  card.querySelector("#btn-wc-easy")?.addEventListener("click", () => {
+    if (!cur || wordActionLockedId === cur.id) return;
+    wordActionLockedId = cur.id;
+    clearPendingQuizTimer();
+    wordCardRevealed = false;
+    wordQuizWrongIds.clear();
+    wordQuizCorrectPicked = false;
+    wordComboCount += 1;
+    triggerWordMascot(card, "happy");
+    void invoke("word_cards_action", { action: "easy", payload: { id: cur.id } });
   });
   card.querySelector("#btn-wc-cfg")?.addEventListener("click", () => {
     void invoke("open_onboarding", { step: 2, section: "word-cards" });
@@ -7366,6 +7603,13 @@ async function main() {
           }
         } else if (e.key === "3") {
           const b = wcCard.querySelector<HTMLButtonElement>("#btn-wc-know");
+          if (b) {
+            e.preventDefault();
+            b.click();
+            return;
+          }
+        } else if (e.key === "4") {
+          const b = wcCard.querySelector<HTMLButtonElement>("#btn-wc-easy");
           if (b) {
             e.preventDefault();
             b.click();

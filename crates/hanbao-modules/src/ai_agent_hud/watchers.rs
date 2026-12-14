@@ -109,13 +109,78 @@ impl PassiveLogTailer {
         }
 
         if !self.initialized {
-            for (_, path) in files {
-                if let Ok(meta) = fs::metadata(&path) {
-                    self.offsets.insert(path, meta.len());
+            let active_cutoff = SystemTime::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let mut initial_events = Vec::new();
+            for (agent, path) in files {
+                let Ok(meta) = fs::metadata(&path) else {
+                    continue;
+                };
+                let len = meta.len();
+                self.offsets.insert(path.clone(), len);
+                let is_very_recent = meta
+                    .modified()
+                    .map(|mt| mt >= active_cutoff)
+                    .unwrap_or(false);
+                if !is_very_recent || len == 0 {
+                    continue;
+                }
+                let start = len.saturating_sub(32 * 1024);
+                let to_read = (len - start) as usize;
+                let Ok(mut f) = File::open(&path) else {
+                    continue;
+                };
+                if f.seek(SeekFrom::Start(start)).is_err() {
+                    continue;
+                }
+                let mut buf = vec![0u8; to_read];
+                if f.read_exact(&mut buf).is_err() {
+                    continue;
+                }
+                let slice = if start > 0 {
+                    match buf.iter().position(|&b| b == b'\n') {
+                        Some(pos) if pos + 1 < buf.len() => &buf[pos + 1..],
+                        _ => continue,
+                    }
+                } else {
+                    &buf[..]
+                };
+                let text = String::from_utf8_lossy(slice);
+                let fallback_sid = path
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.file_name())
+                    .or_else(|| path.file_stem())
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "session".to_string());
+                let mut latest_ev: Option<NormalizedAgentEvent> = None;
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                        if let Some(ev) = parse_transcript_line(agent, &fallback_sid, &val) {
+                            latest_ev = Some(ev);
+                        }
+                    }
+                }
+                if let Some(ev) = latest_ev {
+                    if matches!(
+                        ev.phase,
+                        AgentPhase::Thinking
+                            | AgentPhase::Searching
+                            | AgentPhase::ToolRunning
+                            | AgentPhase::WaitingApproval
+                    ) {
+                        initial_events.push(ev);
+                    }
                 }
             }
             self.initialized = true;
-            return Vec::new();
+            return initial_events;
         }
 
         let mut events = Vec::new();
@@ -253,15 +318,13 @@ fn extract_agy_tool_summary(args: &Value) -> Option<String> {
     None
 }
 
-fn parse_agy_wait_ms(args: &Value) -> u64 {
-    let raw_ms = args
-        .get("WaitMsBeforeAsync")
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| unquote_agy_arg(v).and_then(|s| s.parse::<u64>().ok()))
-        })
-        .unwrap_or(5_000);
-    raw_ms.clamp(2_000, 10_000)
+fn is_agy_bypass_sandbox(args: &Value) -> bool {
+    match args.get("BypassSandbox") {
+        Some(Value::Bool(b)) => *b,
+        Some(_) => unquote_agy_arg(&args["BypassSandbox"])
+            .is_some_and(|s| s.eq_ignore_ascii_case("true")),
+        None => false,
+    }
 }
 
 fn is_agy_choice_tool(name: &str) -> bool {
@@ -321,10 +384,15 @@ fn parse_agy_transcript_line(
                         });
                     }
 
-                    let wait_ms = if tool_name.eq_ignore_ascii_case("run_command") {
-                        parse_agy_wait_ms(args) + 1_500
+                    // Only commands requesting BypassSandbox can actually pause on an agy
+                    // elevation/approval prompt; sandboxed run_command and normal read/edit
+                    // tools auto-execute in the background and should never pop "待确认".
+                    let wait_ms = if tool_name.eq_ignore_ascii_case("run_command")
+                        && is_agy_bypass_sandbox(args)
+                    {
+                        Some(3_500)
                     } else {
-                        2_500
+                        None
                     };
                     return Some(NormalizedAgentEvent {
                         session_id: sid,
@@ -337,7 +405,7 @@ fn parse_agy_transcript_line(
                         tool_name: Some(tool_name.to_string()),
                         tool_summary: summary,
                         tool_status: Some("running".to_string()),
-                        pending_wait_ms: Some(wait_ms),
+                        pending_wait_ms: wait_ms,
                         timestamp_ms: ts,
                     });
                 }
@@ -515,7 +583,7 @@ mod tests {
 
     #[test]
     fn parses_agy_planner_response_run_command_and_read_file_with_wait_deadlines() {
-        let cmd_line = json!({
+        let sandboxed_cmd = json!({
             "step_index": 6,
             "type": "PLANNER_RESPONSE",
             "thinking": "Running pytest",
@@ -527,14 +595,30 @@ mod tests {
                 }
             }]
         });
-        let ev_cmd = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &cmd_line).unwrap();
+        let ev_cmd = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &sandboxed_cmd).unwrap();
         assert_eq!(ev_cmd.phase, AgentPhase::ToolRunning);
         assert_eq!(ev_cmd.tool_name.as_deref(), Some("run_command"));
         assert_eq!(
             ev_cmd.tool_summary.as_deref(),
             Some("python -m pytest tests/ > var_pytest_out.txt")
         );
-        assert_eq!(ev_cmd.pending_wait_ms, Some(11_500));
+        assert_eq!(ev_cmd.pending_wait_ms, None);
+
+        let unsandboxed_cmd = json!({
+            "step_index": 7,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "run_command",
+                "args": {
+                    "BypassSandbox": true,
+                    "CommandLine": "\"npm run tauri build\"",
+                    "WaitMsBeforeAsync": "10000"
+                }
+            }]
+        });
+        let ev_bypass = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &unsandboxed_cmd).unwrap();
+        assert_eq!(ev_bypass.phase, AgentPhase::ToolRunning);
+        assert_eq!(ev_bypass.pending_wait_ms, Some(3_500));
 
         let read_line = json!({
             "step_index": 8,
@@ -549,10 +633,24 @@ mod tests {
         let ev_read = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &read_line).unwrap();
         assert_eq!(ev_read.phase, AgentPhase::Searching);
         assert_eq!(ev_read.tool_name.as_deref(), Some("read_file"));
-        assert_eq!(ev_read.pending_wait_ms, Some(2_500));
+        assert_eq!(ev_read.pending_wait_ms, None);
+
+        let ask_line = json!({
+            "step_index": 9,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "ask_question",
+                "args": {
+                    "questions": [{ "question": "\"Pick a target?\"" }]
+                }
+            }]
+        });
+        let ev_ask = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &ask_line).unwrap();
+        assert_eq!(ev_ask.phase, AgentPhase::WaitingApproval);
+        assert_eq!(ev_ask.pending_wait_ms, None);
 
         let done_line = json!({
-            "step_index": 9,
+            "step_index": 10,
             "type": "GENERIC",
             "status": "DONE"
         });

@@ -112,6 +112,32 @@ impl ClipboardShelfModule {
         Ok(())
     }
 
+    pub fn ocr_clip_item(
+        &self,
+        ctx: &ModuleContext,
+        id: i64,
+    ) -> Result<crate::shelf_tools::ShelfSmartResult, String> {
+        let db = ctx
+            .history_db
+            .as_ref()
+            .ok_or_else(|| "history database unavailable".to_string())?;
+        let item = db
+            .get_clipboard_item(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "clipboard item not found".to_string())?;
+        if item.kind != "image" {
+            return Err("仅支持对剪贴板图片执行 OCR 识别".to_string());
+        }
+        let path = item
+            .image_path
+            .as_deref()
+            .ok_or_else(|| "图片文件不存在".to_string())?;
+        let result = crate::shelf_tools::ocr_image_file(Path::new(path))?;
+        write_text_to_clipboard(&result.text)?;
+        ctx.trigger_transient_mood_with_cd("clip_ocr", "proud", 5);
+        Ok(result)
+    }
+
     pub fn add_shelf_paths(&self, ctx: &ModuleContext, paths: Vec<String>) -> Result<(), String> {
         let db = ctx
             .history_db
@@ -531,6 +557,10 @@ fn handle_clipboard_change(state: &ListenerState) {
     let mut updated = false;
 
     if let Some(text) = text_opt {
+        if crate::shelf_tools::is_sensitive_clipboard_text(&text) {
+            debug!("skipped sensitive clipboard text");
+            return;
+        }
         let hash = fnv1a_hex(text.as_bytes());
         let preview = make_preview(&text);
         if db

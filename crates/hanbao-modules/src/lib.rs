@@ -6,6 +6,8 @@ pub mod input_status_mod;
 pub mod live_pay_mod;
 pub mod pomodoro_focus_mod;
 pub mod registry;
+#[cfg(windows)]
+pub mod shelf_tools;
 pub mod sysinfo_mod;
 #[cfg(windows)]
 pub mod sysinfo_win;

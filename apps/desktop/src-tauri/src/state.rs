@@ -182,6 +182,7 @@ pub struct AppState {
     pub oled_shift_px: Mutex<(i32, i32)>,
     pub tray_items: Mutex<Option<TrayCheckItems>>,
     pub update_status: Mutex<UpdateStatusDto>,
+    pub mcp_bridge: Mutex<Option<crate::mcp::McpBridge>>,
     pub quitting: AtomicBool,
 }
 
@@ -266,6 +267,7 @@ impl AppState {
             oled_shift_px: Mutex::new((0, 0)),
             tray_items: Mutex::new(None),
             update_status: Mutex::new(UpdateStatusDto::default()),
+            mcp_bridge: Mutex::new(None),
             quitting: AtomicBool::new(false),
         });
         bus.attach_state(state.clone());
@@ -277,6 +279,32 @@ impl AppState {
             .lock()
             .map(|c| c.general.coexistence_mode)
             .unwrap_or(false)
+    }
+
+    pub fn sync_mcp_bridge(self: &Arc<Self>) {
+        let enabled = self
+            .config
+            .lock()
+            .map(|c| c.general.mcp_enabled)
+            .unwrap_or(false);
+        let Ok(mut slot) = self.mcp_bridge.lock() else {
+            return;
+        };
+        if enabled {
+            if slot.is_none() {
+                match crate::mcp::McpBridge::start(self.clone()) {
+                    Ok(bridge) => {
+                        info!("local MCP bridge started");
+                        *slot = Some(bridge);
+                    }
+                    Err(err) => {
+                        warn!("failed to start local MCP bridge: {}", err);
+                    }
+                }
+            }
+        } else if slot.take().is_some() {
+            info!("local MCP bridge stopped");
+        }
     }
 
     pub fn should_suppress_input_hud(&self) -> bool {

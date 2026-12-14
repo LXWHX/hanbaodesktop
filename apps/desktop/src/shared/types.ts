@@ -205,6 +205,7 @@ export interface GeneralConfig {
   clipboard_shelf_layout?: ClipboardShelfLayout;
   caps_lock_hud?: boolean;
   input_language_hud?: boolean;
+  mcp_enabled?: boolean;
   update_feed_url?: string;
 }
 
@@ -607,6 +608,13 @@ export interface WordBookMetaDto {
   due: number;
 }
 
+export interface WordCardIntervalPreviewDto {
+  forgot: string;
+  fuzzy: string;
+  know: string;
+  easy: string;
+}
+
 export interface WordCardItemDto {
   id: string;
   lang: "en" | "ja";
@@ -622,6 +630,9 @@ export interface WordCardItemDto {
   level: number;
   is_due: boolean;
   err_count: number;
+  state: "new" | "learning" | "review" | "relearning";
+  stability_days: number;
+  interval_preview: WordCardIntervalPreviewDto;
 }
 
 export interface WordCardsQuizOptionDto {
@@ -639,16 +650,21 @@ export interface WordCardsPayload {
   voice_accent: "us" | "uk";
   daily_goal: number;
   learned_today: number;
+  new_today: number;
+  reviewed_today: number;
   total_words: number;
   mastered_count: number;
+  learning_count: number;
   due_count: number;
   mistake_count: number;
   streak_days: number;
   spell_hint_count: number;
+  study_queue: "mixed" | "review" | "new";
   show_in_capsule: boolean;
   capsule_rotate_secs: number;
   available_books: WordBookMetaDto[];
   current?: WordCardItemDto | null;
+  capsule_word?: WordCardItemDto | null;
   quiz_options: WordCardsQuizOptionDto[];
   custom_words: WordCardItemDto[];
   updated_at_ms: number;

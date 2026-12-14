@@ -540,6 +540,8 @@ pub struct GeneralConfig {
     #[serde(default = "default_true")]
     pub input_language_hud: bool,
     #[serde(default)]
+    pub mcp_enabled: bool,
+    #[serde(default)]
     pub update_feed_url: String,
 }
 
@@ -635,6 +637,7 @@ impl Default for GeneralConfig {
             clipboard_shelf_layout: ClipboardShelfLayout::Vertical,
             caps_lock_hud: true,
             input_language_hud: true,
+            mcp_enabled: false,
             update_feed_url: String::new(),
         }
     }

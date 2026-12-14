@@ -3844,6 +3844,27 @@ function renderSettingsMain() {
           .join("")}
       </div>
       <div class="sec-hint" style="margin-top:8px">已实测验证：Claude Code / OpenCode / agy；其余工具当前为实验性接入。智谱 Coding Plan（GLM）若运行在 Claude Code / OpenCode / Cursor / Qwen Code 中，接入对应工具即可自动联动；豆包办公桌面端暂未开放本地 Hook 接口，字节系 IDE 已内置 Trae 支持。</div>
+
+      <div class="sec-label" style="margin-top:16px">本地 MCP 服务接入（实验性）</div>
+      <div class="sec-card">
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">启用本机 stdio MCP 桥接服务</div>
+            <div class="sec-row-desc">为 Claude Code / Cursor / Codex / Qoder 提供受控工具：番茄计时（focus_timer）、喝水久坐打卡（health_reminder）、桌宠状态与心情（pet_status）、近期剪贴板预览（clipboard_recent）</div>
+          </div>
+          ${switchHtml("agent-mcp-toggle", Boolean(snapshot.config.general.mcp_enabled), snapshot.config.general.mcp_enabled ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">客户端配置片段（--mcp stdio 入口）</div>
+            <div class="sec-row-desc">开启服务后，将对应配置粘贴到客户端的 MCP 配置文件即可</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" id="btn-mcp-copy-json" class="np-btn mini">复制 JSON 配置</button>
+            <button type="button" id="btn-mcp-copy-toml" class="np-btn mini">复制 Codex TOML</button>
+          </div>
+        </div>
+      </div>
     `;
 
     bindFeatureHeaderToggle("ai-agent-hud");
@@ -3899,6 +3920,30 @@ function renderSettingsMain() {
           payload: { kind, agent: "claude_code" },
         });
       });
+    });
+    settingsMain.querySelector("#agent-mcp-toggle")?.addEventListener("click", () => {
+      const next = !Boolean(snapshot?.config.general.mcp_enabled);
+      updateGeneralPatch({ mcp_enabled: next });
+      renderSettingsMain();
+      showToast(next ? "已开启本地 MCP 服务" : "已关闭本地 MCP 服务");
+    });
+    settingsMain.querySelector("#btn-mcp-copy-json")?.addEventListener("click", async () => {
+      try {
+        const snippet = await invoke<string>("mcp_get_client_config", { format: "json" });
+        await navigator.clipboard.writeText(snippet);
+        showToast("已复制 MCP JSON 配置");
+      } catch (err) {
+        showToast(`复制失败: ${String(err)}`);
+      }
+    });
+    settingsMain.querySelector("#btn-mcp-copy-toml")?.addEventListener("click", async () => {
+      try {
+        const snippet = await invoke<string>("mcp_get_client_config", { format: "toml" });
+        await navigator.clipboard.writeText(snippet);
+        showToast("已复制 Codex TOML 配置");
+      } catch (err) {
+        showToast(`复制失败: ${String(err)}`);
+      }
     });
     return;
   }
@@ -4122,6 +4167,7 @@ function renderSettingsMain() {
     const voiceAccent = String(saved.voice_accent ?? wc?.voice_accent ?? "us");
     const hideFurigana = Boolean(saved.hide_furigana ?? wc?.hide_furigana ?? false);
     const dailyGoal = Number(saved.daily_goal ?? wc?.daily_goal ?? 20);
+    const studyQueue = String(saved.study_queue ?? wc?.study_queue ?? "mixed");
     const showInCap = saved.show_in_capsule !== undefined ? Boolean(saved.show_in_capsule) : (wc?.show_in_capsule ?? true);
     const rotateSecs = Number(saved.capsule_rotate_secs ?? wc?.capsule_rotate_secs ?? 30);
     const customWords = wc?.custom_words ?? [];
@@ -4156,7 +4202,7 @@ function renderSettingsMain() {
     settingsMain.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between">
         <h2 class="sec-page-title">随手背词</h2>
-        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">全量分级词库 · SRS 遗忘曲线</span>
+        <span class="np-mono" style="font-size:11px;color:var(--np-accent)">原生词库 · FSRS-5 记忆曲线</span>
       </div>
       ${renderFeatureHeaderCard(mod, "book")}
       ${mod.enabled ? "" : renderModuleDisabledHint("随手背词")}
@@ -4217,10 +4263,21 @@ function renderSettingsMain() {
         </div>
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">每日学习目标</div>
-            <div class="sec-row-desc">每日计划学习词条数（5 - 200），达标计入连续打卡天数</div>
+            <div class="sec-row-title">每日新词目标</div>
+            <div class="sec-row-desc">每日计划新学词条数（5 - 200）；往日旧词复习单独统计，不占用今日新词名额</div>
           </div>
           <input id="wc-goal-inp" type="number" min="5" max="200" class="np-input" style="width:90px;text-align:right" value="${dailyGoal}" />
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">学习队列策略</div>
+            <div class="sec-row-desc">控制出词优先级：混合（先清到期复习再学新词）、仅复习或仅学新词</div>
+          </div>
+          <select id="wc-queue-sel" class="ctrl-select">
+            <option value="mixed" ${studyQueue === "mixed" ? "selected" : ""}>混合（复习优先）</option>
+            <option value="review" ${studyQueue === "review" ? "selected" : ""}>仅复习到期词</option>
+            <option value="new" ${studyQueue === "new" ? "selected" : ""}>仅学未学新词</option>
+          </select>
         </div>
         <div class="sec-row">
           <div>
@@ -4232,7 +4289,7 @@ function renderSettingsMain() {
         <div class="sec-row">
           <div>
             <div class="sec-row-title">胶囊自动轮换间隔</div>
-            <div class="sec-row-desc">每隔指定时间自动切换到下一个待复习或新词</div>
+            <div class="sec-row-desc">仅轮播收起态胶囊预览词，不会打断或跳过展开学习中的当前单词</div>
           </div>
           <select id="wc-rot-sel" class="ctrl-select">
             <option value="0" ${rotateSecs === 0 ? "selected" : ""}>手动切换</option>
@@ -4319,6 +4376,10 @@ function renderSettingsMain() {
     settingsMain.querySelector<HTMLInputElement>("#wc-goal-inp")?.addEventListener("change", (e) => {
       const val = Math.max(5, Math.min(200, Number((e.target as HTMLInputElement).value) || 20));
       commitWcSettings({ daily_goal: val });
+    });
+    settingsMain.querySelector<HTMLSelectElement>("#wc-queue-sel")?.addEventListener("change", (e) => {
+      const q = (e.target as HTMLSelectElement).value;
+      if (q) commitWcSettings({ study_queue: q });
     });
     settingsMain.querySelector("#wc-cap-show")?.addEventListener("click", () => {
       commitWcSettings({ show_in_capsule: !showInCap });

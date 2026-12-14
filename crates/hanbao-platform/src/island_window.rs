@@ -984,41 +984,200 @@ pub fn is_process_alive(pid: u32) -> bool {
     }
 }
 
+fn is_dedicated_agent_binary(lower_proc: &str) -> bool {
+    matches!(
+        lower_proc,
+        "claude.exe"
+            | "opencode.exe"
+            | "opencode-cli.exe"
+            | "codex.exe"
+            | "agy.exe"
+            | "antigravity.exe"
+            | "dsh.exe"
+            | "cursor.exe"
+            | "trae.exe"
+            | "trae cn.exe"
+            | "workbuddy.exe"
+            | "codebuddy.exe"
+            | "code.exe"
+            | "code - insiders.exe"
+    )
+}
+
+fn is_transient_or_system_host(lower_proc: &str) -> bool {
+    matches!(
+        lower_proc,
+        "explorer.exe"
+            | "services.exe"
+            | "svchost.exe"
+            | "wininit.exe"
+            | "csrss.exe"
+            | "winlogon.exe"
+            | "cmd.exe"
+            | "sh.exe"
+            | "bash.exe"
+            | "env.exe"
+            | "wsl.exe"
+            | "conhost.exe"
+            | "openconsole.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "curl.exe"
+            | "git-bash.exe"
+            | "mintty.exe"
+            | "timeout.exe"
+    ) || is_terminal_host(lower_proc)
+}
+
+fn select_cli_ancestor_from_chain(chain: &[(u32, String)]) -> Option<u32> {
+    // Pass 1: Prefer the innermost known dedicated CLI / IDE binary.
+    for (pid, lower_proc) in chain {
+        if is_dedicated_agent_binary(lower_proc) {
+            return Some(*pid);
+        }
+    }
+    // Pass 2: For npm/bun-hosted CLIs (e.g. node.exe / bun.exe / deno.exe), skip
+    // transient hook shells and terminal hosts and pick the outermost runtime PID
+    // so an ephemeral child worker is never tracked as the CLI liveness anchor.
+    chain
+        .iter()
+        .rev()
+        .find(|(_, lower_proc)| !lower_proc.is_empty() && !is_transient_or_system_host(lower_proc))
+        .map(|(pid, _)| *pid)
+}
+
 pub fn find_cli_ancestor_pid(caller_pid: u32) -> Option<u32> {
     let ancestors = ancestor_pids(caller_pid);
-    for (idx, &pid) in ancestors.iter().enumerate() {
-        if idx == 0 {
-            continue;
-        }
-        let lower_proc = process_name_from_pid(pid)
-            .map(|n| n.to_ascii_lowercase())
-            .unwrap_or_default();
-        if matches!(
-            lower_proc.as_str(),
-            "explorer.exe" | "services.exe" | "svchost.exe" | "wininit.exe"
-        ) {
-            continue;
-        }
-        // Hook runners (sh/bash/cmd/powershell/...) exit as soon as the hook
-        // finishes; tracking them as the "CLI process" made the liveness check
-        // drop the session while the agent was still thinking (capsule flicker).
-        if matches!(
-            lower_proc.as_str(),
-            "cmd.exe"
-                | "sh.exe"
-                | "bash.exe"
-                | "env.exe"
-                | "wsl.exe"
-                | "conhost.exe"
-                | "powershell.exe"
-                | "pwsh.exe"
-                | "curl.exe"
-        ) {
-            continue;
-        }
-        return Some(pid);
+    let live_chain: Vec<(u32, String)> = ancestors
+        .into_iter()
+        .filter(|&pid| is_process_alive(pid))
+        .filter_map(|pid| {
+            let name = process_name_from_pid(pid)?.to_ascii_lowercase();
+            (!name.is_empty()).then_some((pid, name))
+        })
+        .collect();
+    select_cli_ancestor_from_chain(&live_chain)
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredCliAgent {
+    pub agent: &'static str,
+    pub pid: u32,
+    pub hwnd: u64,
+    pub title: String,
+}
+
+pub fn classify_cli_executable_name(proc_name: &str) -> Option<&'static str> {
+    match proc_name.trim().to_ascii_lowercase().as_str() {
+        "claude.exe" => Some("claude_code"),
+        "opencode.exe" | "opencode-cli.exe" => Some("opencode"),
+        "codex.exe" => Some("codex"),
+        "agy.exe" => Some("agy"),
+        "dsh.exe" => Some("deepseek_harness"),
+        _ => None,
     }
-    None
+}
+
+/// Discover CLI agents already running before Hanbao Desktop started,
+/// combining dedicated CLI executables and terminal/IDE windows whose title names an agent.
+pub fn discover_running_cli_agents() -> Vec<DiscoveredCliAgent> {
+    let mut out = Vec::new();
+    let mut seen_hwnds: HashSet<(&'static str, u64)> = HashSet::new();
+    let mut seen_pids: HashSet<u32> = HashSet::new();
+
+    let windows = enumerate_visible_app_windows();
+    let fg_hwnd = unsafe { GetForegroundWindow().0 as usize as u64 };
+
+    if let Ok(snapshot) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe_name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if let Some(agent) = classify_cli_executable_name(&exe_name) {
+                    let pid = entry.th32ProcessID;
+                    if pid != 0 && is_process_alive(pid) && seen_pids.insert(pid) {
+                        let ancestors = ancestor_pids(pid);
+                        let mut matched_win: Option<(u64, String)> = None;
+                        for anc_pid in ancestors {
+                            let matches: Vec<&VisibleAppWindow> =
+                                windows.iter().filter(|w| w.pid == anc_pid).collect();
+                            if matches.len() == 1 {
+                                matched_win = Some((matches[0].hwnd, matches[0].title.clone()));
+                                break;
+                            } else if matches.len() > 1 {
+                                if let Some(best) =
+                                    pick_best_window(&matches, None, None, Some(agent), fg_hwnd)
+                                {
+                                    matched_win = Some((best.hwnd, best.title.clone()));
+                                    break;
+                                }
+                            }
+                        }
+                        let (hwnd, title) = matched_win.unwrap_or_else(|| (0, String::new()));
+                        if hwnd != 0 {
+                            seen_hwnds.insert((agent, hwnd));
+                        }
+                        out.push(DiscoveredCliAgent {
+                            agent,
+                            pid,
+                            hwnd,
+                            title,
+                        });
+                    }
+                }
+                if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                    break;
+                }
+            }
+        }
+        unsafe {
+            let _ = CloseHandle(snapshot);
+        }
+    }
+
+    const TITLE_AGENTS: [&str; 7] = [
+        "claude_code",
+        "opencode",
+        "codex",
+        "agy",
+        "gemini_cli",
+        "qwen_code",
+        "deepseek_harness",
+    ];
+    for win in &windows {
+        let lower_proc = win.proc_name.to_ascii_lowercase();
+        let host_ok = is_terminal_host(&lower_proc)
+            || matches!(
+                lower_proc.as_str(),
+                "code.exe" | "code - insiders.exe" | "cursor.exe" | "trae.exe" | "trae cn.exe"
+            );
+        if !host_ok {
+            continue;
+        }
+        let lower_title = win.title.to_ascii_lowercase();
+        for &agent in &TITLE_AGENTS {
+            if title_matches_specific_agent(&lower_title, agent)
+                && seen_hwnds.insert((agent, win.hwnd))
+            {
+                out.push(DiscoveredCliAgent {
+                    agent,
+                    pid: 0,
+                    hwnd: win.hwnd,
+                    title: win.title.clone(),
+                });
+            }
+        }
+    }
+
+    out
 }
 
 fn cwd_basename_lower(cwd: &str) -> Option<String> {
@@ -1415,5 +1574,52 @@ mod tests {
             Some("cursor"),
         );
         assert!(cursor_score >= 120);
+    }
+
+    #[test]
+    fn classifies_known_cli_executables() {
+        assert_eq!(classify_cli_executable_name("claude.exe"), Some("claude_code"));
+        assert_eq!(classify_cli_executable_name("OpenCode.EXE"), Some("opencode"));
+        assert_eq!(classify_cli_executable_name("opencode-cli.exe"), Some("opencode"));
+        assert_eq!(classify_cli_executable_name("codex.exe"), Some("codex"));
+        assert_eq!(classify_cli_executable_name("agy.exe"), Some("agy"));
+        assert_eq!(classify_cli_executable_name("dsh.exe"), Some("deepseek_harness"));
+        assert_eq!(classify_cli_executable_name("powershell.exe"), None);
+        assert_eq!(classify_cli_executable_name("node.exe"), None);
+    }
+
+    #[test]
+    fn selects_stable_cli_ancestor_across_all_cli_and_ide_patterns() {
+        // Claude Code: powershell hook -> bash -> claude.exe -> WindowsTerminal.exe
+        let cc_chain = vec![
+            (5001, "powershell.exe".to_string()),
+            (4001, "claude.exe".to_string()),
+            (3001, "windowsterminal.exe".to_string()),
+        ];
+        assert_eq!(select_cli_ancestor_from_chain(&cc_chain), Some(4001));
+
+        // OpenCode in-process: opencode.exe -> WindowsTerminal.exe
+        let oc_chain = vec![
+            (6001, "opencode.exe".to_string()),
+            (3001, "windowsterminal.exe".to_string()),
+        ];
+        assert_eq!(select_cli_ancestor_from_chain(&oc_chain), Some(6001));
+
+        // npm/Node-hosted CLI with ephemeral helper worker: powershell -> node(worker) -> node(cli) -> WindowsTerminal
+        let npm_chain = vec![
+            (7005, "powershell.exe".to_string()),
+            (7004, "node.exe".to_string()),
+            (7001, "node.exe".to_string()),
+            (3001, "windowsterminal.exe".to_string()),
+        ];
+        assert_eq!(select_cli_ancestor_from_chain(&npm_chain), Some(7001));
+
+        // IDE hook: powershell -> Cursor.exe -> explorer.exe
+        let ide_chain = vec![
+            (8002, "powershell.exe".to_string()),
+            (8001, "cursor.exe".to_string()),
+            (1000, "explorer.exe".to_string()),
+        ];
+        assert_eq!(select_cli_ancestor_from_chain(&ide_chain), Some(8001));
     }
 }

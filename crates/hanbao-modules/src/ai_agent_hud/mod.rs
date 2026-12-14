@@ -123,6 +123,129 @@ impl InnerState {
         }
     }
 
+    fn supersede_discovered_placeholders(
+        &mut self,
+        agent: AgentKind,
+        resolved_win: Option<(u64, u32)>,
+        cli_pid: Option<u32>,
+    ) -> bool {
+        let target_hwnd = resolved_win.map(|(h, _)| h).unwrap_or(0);
+        let target_pid = cli_pid.unwrap_or(0);
+        let mut to_remove: Vec<String> = Vec::new();
+
+        for (sid, sess) in &self.sessions {
+            if !sid.starts_with("proc:") || sess.agent != agent {
+                continue;
+            }
+            let win = self.session_windows.get(sid).copied().unwrap_or_default();
+            let pid_match = target_pid != 0 && win.cli_pid == target_pid;
+            let hwnd_match = target_hwnd != 0 && win.hwnd == target_hwnd;
+            let generic_match = target_pid == 0 && target_hwnd == 0;
+            // Also collapse a title-only placeholder when the real hook carries a live cli_pid/hwnd
+            let title_only_placeholder = win.cli_pid == 0 && win.hwnd != 0;
+            if pid_match || hwnd_match || generic_match || (target_pid != 0 && title_only_placeholder)
+            {
+                to_remove.push(sid.clone());
+            }
+        }
+
+        let removed = !to_remove.is_empty();
+        for sid in to_remove {
+            self.sessions.remove(&sid);
+            self.session_windows.remove(&sid);
+            self.pending_tool_deadlines.remove(&sid);
+        }
+        removed
+    }
+
+    fn reconcile_discovered_clis(
+        &mut self,
+        discovered: Vec<hanbao_platform::DiscoveredCliAgent>,
+        now: u64,
+    ) -> bool {
+        let mut changed = false;
+        for disc in discovered {
+            let agent = parse_agent_kind(Some(disc.agent));
+            if agent == AgentKind::Custom {
+                continue;
+            }
+            let already_tracked = self.sessions.iter().any(|(sid, sess)| {
+                if sess.agent != agent {
+                    return false;
+                }
+                let win = self.session_windows.get(sid).copied().unwrap_or_default();
+                if disc.pid != 0 && win.cli_pid == disc.pid {
+                    return true;
+                }
+                if disc.hwnd != 0 && win.hwnd == disc.hwnd {
+                    return true;
+                }
+                // A hook-driven session of the same agent with no window/pid yet
+                // or a title-only discovery when a real hook session already exists
+                !sid.starts_with("proc:") && disc.pid == 0
+            });
+
+            let proc_sid = format!(
+                "proc:{}:{}",
+                agent.as_str(),
+                if disc.pid != 0 {
+                    disc.pid as u64
+                } else {
+                    disc.hwnd
+                }
+            );
+            if let Some(existing) = self.sessions.get_mut(&proc_sid) {
+                existing.updated_at_ms = now;
+                if !disc.title.trim().is_empty() && existing.title != disc.title {
+                    existing.title = disc.title.clone();
+                    changed = true;
+                }
+                if disc.hwnd != 0 {
+                    if let Some(w) = self.session_windows.get_mut(&proc_sid) {
+                        if w.hwnd == 0 {
+                            w.hwnd = disc.hwnd;
+                        }
+                    }
+                }
+                continue;
+            }
+            if already_tracked {
+                continue;
+            }
+
+            let title = if disc.title.trim().is_empty() {
+                agent.display_name().to_string()
+            } else {
+                disc.title
+            };
+            self.sessions.insert(
+                proc_sid.clone(),
+                AgentSessionDto {
+                    session_id: proc_sid.clone(),
+                    agent,
+                    title,
+                    cwd: String::new(),
+                    phase: AgentPhase::Idle,
+                    current_thought: None,
+                    active_tool: None,
+                    active_tool_summary: None,
+                    recent_tools: Vec::new(),
+                    updated_at_ms: now,
+                },
+            );
+            self.session_windows.insert(
+                proc_sid,
+                SessionWindowHandle {
+                    hwnd: disc.hwnd,
+                    window_pid: 0,
+                    cli_pid: disc.pid,
+                },
+            );
+            changed = true;
+        }
+        changed
+    }
+
     fn apply_normalized_event(&mut self, ev: NormalizedAgentEvent) -> Option<&'static str> {
         let now = ev.timestamp_ms;
         let mut transient_mood: Option<&'static str> = None;
@@ -160,7 +283,12 @@ impl InnerState {
         if let Some(c) = ev.cwd.filter(|s| !s.trim().is_empty()) {
             sess.cwd = c;
         }
-        sess.phase = ev.phase;
+        let preserve_completed = ev.phase == AgentPhase::Idle
+            && sess.phase == AgentPhase::Completed
+            && now.saturating_sub(sess.updated_at_ms) < 10_000;
+        if !preserve_completed {
+            sess.phase = ev.phase;
+        }
         sess.updated_at_ms = now;
 
         if let Some(thought) = ev.thought {
@@ -503,6 +631,18 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         || lower_ev == "postinvocation"
     {
         (AgentPhase::Thinking, Some("done".to_string()))
+    } else if lower_ev == "sessionstatus" || lower_ev == "session.status" {
+        let status = raw
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        match status.as_str() {
+            "idle" => (AgentPhase::Idle, None),
+            "error" | "failed" => (AgentPhase::Error, Some("error".to_string())),
+            _ => (AgentPhase::Thinking, None),
+        }
     } else if lower_ev.contains("stop")
         || lower_ev.contains("complete")
         || lower_ev == "session.idle"
@@ -604,9 +744,11 @@ impl HudBridgeHandler for BridgeRuntime {
             )
         });
         let cli_pid = caller_pid.and_then(hanbao_platform::find_cli_ancestor_pid);
+        let agent = ev.agent;
         let session_id = ev.session_id.clone();
         let transient = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.supersede_discovered_placeholders(agent, resolved_win, cli_pid);
             guard.record_session_window(session_id, resolved_win, cli_pid);
             guard.apply_normalized_event(ev)
         };
@@ -664,6 +806,7 @@ impl HudBridgeHandler for BridgeRuntime {
         let now = now_ms();
         let transient = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.supersede_discovered_placeholders(agent, resolved_win, cli_pid);
             guard.record_session_window(session_id.clone(), resolved_win, cli_pid);
             guard.total_approvals_today = guard.total_approvals_today.saturating_add(1);
             guard.apply_normalized_event(NormalizedAgentEvent {
@@ -1136,12 +1279,36 @@ impl Module for AiAgentHudModule {
             let server_task = tokio::spawn(run_http_server(listener, runtime.clone(), server_cancel));
 
             let mut tailer = PassiveLogTailer::new();
-            let _ = tailer.poll_new_events(); // Initialize offsets without replaying old logs
+            let initial_polled = tailer.poll_new_events();
+            let initial_discovered =
+                tokio::task::spawn_blocking(hanbao_platform::discover_running_cli_agents)
+                    .await
+                    .unwrap_or_default();
+            {
+                let now = now_ms();
+                let mut emit_initial = !initial_polled.is_empty();
+                let mut transient_init: Option<&'static str> = None;
+                if let Ok(mut guard) = inner.lock() {
+                    for ev in initial_polled {
+                        guard.supersede_discovered_placeholders(ev.agent, None, None);
+                        if let Some(tr) = guard.apply_normalized_event(ev) {
+                            transient_init = Some(tr);
+                        }
+                    }
+                    if guard.reconcile_discovered_clis(initial_discovered, now) {
+                        emit_initial = true;
+                    }
+                }
+                if emit_initial {
+                    runtime.sync_mood_and_emit(transient_init);
+                }
+            }
 
             let mut ticker = tokio::time::interval(Duration::from_secs(2));
             // A session is only dropped after being seen dead on two consecutive ticks,
             // so a momentarily unreadable process/window never makes the capsule flicker.
             let mut suspected_dead: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut tick_count: u64 = 0;
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
@@ -1150,30 +1317,55 @@ impl Module for AiAgentHudModule {
                         break;
                     }
                     _ = ticker.tick() => {
+                        tick_count = tick_count.wrapping_add(1);
                         let polled = tailer.poll_new_events();
+                        let discovered_now = if tick_count % 3 == 0 {
+                            tokio::task::spawn_blocking(hanbao_platform::discover_running_cli_agents)
+                                .await
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
                         let now = now_ms();
                         let mut changed = !polled.is_empty();
                         let mut transient: Option<&'static str> = None;
 
-                        let tracked_windows: Vec<(String, SessionWindowHandle)> = {
+                        let tracked_windows: Vec<(String, SessionWindowHandle, u64)> = {
                             if let Ok(guard) = inner.lock() {
                                 guard
                                     .session_windows
                                     .iter()
-                                    .map(|(sid, handle)| (sid.clone(), *handle))
+                                    .map(|(sid, handle)| {
+                                        let updated = guard
+                                            .sessions
+                                            .get(sid)
+                                            .map(|s| s.updated_at_ms)
+                                            .unwrap_or(0);
+                                        (sid.clone(), *handle, updated)
+                                    })
                                     .collect()
                             } else {
                                 Vec::new()
                             }
                         };
-                        let dead_now: Vec<String> = tracked_windows
-                            .into_iter()
-                            .filter(|(_, h)| {
-                                (h.hwnd != 0 && !hanbao_platform::is_window_alive(h.hwnd))
-                                    || (h.cli_pid != 0 && !hanbao_platform::is_process_alive(h.cli_pid))
-                            })
-                            .map(|(sid, _)| sid)
-                            .collect();
+                        let mut stale_hwnds: Vec<String> = Vec::new();
+                        let mut dead_now: Vec<String> = Vec::new();
+                        for (sid, h, updated_at) in tracked_windows {
+                            // Never drop a session within 5s of its latest activity update
+                            // so rapid state transitions across any CLI never flicker.
+                            if now.saturating_sub(updated_at) < 5_000 {
+                                continue;
+                            }
+                            if h.cli_pid != 0 {
+                                if !hanbao_platform::is_process_alive(h.cli_pid) {
+                                    dead_now.push(sid);
+                                } else if h.hwnd != 0 && !hanbao_platform::is_window_alive(h.hwnd) {
+                                    stale_hwnds.push(sid);
+                                }
+                            } else if h.hwnd != 0 && !hanbao_platform::is_window_alive(h.hwnd) {
+                                dead_now.push(sid);
+                            }
+                        }
                         let dead_sids: Vec<String> = dead_now
                             .iter()
                             .filter(|s| suspected_dead.contains(*s))
@@ -1182,10 +1374,21 @@ impl Module for AiAgentHudModule {
                         suspected_dead = dead_now.into_iter().collect();
 
                         if let Ok(mut guard) = inner.lock() {
+                            for sid in stale_hwnds {
+                                if let Some(w) = guard.session_windows.get_mut(&sid) {
+                                    w.hwnd = 0;
+                                }
+                            }
                             for ev in polled {
+                                guard.supersede_discovered_placeholders(ev.agent, None, None);
                                 if let Some(tr) = guard.apply_normalized_event(ev) {
                                     transient = Some(tr);
                                 }
+                            }
+                            if !discovered_now.is_empty()
+                                && guard.reconcile_discovered_clis(discovered_now, now)
+                            {
+                                changed = true;
                             }
 
                             for dead_sid in dead_sids {
@@ -1513,5 +1716,90 @@ mod tests {
         assert!(payload.pending_approvals.is_empty());
         assert_eq!(payload.sessions.len(), 1);
         assert_eq!(payload.sessions[0].phase, AgentPhase::WaitingApproval);
+    }
+
+    #[test]
+    fn opencode_session_status_maps_busy_and_idle_without_clobbering_completed() {
+        let ev_busy = normalize_incoming_event(&json!({
+            "agent": "opencode",
+            "event_name": "SessionStatus",
+            "raw": {
+                "session_id": "ses_oc_1",
+                "cwd": "E:\\repo",
+                "status": "busy"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_busy.phase, AgentPhase::Thinking);
+
+        let ev_idle = normalize_incoming_event(&json!({
+            "agent": "opencode",
+            "event_name": "SessionStatus",
+            "raw": {
+                "session_id": "ses_oc_1",
+                "cwd": "E:\\repo",
+                "status": "idle"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_idle.phase, AgentPhase::Idle);
+
+        let mut state = InnerState::default();
+        let now = now_ms();
+        state.apply_normalized_event(NormalizedAgentEvent {
+            session_id: "ses_oc_1".to_string(),
+            agent: AgentKind::Opencode,
+            title: None,
+            cwd: Some("E:\\repo".to_string()),
+            phase: AgentPhase::Completed,
+            thought: None,
+            tool_id: None,
+            tool_name: None,
+            tool_summary: None,
+            tool_status: Some("done".to_string()),
+            pending_wait_ms: None,
+            timestamp_ms: now,
+        });
+        state.apply_normalized_event(NormalizedAgentEvent {
+            timestamp_ms: now + 200,
+            ..ev_idle
+        });
+        assert_eq!(state.sessions["ses_oc_1"].phase, AgentPhase::Completed);
+    }
+
+    #[test]
+    fn discovered_cli_session_is_superseded_by_hook_event() {
+        let mut state = InnerState::default();
+        let now = now_ms();
+        let changed = state.reconcile_discovered_clis(
+            vec![hanbao_platform::DiscoveredCliAgent {
+                agent: "opencode",
+                pid: 4242,
+                hwnd: 999,
+                title: "hanbaodesktop — opencode".to_string(),
+            }],
+            now,
+        );
+        assert!(changed);
+        assert!(state.sessions.contains_key("proc:opencode:4242"));
+        assert_eq!(state.sessions["proc:opencode:4242"].phase, AgentPhase::Idle);
+
+        state.supersede_discovered_placeholders(AgentKind::Opencode, Some((999, 100)), Some(4242));
+        state.apply_normalized_event(NormalizedAgentEvent {
+            session_id: "ses_real_1".to_string(),
+            agent: AgentKind::Opencode,
+            title: None,
+            cwd: Some("E:\\repo".to_string()),
+            phase: AgentPhase::Thinking,
+            thought: None,
+            tool_id: None,
+            tool_name: None,
+            tool_summary: None,
+            tool_status: None,
+            pending_wait_ms: None,
+            timestamp_ms: now + 500,
+        });
+        assert!(!state.sessions.contains_key("proc:opencode:4242"));
+        assert!(state.sessions.contains_key("ses_real_1"));
     }
 }

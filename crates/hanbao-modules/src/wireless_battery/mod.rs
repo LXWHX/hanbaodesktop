@@ -1,4 +1,5 @@
 pub mod hid_win32;
+pub mod provider_aw610m;
 pub mod provider_bluetooth;
 pub mod provider_compx_atk;
 pub mod provider_logitech;
@@ -7,6 +8,7 @@ pub mod provider_playstation;
 pub mod provider_razer;
 pub mod provider_xinput;
 pub mod types;
+pub mod usb_receivers;
 
 use crate::registry::{BoxModuleFuture, Module, ModuleContext};
 use hanbao_core::{
@@ -15,6 +17,7 @@ use hanbao_core::{
 };
 use hanbao_storage::HistoryDb;
 use hid_win32::enumerate_hid_devices;
+use provider_aw610m::probe_aw610m;
 use provider_bluetooth::probe_bluetooth_and_pnp;
 use provider_compx_atk::CompxAtkProvider;
 use provider_logitech::LogitechProvider;
@@ -165,6 +168,9 @@ fn probe_all_batteries(
         all.extend(probe_playstation(&hid_devices, abort));
     }
     if !abort.load(Ordering::Relaxed) {
+        all.extend(probe_aw610m(&hid_devices, abort));
+    }
+    if !abort.load(Ordering::Relaxed) {
         all.extend(probe_xinput());
     }
     if !abort.load(Ordering::Relaxed) {
@@ -233,7 +239,7 @@ impl Module for WirelessBatteryModule {
         ModuleManifest {
             id: "wireless-battery".to_string(),
             name: "无线设备电量".to_string(),
-            description: "监听蓝牙/BLE/PnP、罗技 HID++、雷蛇、迈从/ATK/CompX 与游戏手柄外设及系统电池电量".to_string(),
+            description: "监听蓝牙/BLE/PnP、罗技 HID++、雷蛇、Alienware、迈从/ATK/CompX、2.4G 接收器与 Xbox/PS 手柄外设及系统电池电量".to_string(),
             category: ModuleCategory::System,
             icon: "battery".to_string(),
             default_enabled: false,

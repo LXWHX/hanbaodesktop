@@ -530,6 +530,18 @@ pub struct WordBookMetaDto {
     pub due: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct WordCardIntervalPreviewDto {
+    #[serde(default)]
+    pub forgot: String,
+    #[serde(default)]
+    pub fuzzy: String,
+    #[serde(default)]
+    pub know: String,
+    #[serde(default)]
+    pub easy: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WordCardItemDto {
     pub id: String,
@@ -555,6 +567,12 @@ pub struct WordCardItemDto {
     pub is_due: bool,
     #[serde(default)]
     pub err_count: u32,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub stability_days: f32,
+    #[serde(default)]
+    pub interval_preview: WordCardIntervalPreviewDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -579,8 +597,14 @@ pub struct WordCardsPayload {
     pub voice_accent: String,
     pub daily_goal: u32,
     pub learned_today: u32,
+    #[serde(default)]
+    pub new_today: u32,
+    #[serde(default)]
+    pub reviewed_today: u32,
     pub total_words: u32,
     pub mastered_count: u32,
+    #[serde(default)]
+    pub learning_count: u32,
     #[serde(default)]
     pub due_count: u32,
     #[serde(default)]
@@ -589,12 +613,16 @@ pub struct WordCardsPayload {
     pub streak_days: u32,
     #[serde(default)]
     pub spell_hint_count: u32,
+    #[serde(default)]
+    pub study_queue: String,
     pub show_in_capsule: bool,
     pub capsule_rotate_secs: u32,
     #[serde(default)]
     pub available_books: Vec<WordBookMetaDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<WordCardItemDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capsule_word: Option<WordCardItemDto>,
     #[serde(default)]
     pub quiz_options: Vec<WordCardsQuizOptionDto>,
     #[serde(default)]

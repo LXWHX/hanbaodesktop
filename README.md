@@ -6,7 +6,7 @@
 
 **Windows 桌面端「悬浮桌宠 ⇄ 屏幕边缘灵动岛」双形态个人效率助手**
 
-[![Version](https://img.shields.io/badge/version-v1.0.7-0ea5e9?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.8-0ea5e9?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
 [![Tech](https://img.shields.io/badge/stack-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20TypeScript-f97316?style=flat-square)](#项目架构)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-64748b?style=flat-square)](LICENSE)

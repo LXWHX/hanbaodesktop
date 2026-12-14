@@ -585,8 +585,15 @@ async function postHud(path, body, timeoutMs = 1500) {{
   }}
 }}
 
-function sessionId(value, directory) {{
-  return value || directory || "opencode-default";
+function sessionId(event, directory) {{
+  return (
+    event?.sessionID ||
+    event?.data?.sessionID ||
+    event?.properties?.sessionID ||
+    event?.info?.id ||
+    directory ||
+    "opencode-default"
+  );
 }}
 
 export default {{
@@ -600,7 +607,7 @@ export default {{
         event_name: "PreToolUse",
         caller_pid: process.pid,
         raw: {{
-          session_id: sessionId(event?.sessionID, directory),
+          session_id: sessionId(event, directory),
           cwd: directory,
           tool_name: event?.tool || "tool",
           tool_input: event?.input ?? {{}},
@@ -618,7 +625,7 @@ export default {{
         event_name: "PostToolUse",
         caller_pid: process.pid,
         raw: {{
-          session_id: sessionId(event?.sessionID, directory),
+          session_id: sessionId(event, directory),
           cwd: directory,
           tool_name: event?.tool || "tool",
           output,
@@ -637,7 +644,7 @@ export default {{
           event_name: "PermissionRequest",
           caller_pid: process.pid,
           raw: {{
-            session_id: sessionId(event?.sessionID, directory),
+            session_id: sessionId(event, directory),
             cwd: directory,
             tool_name: event?.action || "permission",
             summary: (event?.resources || []).join(", "),
@@ -664,7 +671,7 @@ export default {{
               event_name: "Stop",
               caller_pid: process.pid,
               raw: {{
-                session_id: sessionId(event.data?.sessionID, directory),
+                session_id: sessionId(event, directory),
                 cwd: directory,
               }},
             }});
@@ -674,9 +681,9 @@ export default {{
               event_name: "SessionStatus",
               caller_pid: process.pid,
               raw: {{
-                session_id: sessionId(event.data?.sessionID, directory),
+                session_id: sessionId(event, directory),
                 cwd: directory,
-                status: event.data?.status?.type || event.type,
+                status: event.data?.status?.type || event.properties?.status?.type || event.type,
               }},
             }});
           }}

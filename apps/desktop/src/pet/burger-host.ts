@@ -492,9 +492,9 @@ async function main() {
   function applyPalette(palette: PaletteId, clearSpecialty = false) {
     markActive();
     currentBasePalette = palette;
-    bot?.setPalette(palette);
     if (clearSpecialty && gameSnapshot && gameSnapshot.equipped.palette !== "none") {
       delete stage.dataset.palette;
+      bot?.setPalette(palette);
       applyBurgerTheme(palette);
       void invoke<PetGameSnapshot>("pet_game_equip_item", {
         slot: "palette",
@@ -505,7 +505,9 @@ async function main() {
         })
         .catch(() => {});
     } else {
-      applyBurgerTheme(resolveEffectivePalette(palette, gameSnapshot?.equipped.palette));
+      const effective = resolveEffectivePalette(palette, gameSnapshot?.equipped.palette);
+      bot?.setPalette(effective);
+      applyBurgerTheme(effective);
     }
   }
 
@@ -747,7 +749,12 @@ async function main() {
     } else {
       delete stage.dataset.palette;
     }
-    applyBurgerTheme(resolveEffectivePalette(currentBasePalette, gamePal));
+    const effectivePalette = resolveEffectivePalette(currentBasePalette, gamePal);
+    applyBurgerTheme(effectivePalette);
+    const activeBot = inst ?? bot;
+    if (activeBot && activeBot.paletteId !== effectivePalette) {
+      activeBot.setPalette(effectivePalette);
+    }
     stage.classList.toggle("is-sizzle-fever", Boolean(gameSnapshot.is_fever));
     ensureGameSvgLayers();
 

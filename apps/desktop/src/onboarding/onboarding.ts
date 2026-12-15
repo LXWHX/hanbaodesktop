@@ -161,7 +161,11 @@ let previewBot: BurgerCharacterInstance | null = null;
 let equippedGamePalette: string | null = null;
 function syncActiveBurgerTheme() {
   if (!snapshot) return;
-  applyBurgerTheme(resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette));
+  const effective = resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette);
+  applyBurgerTheme(effective);
+  if (previewBot && previewBot.paletteId !== effective) {
+    previewBot.setPalette(effective);
+  }
 }
 let previewMountSeq = 0;
 let settingsToast = "";
@@ -329,7 +333,7 @@ async function mountPreviewBot(svg: SVGSVGElement | null) {
     if (seq !== previewMountSeq || !svg.isConnected || !snapshot) return;
     previewBot = new BurgerCharacter(svg, {
       state: "idle",
-      palette: snapshot.config.pet.palette,
+      palette: resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette),
       followPointer: true,
       pauseOffscreen: true,
     });

@@ -1,4 +1,4 @@
-use crate::catalog::find_palette;
+use crate::catalog::{find_hat, find_palette};
 use crate::schema::{PetSaveState, PET_SAVE_SCHEMA_VERSION};
 use std::fs;
 use std::io::Write;
@@ -6,6 +6,7 @@ use std::path::Path;
 use tracing::warn;
 
 fn normalize_loaded_state(mut state: PetSaveState) -> PetSaveState {
+    let prev_version = state.schema_version;
     state.schema_version = PET_SAVE_SCHEMA_VERSION;
     if state.level == 0 {
         state.level = 1;
@@ -19,6 +20,7 @@ fn normalize_loaded_state(mut state: PetSaveState) -> PetSaveState {
     state
         .unlocked_palettes
         .retain(|p| find_palette(p).is_some());
+    state.unlocked_hats.retain(|h| find_hat(h).is_some());
     if !state.unlocked_palettes.iter().any(|p| p == "none") {
         state.unlocked_palettes.insert(0, "none".to_string());
     }
@@ -35,6 +37,22 @@ fn normalize_loaded_state(mut state: PetSaveState) -> PetSaveState {
     if !state.unlocked_hats.iter().any(|h| h == &state.equipped.hat) {
         state.equipped.hat = "hat_none".to_string();
     }
+
+    if prev_version < PET_SAVE_SCHEMA_VERSION {
+        let has_extra_cosmetic = state.unlocked_palettes.iter().any(|p| p != "none")
+            || state.unlocked_hats.iter().any(|h| h != "hat_none");
+        if state.input_stats.lifetime_chests_earned == 0
+            && (state.input_stats.today_chests_earned > 0 || has_extra_cosmetic)
+        {
+            state.input_stats.lifetime_chests_earned =
+                (state.input_stats.today_chests_earned as u64).max(1);
+        }
+        state.input_stats.chest_ready_slots = state.input_stats.chest_ready_slots.clamp(1, 3);
+        state.input_stats.next_chest_slot_at = 0;
+    } else {
+        state.input_stats.chest_ready_slots = state.input_stats.chest_ready_slots.min(3);
+    }
+
     state
 }
 

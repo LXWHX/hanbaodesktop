@@ -1,8 +1,9 @@
+use crate::catalog::Rarity;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const PET_SAVE_SCHEMA_VERSION: u32 = 2;
+pub const PET_SAVE_SCHEMA_VERSION: u32 = 3;
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -87,6 +88,11 @@ pub struct InputStatsSave {
     pub unopened_chests: u32,
     pub daily_stack_layers: u8,
     pub max_daily_stack: u8,
+    pub lifetime_chests_earned: u64,
+    pub chest_ready_slots: u32,
+    pub next_chest_slot_at: i64,
+    pub today_overflow_taps: u64,
+    pub today_overflow_coins_claimed: u64,
 }
 
 impl Default for InputStatsSave {
@@ -99,8 +105,20 @@ impl Default for InputStatsSave {
             unopened_chests: 0,
             daily_stack_layers: 0,
             max_daily_stack: 0,
+            lifetime_chests_earned: 0,
+            chest_ready_slots: 1,
+            next_chest_slot_at: 0,
+            today_overflow_taps: 0,
+            today_overflow_coins_claimed: 0,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PitySaveState {
+    pub pulls_since_epic: u32,
+    pub pulls_since_legendary: u32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -175,6 +193,7 @@ pub struct PetSaveState {
     pub input_stats: InputStatsSave,
     pub active_buffs: Vec<ActiveBuff>,
     pub daily_caps: DailyCapsSave,
+    pub pity: PitySaveState,
 }
 
 impl Default for PetSaveState {
@@ -195,6 +214,7 @@ impl Default for PetSaveState {
             input_stats: InputStatsSave::default(),
             active_buffs: Vec::new(),
             daily_caps: DailyCapsSave::default(),
+            pity: PitySaveState::default(),
         }
     }
 }
@@ -207,6 +227,7 @@ pub struct CatalogItemDto {
     pub price: u64,
     pub unlocked: bool,
     pub equipped: bool,
+    pub rarity: Rarity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -264,6 +285,13 @@ pub struct PetGameSnapshot {
     pub hats: Vec<CatalogItemDto>,
     pub recipes: Vec<RecipeStatusDto>,
     pub daily_receipt: DailyReceiptDto,
+    pub chest_ready_slots: u32,
+    pub chest_max_slots: u32,
+    pub chest_cooldown_remaining_secs: u64,
+    pub daily_chest_cap: u32,
+    pub fever_cooldown_remaining_secs: u64,
+    pub epic_pity_count: u32,
+    pub legendary_pity_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -276,6 +304,9 @@ pub struct ChestOpenResult {
     pub bonus_coins: u64,
     pub bonus_exp: u64,
     pub snapshot: PetGameSnapshot,
+    pub rarity: Rarity,
+    pub is_duplicate: bool,
+    pub duplicate_refund_coins: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 use crate::catalog::{
-    chest_threshold, exp_to_next, find_hat, find_palette, match_recipe, DAILY_MILESTONES, HATS,
-    PALETTES, RECIPES,
+    chest_threshold, exp_to_next, find_hat, find_palette, match_recipe, Rarity, DAILY_MILESTONES,
+    HATS, PALETTES, RECIPES,
 };
 use crate::schema::{
     ActiveBuff, BuffKind, CatalogItemDto, ChestOpenResult, DailyReceiptDto, PetGameSnapshot,
@@ -10,22 +10,45 @@ use chrono::{Local, TimeZone};
 use hanbao_core::ActivityEvent;
 
 const MAX_INPUT_RATE_PER_SEC: f64 = 15.0;
-const EXP_PER_INPUT: f64 = 0.2;
-const HEAT_PER_INPUT: f64 = 1.2;
-const FEVER_DURATION_SECS: i64 = 60;
-const FEVER_END_HEAT: f64 = 30.0;
+const BASE_IDLE_COINS_PER_MIN: f64 = 0.4;
+const BASE_IDLE_EXP_PER_MIN: f64 = 0.5;
+const OFFLINE_RATE_RATIO: f64 = 0.5;
+const LEVEL_BONUS_PER_LEVEL: f64 = 0.02;
+const MAX_LEVEL_BONUS: f64 = 0.60;
+const EXP_PER_INPUT: f64 = 0.04;
+const CHEST_COOLDOWN_SECS: i64 = 45 * 60;
+const MAX_CHEST_SLOTS: u32 = 3;
+const DAILY_CHEST_CAP: u32 = 12;
+const HEAT_PER_INPUT: f64 = 0.25;
+const FEVER_DURATION_SECS: i64 = 45;
+const FEVER_COOLDOWN_SECS: i64 = 120;
+const FEVER_COINS_PER_50_TAPS: u64 = 1;
 const HEAT_DECAY_IDLE_SECS: i64 = 3;
 const HEAT_DECAY_PER_SEC: f64 = 3.0;
 const MAX_OFFLINE_SECS: i64 = 8 * 3600;
 const MIN_OFFLINE_SECS: i64 = 300;
-const OFFLINE_RATE_RATIO: f64 = 0.55;
 const MAX_ACTIVE_BUFF_MULT: f64 = 2.5;
 const POMODORO_DAILY_CAP: u32 = 12;
 const WORD_BATCH_DAILY_CAP: u32 = 10;
 const HEALTH_DAILY_CAP: u32 = 8;
 const AGENT_COOLDOWN_SECS: i64 = 300;
-const ALL_UNLOCKED_CHEST_COINS: u64 = 35;
-const ALL_UNLOCKED_CHEST_EXP: u64 = 15;
+const DUPLICATE_BONUS_EXP: u64 = 10;
+
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct EngineOutput {
@@ -38,6 +61,8 @@ pub struct PetGameEngine {
     pub state: PetSaveState,
     sizzle_heat: f64,
     fever_until: Option<i64>,
+    fever_cooldown_until: Option<i64>,
+    fever_coin_frac_acc: f64,
     last_input_at: Option<i64>,
     last_tick_at: Option<i64>,
     exp_frac_acc: f64,
@@ -55,6 +80,8 @@ impl PetGameEngine {
             state,
             sizzle_heat: 0.0,
             fever_until: None,
+            fever_cooldown_until: None,
+            fever_coin_frac_acc: 0.0,
             last_input_at: None,
             last_tick_at: Some(now_ts),
             exp_frac_acc: 0.0,
@@ -62,6 +89,7 @@ impl PetGameEngine {
             idle_exp_frac_acc: 0.0,
         };
         engine.ensure_date(now_ts);
+        engine.sync_chest_slots(now_ts);
         engine
     }
 
@@ -89,7 +117,9 @@ impl PetGameEngine {
             self.state.input_stats.today_taps = 0;
             self.state.input_stats.today_chests_earned = 0;
             self.state.input_stats.daily_stack_layers = 0;
-            // Preserve unopened_chests, chest_progress, lifetime_taps, and max_daily_stack across day rollover.
+            self.state.input_stats.today_overflow_taps = 0;
+            self.state.input_stats.today_overflow_coins_claimed = 0;
+            // Preserve unopened_chests, chest_progress, lifetime_taps, lifetime_chests_earned, and max_daily_stack across day rollover.
             return true;
         }
         false
@@ -128,17 +158,77 @@ impl PetGameEngine {
     }
 
     fn base_idle_mult(&self) -> f64 {
-        let level_bonus = (self.state.level.saturating_sub(1) as f64) * 0.05;
+        let level_bonus =
+            ((self.state.level.saturating_sub(1) as f64) * LEVEL_BONUS_PER_LEVEL).min(MAX_LEVEL_BONUS);
         let recipe_bonus = (self.state.discovered_recipes.len() as f64) * 0.04;
         1.0 + level_bonus + recipe_bonus
     }
 
     pub fn idle_coins_per_min(&self, now_ts: i64) -> f64 {
-        self.base_idle_mult() * self.active_idle_buff_mult(now_ts)
+        BASE_IDLE_COINS_PER_MIN * self.base_idle_mult() * self.active_idle_buff_mult(now_ts)
     }
 
     pub fn is_fever(&self, now_ts: i64) -> bool {
         self.fever_until.map(|u| u > now_ts).unwrap_or(false)
+    }
+
+    pub fn is_fever_cooldown(&self, now_ts: i64) -> bool {
+        self.fever_cooldown_until
+            .map(|u| u > now_ts)
+            .unwrap_or(false)
+    }
+
+    fn sync_fever(&mut self, now_ts: i64, out: &mut EngineOutput) {
+        if let Some(until) = self.fever_until {
+            if now_ts >= until {
+                self.fever_until = None;
+                self.sizzle_heat = 0.0;
+                self.fever_coin_frac_acc = 0.0;
+                self.fever_cooldown_until = Some(until + FEVER_COOLDOWN_SECS);
+                out.immediate_push = true;
+            }
+        }
+        if let Some(cd_until) = self.fever_cooldown_until {
+            if now_ts >= cd_until {
+                self.fever_cooldown_until = None;
+            }
+        }
+    }
+
+    fn sync_chest_slots(&mut self, now_ts: i64) {
+        if self.state.input_stats.chest_ready_slots > MAX_CHEST_SLOTS {
+            self.state.input_stats.chest_ready_slots = MAX_CHEST_SLOTS;
+        }
+        if self.state.input_stats.next_chest_slot_at > now_ts + CHEST_COOLDOWN_SECS {
+            self.state.input_stats.next_chest_slot_at = now_ts + CHEST_COOLDOWN_SECS;
+        }
+
+        if self.state.input_stats.chest_ready_slots < MAX_CHEST_SLOTS
+            && self.state.input_stats.today_chests_earned < DAILY_CHEST_CAP
+        {
+            if self.state.input_stats.next_chest_slot_at == 0 {
+                self.state.input_stats.next_chest_slot_at = now_ts + CHEST_COOLDOWN_SECS;
+            } else if now_ts >= self.state.input_stats.next_chest_slot_at {
+                let gained =
+                    (1 + (now_ts - self.state.input_stats.next_chest_slot_at) / CHEST_COOLDOWN_SECS)
+                        as u32;
+                let new_slots = self
+                    .state
+                    .input_stats
+                    .chest_ready_slots
+                    .saturating_add(gained)
+                    .min(MAX_CHEST_SLOTS);
+                self.state.input_stats.chest_ready_slots = new_slots;
+                if new_slots >= MAX_CHEST_SLOTS {
+                    self.state.input_stats.next_chest_slot_at = 0;
+                } else {
+                    self.state.input_stats.next_chest_slot_at +=
+                        (gained as i64) * CHEST_COOLDOWN_SECS;
+                }
+            }
+        } else if self.state.input_stats.chest_ready_slots >= MAX_CHEST_SLOTS {
+            self.state.input_stats.next_chest_slot_at = 0;
+        }
     }
 
     fn add_exp(&mut self, whole_exp: u64, out: &mut EngineOutput) {
@@ -155,37 +245,70 @@ impl PetGameEngine {
             self.state.exp -= need;
             self.state.level += 1;
             out.immediate_push = true;
+            let bonus_pct = (self.state.level.saturating_sub(1) * 2).min(60);
             out.toasts.push(PetGameToast {
                 kind: "level_up".to_string(),
                 title: format!("汉堡升级 Lv.{}", self.state.level),
-                detail: format!(
-                    "挂机基础速率 +{}%",
-                    self.state.level.saturating_sub(1) * 5
-                ),
+                detail: format!("挂机基础速率 +{}%", bonus_pct),
             });
         }
     }
 
-    fn add_chest_progress(&mut self, amount: f64, out: &mut EngineOutput) {
+    fn add_chest_progress(&mut self, amount: f64, now_ts: i64, out: &mut EngineOutput) {
         if amount <= 0.0 {
             return;
         }
+        self.sync_chest_slots(now_ts);
         self.state.input_stats.chest_progress += amount;
         out.dirty_state = true;
-        loop {
-            let target = chest_threshold(self.state.input_stats.today_chests_earned) as f64;
+
+        while self.state.input_stats.chest_ready_slots > 0
+            && self.state.input_stats.today_chests_earned < DAILY_CHEST_CAP
+        {
+            let target = chest_threshold(self.state.input_stats.lifetime_chests_earned) as f64;
             if self.state.input_stats.chest_progress < target {
                 break;
             }
             self.state.input_stats.chest_progress -= target;
+            self.state.input_stats.chest_ready_slots -= 1;
             self.state.input_stats.today_chests_earned += 1;
+            self.state.input_stats.lifetime_chests_earned += 1;
             self.state.input_stats.unopened_chests += 1;
+            if self.state.input_stats.chest_ready_slots < MAX_CHEST_SLOTS
+                && self.state.input_stats.next_chest_slot_at == 0
+            {
+                self.state.input_stats.next_chest_slot_at = now_ts + CHEST_COOLDOWN_SECS;
+            }
             out.immediate_push = true;
             out.toasts.push(PetGameToast {
                 kind: "chest_ready".to_string(),
                 title: "盲盒已就绪！".to_string(),
                 detail: format!("待开启盲盒 ×{}", self.state.input_stats.unopened_chests),
             });
+        }
+
+        if self.state.input_stats.chest_ready_slots == 0
+            || self.state.input_stats.today_chests_earned >= DAILY_CHEST_CAP
+        {
+            let target = chest_threshold(self.state.input_stats.lifetime_chests_earned) as f64;
+            if self.state.input_stats.chest_progress > target {
+                let overflow = (self.state.input_stats.chest_progress - target).floor() as u64;
+                self.state.input_stats.chest_progress = target;
+                if overflow > 0 {
+                    self.state.input_stats.today_overflow_taps += overflow;
+                    let target_coins =
+                        ((self.state.input_stats.today_overflow_taps as f64 / 500.0).sqrt()
+                            * 12.0)
+                            .floor() as u64;
+                    let delta = target_coins
+                        .saturating_sub(self.state.input_stats.today_overflow_coins_claimed);
+                    if delta > 0 {
+                        self.state.cheese_coins += delta;
+                        self.state.input_stats.today_overflow_coins_claimed = target_coins;
+                        out.immediate_push = true;
+                    }
+                }
+            }
         }
     }
 
@@ -227,6 +350,7 @@ impl PetGameEngine {
             out.immediate_push = true;
             out.dirty_state = true;
         }
+        self.sync_chest_slots(now_ts);
         self.prune_expired_buffs(now_ts);
 
         let last = self.state.idle.last_settled_at;
@@ -279,22 +403,36 @@ impl PetGameEngine {
         self.last_input_at = Some(now_ts);
         out.dirty_state = true;
 
+        self.sync_chest_slots(now_ts);
+        self.sync_fever(now_ts, &mut out);
+
         // Sizzle Heat & Sizzle Fever
         let was_fever = self.is_fever(now_ts);
-        if !was_fever {
+        if !was_fever && !self.is_fever_cooldown(now_ts) {
             self.sizzle_heat = (self.sizzle_heat + (effective as f64) * HEAT_PER_INPUT).min(100.0);
             if self.sizzle_heat >= 100.0 {
                 self.fever_until = Some(now_ts + FEVER_DURATION_SECS);
+                self.fever_coin_frac_acc = 0.0;
                 out.immediate_push = true;
                 out.toasts.push(PetGameToast {
                     kind: "fever_started".to_string(),
                     title: "滋滋炙烤连击！".to_string(),
-                    detail: "60 秒内盲盒进度 ×1.5".to_string(),
+                    detail: "45 秒内每 50 次敲击 +1 芝士币".to_string(),
                 });
             }
         }
 
-        // Exp (+0.2 per input, accumulated fractionally)
+        if self.is_fever(now_ts) {
+            self.fever_coin_frac_acc +=
+                (effective as f64) * (FEVER_COINS_PER_50_TAPS as f64 / 50.0);
+            let bonus_coins = self.fever_coin_frac_acc.floor() as u64;
+            if bonus_coins > 0 {
+                self.fever_coin_frac_acc -= bonus_coins as f64;
+                self.state.cheese_coins += bonus_coins;
+            }
+        }
+
+        // Exp (+0.04 per input, accumulated fractionally)
         self.exp_frac_acc += (effective as f64) * EXP_PER_INPUT;
         let whole_exp = self.exp_frac_acc.floor() as u64;
         if whole_exp > 0 {
@@ -302,10 +440,9 @@ impl PetGameEngine {
             self.add_exp(whole_exp, &mut out);
         }
 
-        // Chest progress (Sizzle Fever x1.5 * tap buff)
-        let fever_mult = if self.is_fever(now_ts) { 1.5 } else { 1.0 };
-        let tap_mult = fever_mult * self.active_tap_buff_mult(now_ts);
-        self.add_chest_progress((effective as f64) * tap_mult, &mut out);
+        // Chest progress (Fever no longer accelerates chest progress)
+        let tap_mult = self.active_tap_buff_mult(now_ts);
+        self.add_chest_progress((effective as f64) * tap_mult, now_ts, &mut out);
 
         // Daily milestones -> daily_stack_layers
         self.check_milestones(&mut out);
@@ -319,6 +456,7 @@ impl PetGameEngine {
             out.immediate_push = true;
             out.dirty_state = true;
         }
+        self.sync_chest_slots(now_ts);
         let prev_buff_len = self.state.active_buffs.len();
         self.prune_expired_buffs(now_ts);
         if self.state.active_buffs.len() != prev_buff_len {
@@ -332,14 +470,9 @@ impl PetGameEngine {
             .max(0);
         self.last_tick_at = Some(now_ts);
 
-        // Check Fever expiration
-        if let Some(until) = self.fever_until {
-            if now_ts >= until {
-                self.fever_until = None;
-                self.sizzle_heat = FEVER_END_HEAT;
-                out.immediate_push = true;
-            }
-        } else if self.sizzle_heat > 0.0 && dt > 0 {
+        // Check Fever expiration and cooldown
+        self.sync_fever(now_ts, &mut out);
+        if !self.is_fever(now_ts) && self.sizzle_heat > 0.0 && dt > 0 {
             let idle_secs = self
                 .last_input_at
                 .map(|t| now_ts.saturating_sub(t))
@@ -366,14 +499,16 @@ impl PetGameEngine {
             if elapsed >= 60 {
                 let mins = elapsed / 60;
                 self.state.idle.last_settled_at += mins * 60;
-                let mult = self.idle_coins_per_min(now_ts);
-                self.idle_coin_frac_acc += (mins as f64) * 1.0 * mult;
+                let coin_rate = self.idle_coins_per_min(now_ts);
+                self.idle_coin_frac_acc += (mins as f64) * coin_rate;
                 let coins = self.idle_coin_frac_acc.floor() as u64;
                 if coins > 0 {
                     self.idle_coin_frac_acc -= coins as f64;
                     self.state.cheese_coins += coins;
                 }
-                self.idle_exp_frac_acc += (mins as f64) * 1.0 * mult;
+                let exp_rate =
+                    BASE_IDLE_EXP_PER_MIN * self.base_idle_mult() * self.active_idle_buff_mult(now_ts);
+                self.idle_exp_frac_acc += (mins as f64) * exp_rate;
                 let exp = self.idle_exp_frac_acc.floor() as u64;
                 if exp > 0 {
                     self.idle_exp_frac_acc -= exp as f64;
@@ -415,7 +550,7 @@ impl PetGameEngine {
                     self.state.daily_caps.pomodoro_count += 1;
                     self.state.cheese_coins += 30;
                     self.add_exp(20, &mut out);
-                    self.add_chest_progress(150.0, &mut out);
+                    self.add_chest_progress(150.0, now_ts, &mut out);
                     self.upsert_buff(ActiveBuff {
                         id: "pomodoro_boost".to_string(),
                         label: "番茄专注 ×1.5".to_string(),
@@ -498,7 +633,11 @@ impl PetGameEngine {
         (claimed, out)
     }
 
-    pub fn open_chest(&mut self, rng_seed: u64, now_ts: i64) -> Result<(ChestOpenResult, EngineOutput), String> {
+    pub fn open_chest(
+        &mut self,
+        rng_seed: u64,
+        now_ts: i64,
+    ) -> Result<(ChestOpenResult, EngineOutput), String> {
         let mut out = EngineOutput::default();
         self.ensure_date(now_ts);
         self.prune_expired_buffs(now_ts);
@@ -510,62 +649,160 @@ impl PetGameEngine {
         out.immediate_push = true;
         out.dirty_state = true;
 
-        enum LockedPoolItem {
-            Palette(&'static str, &'static str),
-            Hat(&'static str, &'static str),
-        }
+        let mut rng = SplitMix64::new(rng_seed);
 
-        let mut locked: Vec<LockedPoolItem> = Vec::new();
-        for p in PALETTES {
-            if !self.state.unlocked_palettes.iter().any(|x| x == p.id) {
-                locked.push(LockedPoolItem::Palette(p.id, p.name));
-            }
-        }
-        for h in HATS {
-            if !self.state.unlocked_hats.iter().any(|x| x == h.id) {
-                locked.push(LockedPoolItem::Hat(h.id, h.name));
-            }
-        }
+        self.state.pity.pulls_since_epic += 1;
+        self.state.pity.pulls_since_legendary += 1;
 
-        let (reward_kind, item_id, item_slot, item_name, bonus_coins, bonus_exp) =
-            if !locked.is_empty() {
-                let idx = (rng_seed as usize) % locked.len();
-                match locked.swap_remove(idx) {
-                    LockedPoolItem::Palette(id, name) => {
-                        self.state.unlocked_palettes.push(id.to_string());
-                        (
-                            "palette".to_string(),
-                            Some(id.to_string()),
-                            Some("palette".to_string()),
-                            name.to_string(),
-                            0,
-                            0,
-                        )
-                    }
-                    LockedPoolItem::Hat(id, name) => {
-                        self.state.unlocked_hats.push(id.to_string());
-                        (
-                            "hat".to_string(),
-                            Some(id.to_string()),
-                            Some("hat".to_string()),
-                            name.to_string(),
-                            0,
-                            0,
-                        )
-                    }
-                }
+        let rolled_rarity = if self.state.pity.pulls_since_legendary >= 30 {
+            Rarity::Legendary
+        } else if self.state.pity.pulls_since_epic >= 10 {
+            let roll = (rng.next_u64() % 100) as u32;
+            if roll < 17 {
+                Rarity::Legendary
             } else {
-                self.state.cheese_coins += ALL_UNLOCKED_CHEST_COINS;
-                self.add_exp(ALL_UNLOCKED_CHEST_EXP, &mut out);
-                (
-                    "coins".to_string(),
-                    None,
-                    None,
-                    format!("+{} 芝士币 / +{} 经验", ALL_UNLOCKED_CHEST_COINS, ALL_UNLOCKED_CHEST_EXP),
-                    ALL_UNLOCKED_CHEST_COINS,
-                    ALL_UNLOCKED_CHEST_EXP,
-                )
-            };
+                Rarity::Epic
+            }
+        } else {
+            let roll = (rng.next_u64() % 100) as u32;
+            let w_common = Rarity::Common.weight();
+            let w_rare = w_common + Rarity::Rare.weight();
+            let w_epic = w_rare + Rarity::Epic.weight();
+            if roll < w_common {
+                Rarity::Common
+            } else if roll < w_rare {
+                Rarity::Rare
+            } else if roll < w_epic {
+                Rarity::Epic
+            } else {
+                Rarity::Legendary
+            }
+        };
+
+        match rolled_rarity {
+            Rarity::Legendary => {
+                self.state.pity.pulls_since_legendary = 0;
+                self.state.pity.pulls_since_epic = 0;
+            }
+            Rarity::Epic => {
+                self.state.pity.pulls_since_epic = 0;
+            }
+            Rarity::Common | Rarity::Rare => {}
+        }
+
+        #[derive(Clone, Copy)]
+        struct GachaItem {
+            slot: &'static str,
+            id: &'static str,
+            name: &'static str,
+            price: u64,
+            rarity: Rarity,
+        }
+
+        let collect_for_rarity = |r: Rarity| -> Vec<GachaItem> {
+            let mut items = Vec::new();
+            for p in PALETTES {
+                if p.price > 0 && p.rarity == r {
+                    items.push(GachaItem {
+                        slot: "palette",
+                        id: p.id,
+                        name: p.name,
+                        price: p.price,
+                        rarity: p.rarity,
+                    });
+                }
+            }
+            for h in HATS {
+                if h.price > 0 && h.rarity == r {
+                    items.push(GachaItem {
+                        slot: "hat",
+                        id: h.id,
+                        name: h.name,
+                        price: h.price,
+                        rarity: h.rarity,
+                    });
+                }
+            }
+            items
+        };
+
+        let fallback_order = match rolled_rarity {
+            Rarity::Legendary => [Rarity::Legendary, Rarity::Epic, Rarity::Rare, Rarity::Common],
+            Rarity::Epic => [Rarity::Epic, Rarity::Rare, Rarity::Common, Rarity::Legendary],
+            Rarity::Rare => [Rarity::Rare, Rarity::Common, Rarity::Epic, Rarity::Legendary],
+            Rarity::Common => [Rarity::Common, Rarity::Rare, Rarity::Epic, Rarity::Legendary],
+        };
+
+        let mut pool = Vec::new();
+        let mut effective_rarity = rolled_rarity;
+        for r in fallback_order {
+            let candidates = collect_for_rarity(r);
+            if !candidates.is_empty() {
+                pool = candidates;
+                effective_rarity = r;
+                break;
+            }
+        }
+
+        let is_owned = |item: &GachaItem| -> bool {
+            if item.slot == "palette" {
+                self.state.unlocked_palettes.iter().any(|x| x == item.id)
+            } else {
+                self.state.unlocked_hats.iter().any(|x| x == item.id)
+            }
+        };
+
+        let chosen = if effective_rarity == Rarity::Legendary {
+            let unowned: Vec<GachaItem> = pool.iter().copied().filter(|i| !is_owned(i)).collect();
+            let active_pool = if !unowned.is_empty() { &unowned } else { &pool };
+            let idx = (rng.next_u64() as usize) % active_pool.len();
+            active_pool[idx]
+        } else {
+            let idx = (rng.next_u64() as usize) % pool.len();
+            pool[idx]
+        };
+
+        let already_owned = is_owned(&chosen);
+        let (
+            reward_kind,
+            item_id,
+            item_slot,
+            item_name,
+            bonus_coins,
+            bonus_exp,
+            is_duplicate,
+            duplicate_refund_coins,
+        ) = if !already_owned {
+            if chosen.slot == "palette" {
+                self.state.unlocked_palettes.push(chosen.id.to_string());
+            } else {
+                self.state.unlocked_hats.push(chosen.id.to_string());
+            }
+            (
+                chosen.slot.to_string(),
+                Some(chosen.id.to_string()),
+                Some(chosen.slot.to_string()),
+                chosen.name.to_string(),
+                0,
+                0,
+                false,
+                0,
+            )
+        } else {
+            let refund = chosen.rarity.duplicate_refund(chosen.price);
+            self.state.cheese_coins += refund;
+            self.add_exp(DUPLICATE_BONUS_EXP, &mut out);
+            (
+                "duplicate_refund".to_string(),
+                Some(chosen.id.to_string()),
+                Some(chosen.slot.to_string()),
+                chosen.name.to_string(),
+                refund,
+                DUPLICATE_BONUS_EXP,
+                true,
+                refund,
+            )
+        };
 
         let result = ChestOpenResult {
             opened: true,
@@ -576,6 +813,9 @@ impl PetGameEngine {
             bonus_coins,
             bonus_exp,
             snapshot: self.snapshot(now_ts),
+            rarity: chosen.rarity,
+            is_duplicate,
+            duplicate_refund_coins,
         };
         Ok((result, out))
     }
@@ -682,11 +922,28 @@ impl PetGameEngine {
             .fever_until
             .map(|u| u.saturating_sub(now_ts).max(0) as u64)
             .unwrap_or(0);
+        let fever_cooldown_remaining_secs = self
+            .fever_cooldown_until
+            .map(|u| u.saturating_sub(now_ts).max(0) as u64)
+            .unwrap_or(0);
         let active_buff_mult = self.active_idle_buff_mult(now_ts);
-        let level_bonus_pct = self.state.level.saturating_sub(1) * 5;
+        let level_bonus_pct = (self.state.level.saturating_sub(1) * 2).min(60);
         let recipe_bonus_pct = (self.state.discovered_recipes.len() as u32) * 4;
         let idle_coins_per_min = self.idle_coins_per_min(now_ts);
-        let chest_target = chest_threshold(self.state.input_stats.today_chests_earned);
+        let chest_target = chest_threshold(self.state.input_stats.lifetime_chests_earned);
+        let chest_cooldown_remaining_secs = if self.state.input_stats.chest_ready_slots
+            >= MAX_CHEST_SLOTS
+            || self.state.input_stats.today_chests_earned >= DAILY_CHEST_CAP
+            || self.state.input_stats.next_chest_slot_at <= 0
+        {
+            0
+        } else {
+            self.state
+                .input_stats
+                .next_chest_slot_at
+                .saturating_sub(now_ts)
+                .max(0) as u64
+        };
         let next_milestone_taps = DAILY_MILESTONES
             .iter()
             .find(|m| self.state.input_stats.today_taps < m.taps)
@@ -701,6 +958,7 @@ impl PetGameEngine {
                 price: p.price,
                 unlocked: self.state.unlocked_palettes.iter().any(|u| u == p.id),
                 equipped: self.state.equipped.palette == p.id,
+                rarity: p.rarity,
             })
             .collect();
 
@@ -713,6 +971,7 @@ impl PetGameEngine {
                 price: h.price,
                 unlocked: self.state.unlocked_hats.iter().any(|u| u == h.id),
                 equipped: self.state.equipped.hat == h.id,
+                rarity: h.rarity,
             })
             .collect();
 
@@ -784,6 +1043,13 @@ impl PetGameEngine {
                 max_daily_stack: self.state.input_stats.max_daily_stack,
                 next_milestone_taps,
             },
+            chest_ready_slots: self.state.input_stats.chest_ready_slots,
+            chest_max_slots: MAX_CHEST_SLOTS,
+            chest_cooldown_remaining_secs,
+            daily_chest_cap: DAILY_CHEST_CAP,
+            fever_cooldown_remaining_secs,
+            epic_pity_count: self.state.pity.pulls_since_epic,
+            legendary_pity_count: self.state.pity.pulls_since_legendary,
         }
     }
 }

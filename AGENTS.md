@@ -98,8 +98,9 @@ apps/desktop/
    - 任何前端或后端代码改动完成后，必须执行打包流程更新桌面端可执行文件（`apps/desktop` 下 `npm run tauri build`，生成最新的 `target/release/hanbao-desktop.exe` 及安装包）。
 7. **双形态（灵动岛 ⇄ 汉堡悬浮窗）功能对齐**：
    - 所有面向用户的状态提醒与交互（特别是 `ai-agent-hud` 的待审批确认框、待选择、进行中、任务完成/异常提醒，以及健康、番茄钟、低电量等模块提醒），必须同时在 `apps/desktop/src/island/island.ts` 与 `apps/desktop/src/pet/burger-host.ts` 保持语义、优先级与状态同步对齐，禁止只改单一形态。
-8. **新增桌宠配色/皮肤必须同步全套 UI 与飘带配色及领子阴影**：
+8. **新增桌宠配色/皮肤必须同步全套 UI 与飘带配色、粒子特效及领子阴影**：
    - 任何新增或修改汉堡配色（包括基础配色 `PaletteId` 与养成限定皮肤 `SpecialtyPaletteId`），必须同步补齐 `apps/desktop/src/shared/theme.ts` 中的 `SKIN_TOKENS`（含 `ribbon` 三色渐变飘带、`light*` / `dark*` 双主题 UI 强调色）及 `SPECIALTY_PALETTE_COLORS` / `PALETTES`，确保 `pet`、`island`、`onboarding`、`pet-menu`、`taskbar-battery` 五个窗口通过 `resolveEffectivePalette` + `applyBurgerTheme` 同步响应 `pet_palette_changed` 与 `pet-game:state-changed`。
+   - 若为限定皮肤（`SpecialtyPaletteId`），还必须同步补齐 `apps/desktop/src/pet/index.html`（`#stage[data-palette="..."] #bot` CSS 变量）以及 `apps/desktop/src/shared/burger-loader.ts` 中的 `SPECIALTY_BURGER_PALETTES`（在 `loadBurgerRuntime()` 后注入 `window.BURGER_TABLES.PALETTES`），并在 `burger-host.ts` / `onboarding.ts` 中通过 `bot.setPalette(resolveEffectivePalette(...))` 同步更新 `burger-motion` 的动画随机飘带、叠加点位与粒子特效配色（详见 [docs/hanbao_skin_fx_palette_sync.md](docs/hanbao_skin_fx_palette_sync.md)）。
    - 领子接触阴影（`svg ellipse[id^="contactShadow"]`）由 `applyBurgerTheme` 根据领子色（`lettuce`）相对亮度自动计算 `--collar-shadow-alpha`，亮色领子自动降低黑度，避免发脏。
 
 ---

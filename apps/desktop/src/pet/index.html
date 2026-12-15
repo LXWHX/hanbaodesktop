@@ -543,7 +543,7 @@
       cursor: grabbing;
     }
 
-    /* Hide the stage background rects inside burger-motion SVG so the desktop pet is transparent */
+    /* Hide stage background rects inside pet SVG so the desktop pet is transparent */
     #bot > rect {
       display: none !important;
     }
@@ -552,64 +552,6 @@
     #bot .bc-emote > * {
       transform-origin: 0 0;
       transform: scale(2.7);
-    }
-
-    /* ==================== Pet Game MVP Visuals ==================== */
-    /* Only unlocked specialty game skins override the base burger-motion palette. */
-    #stage[data-palette="lava_truffle"] #bot {
-      --bun1: #18181F !important;
-      --bun2: #0E0E14 !important;
-      --bunshade: #07070B !important;
-      --bunlow: #0A0A0F !important;
-      --let1: #FF5E3A !important;
-      --let2: #D93025 !important;
-      --letshade: #991B1B !important;
-      --blush: #FF8A65 !important;
-      --ink: #FFB84D !important;
-      --eye-ink: #FFB84D !important;
-      --hl: 0.20 !important;
-    }
-
-    #stage[data-palette="matcha"] #bot {
-      --bun1: #E2F3CE !important;
-      --bun2: #BFE09A !important;
-      --bunshade: #98C270 !important;
-      --bunlow: #ABD185 !important;
-      --let1: #3D9956 !important;
-      --let2: #246E3C !important;
-      --letshade: #184D2A !important;
-      --blush: #F29CA8 !important;
-      --ink: #1F5632 !important;
-      --eye-ink: #1F5632 !important;
-      --hl: 0.34 !important;
-    }
-
-    #stage[data-palette="mango_sunset"] #bot {
-      --bun1: #FFE382 !important;
-      --bun2: #FFB830 !important;
-      --bunshade: #E08E16 !important;
-      --bunlow: #EEA322 !important;
-      --let1: #FF6B6B !important;
-      --let2: #E03E52 !important;
-      --letshade: #AD2238 !important;
-      --blush: #FF9472 !important;
-      --ink: #8C2D19 !important;
-      --eye-ink: #8C2D19 !important;
-      --hl: 0.38 !important;
-    }
-
-    #stage[data-palette="cyber"] #bot {
-      --bun1: #1D2247 !important;
-      --bun2: #11142E !important;
-      --bunshade: #090B1C !important;
-      --bunlow: #0D1025 !important;
-      --let1: #00F5D4 !important;
-      --let2: #00BBF9 !important;
-      --letshade: #0081B4 !important;
-      --blush: #FF3CAC !important;
-      --ink: #6FFFE9 !important;
-      --eye-ink: #6FFFE9 !important;
-      --hl: 0.24 !important;
     }
 
     #bot [data-layer="head-lift"] {

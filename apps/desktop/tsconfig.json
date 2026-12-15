@@ -13,7 +13,12 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "paths": {
+      "@hanbao-pro/pet-renderer": ["./src/pet/basic-renderer.ts"],
+      "@hanbao-pro/pet-menu-ext": ["./src/pet-menu/noop-extension.ts"],
+      "@hanbao-shared/*": ["./src/shared/*"]
+    }
   },
   "include": ["src"]
 }

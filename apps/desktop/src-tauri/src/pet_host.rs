@@ -1,9 +1,5 @@
-use crate::state::{hwnd_from_window, AppState};
-#[cfg(feature = "pet-game")]
-use crate::state::ChannelBus;
-#[cfg(feature = "pet-game")]
-use hanbao_core::ActivityEvent;
-use hanbao_core::AppEvent;
+use crate::state::{hwnd_from_window, AppState, ChannelBus};
+use hanbao_core::{ActivityEvent, AppEvent};
 use hanbao_platform::{clear_pet_region, configure_pet_window, get_window_physical_rect};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -95,10 +91,9 @@ pub fn compute_pet_gaze(
     (pet_gx, pet_gy)
 }
 
-#[cfg(feature = "pet-game")]
 pub fn start_input_counter_task(
     bus: Arc<ChannelBus>,
-    cancel: hanbao_pet_game::CancellationToken,
+    cancel: tokio_util::sync::CancellationToken,
 ) {
     let mut counter = match hanbao_platform::InputCounterHandle::start() {
         Ok(handle) => handle,

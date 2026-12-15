@@ -17,14 +17,22 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct AppCapabilities {
     pub has_pet_window: bool,
+    pub has_pro_pet: bool,
     pub has_pet_game: bool,
+    pub has_wardrobe: bool,
+    pub has_social: bool,
+    pub distribution: &'static str,
 }
 
 #[tauri::command]
-pub fn get_app_capabilities() -> AppCapabilities {
+pub fn get_app_capabilities(caps: State<'_, crate::extension::ProCapabilities>) -> AppCapabilities {
     AppCapabilities {
         has_pet_window: cfg!(feature = "pet-window"),
-        has_pet_game: cfg!(feature = "pet-game"),
+        has_pro_pet: caps.has_pro_pet,
+        has_pet_game: caps.has_pet_game,
+        has_wardrobe: caps.has_wardrobe,
+        has_social: caps.has_social,
+        distribution: caps.distribution,
     }
 }
 

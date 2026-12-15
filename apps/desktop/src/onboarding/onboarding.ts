@@ -8,7 +8,7 @@ import {
   getAiProviderMeta,
 } from "../shared/ai-icons";
 import { DEVICE_COLOR_PRESETS, paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
-import { loadBurgerRuntime, type BurgerCharacterInstance } from "../shared/burger-loader";
+import { createPetRenderer, type PetRenderer } from "@hanbao-pro/pet-renderer";
 import { bindDraggableChipGrid, renderChipGridHtml } from "../shared/chip-reorder";
 import { icon, type IconName } from "../shared/icons";
 import {
@@ -32,6 +32,7 @@ import {
   type AiQuotaAccountDto,
   type AiQuotaDiscoveredDto,
   type AiQuotaPayload,
+  type AppCapabilities,
   type AppEvent,
   type AppSnapshot,
   type AvoidAppEntry,
@@ -157,7 +158,7 @@ let tutorialReplay = false;
 let activeSection: SettingsSectionId = "general";
 let suppressSidebarClickUntil = 0;
 let snapshot: AppSnapshot | null = null;
-let previewBot: BurgerCharacterInstance | null = null;
+let previewBot: PetRenderer | null = null;
 let equippedGamePalette: string | null = null;
 function syncActiveBurgerTheme() {
   if (!snapshot) return;
@@ -326,17 +327,22 @@ function destroyPreviewBot() {
 
 async function mountPreviewBot(svg: SVGSVGElement | null) {
   destroyPreviewBot();
-  if (!svg || !snapshot) return;
+  if (IS_LITE_VARIANT || !svg || !snapshot) return;
   const seq = previewMountSeq;
   try {
-    const BurgerCharacter = await loadBurgerRuntime();
-    if (seq !== previewMountSeq || !svg.isConnected || !snapshot) return;
-    previewBot = new BurgerCharacter(svg, {
+    const inst = await createPetRenderer({
+      svg,
       state: "idle",
       palette: resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette),
       followPointer: true,
+      nativeDrag: false,
       pauseOffscreen: true,
     });
+    if (seq !== previewMountSeq || !svg.isConnected || !snapshot) {
+      inst.destroy();
+      return;
+    }
+    previewBot = inst;
   } catch (err) {
     console.warn("[hanbao-settings] preview runtime warning:", err);
   }
@@ -4779,20 +4785,28 @@ async function main() {
   };
 
   snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
+  const caps = await invoke<AppCapabilities>("get_app_capabilities").catch(() => ({
+    has_pet_window: !IS_LITE_VARIANT,
+    has_pro_pet: false,
+    has_pet_game: false,
+    has_wardrobe: false,
+  }));
   syncActiveBurgerTheme();
-  void invoke<PetGameSnapshot>("pet_game_get_state")
-    .then((snap) => {
-      equippedGamePalette = snap.equipped.palette;
-      syncActiveBurgerTheme();
-    })
-    .catch(() => {});
-  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
-    const next = ev.payload.equipped.palette;
-    if (next !== equippedGamePalette) {
-      equippedGamePalette = next;
-      syncActiveBurgerTheme();
-    }
-  });
+  if (caps.has_pet_game) {
+    void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state")
+      .then((snap) => {
+        equippedGamePalette = snap.equipped.palette;
+        syncActiveBurgerTheme();
+      })
+      .catch(() => {});
+    void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+      const next = ev.payload.equipped.palette;
+      if (next !== equippedGamePalette) {
+        equippedGamePalette = next;
+        syncActiveBurgerTheme();
+      }
+    });
+  }
   applyTargetFromParams(initialStep, initialSection);
 
   renderRoot();

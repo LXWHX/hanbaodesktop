@@ -1268,7 +1268,11 @@ impl AppState {
         let (mw, mh, mx, my, sector_dir) = if mode == "context" || mode == "game" {
             let (lw, lh) = if mode == "game" {
                 (292.0, 456.0)
-            } else if cfg!(feature = "pet-game") {
+            } else if app
+                .try_state::<crate::extension::ProCapabilities>()
+                .map(|c| c.has_pet_game)
+                .unwrap_or(false)
+            {
                 (276.0, 430.0)
             } else {
                 let lh = if self.is_orbit_mode() { 372.0 } else { 342.0 };

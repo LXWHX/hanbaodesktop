@@ -255,10 +255,9 @@ mod tests {
         assert_eq!(width, 64);
         assert_eq!(height, 64);
         assert_eq!(rgba.len(), 64 * 64 * 4);
-        // Center pixel should be opaque (the burger inside the rounded square).
+        // Center pixel and corner pixel should both be opaque (full-bleed 64x64 tray icon).
         let center_idx = (32 * 64 + 32) * 4;
         assert_eq!(rgba[center_idx + 3], 255);
-        // Very corner pixel should be transparent outside the rounded corner.
-        assert_eq!(rgba[3], 0);
+        assert_eq!(rgba[3], 255);
     }
 }

@@ -3,12 +3,16 @@ export type PetForm = "full" | "orb" | "dot" | "pip";
 export type PetIslandMode = "off" | "hover" | "orbit";
 
 declare global {
-  const __HANBAO_VARIANT__: "full" | "lite";
+  const __HANBAO_VARIANT__: "community" | "pro" | "lite";
 }
 
 export interface AppCapabilities {
   has_pet_window: boolean;
+  has_pro_pet: boolean;
   has_pet_game: boolean;
+  has_wardrobe: boolean;
+  has_social: boolean;
+  distribution: "lite" | "community" | "standalone" | "steam";
 }
 
 export type DockEdge = "top" | "bottom" | "left" | "right";
@@ -59,13 +63,7 @@ export type PaletteId =
   | "black"
   | "blue";
 
-export type SpecialtyPaletteId =
-  | "lava_truffle"
-  | "matcha"
-  | "mango_sunset"
-  | "cyber";
-
-export type AnyPaletteId = PaletteId | SpecialtyPaletteId;
+export type AnyPaletteId = PaletteId | (string & {});
 
 export interface PaletteMeta {
   id: PaletteId;

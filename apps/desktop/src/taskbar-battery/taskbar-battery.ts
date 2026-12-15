@@ -4,6 +4,7 @@ import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery
 import { icon, type IconName } from "../shared/icons";
 import { resolveEffectivePalette } from "../shared/theme";
 import type {
+  AppCapabilities,
   AppConfig,
   AppEvent,
   AppSnapshot,
@@ -274,19 +275,27 @@ async function bootstrap() {
     handleEvent(ev);
   };
   snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: ch });
-  void invoke<PetGameSnapshot>("pet_game_get_state")
-    .then((snap) => {
-      equippedGamePalette = snap.equipped.palette;
-      render();
-    })
-    .catch(() => {});
-  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
-    const next = ev.payload.equipped.palette;
-    if (next !== equippedGamePalette) {
-      equippedGamePalette = next;
-      render();
-    }
-  });
+  const caps = await invoke<AppCapabilities>("get_app_capabilities").catch(() => ({
+    has_pet_window: false,
+    has_pro_pet: false,
+    has_pet_game: false,
+    has_wardrobe: false,
+  }));
+  if (caps.has_pet_game) {
+    void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state")
+      .then((snap) => {
+        equippedGamePalette = snap.equipped.palette;
+        render();
+      })
+      .catch(() => {});
+    void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+      const next = ev.payload.equipped.palette;
+      if (next !== equippedGamePalette) {
+        equippedGamePalette = next;
+        render();
+      }
+    });
+  }
   render();
   if (pendingEvents.length > 0) {
     const queued = pendingEvents.splice(0, pendingEvents.length);

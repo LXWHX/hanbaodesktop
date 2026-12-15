@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { loadBurgerRuntime, type BurgerCharacterInstance } from "../shared/burger-loader";
+import { createPetRenderer, type PetRenderer } from "@hanbao-pro/pet-renderer";
 import { icon } from "../shared/icons";
 import {
   applyBurgerTheme,
@@ -10,6 +10,7 @@ import {
 import { createOrbitRingController } from "./orbit-ring";
 import type {
   AiAgentHudPayload,
+  AppCapabilities,
   AppEvent,
   AppSnapshot,
   ChestOpenResult,
@@ -31,7 +32,6 @@ let nativeDragActive = false;
 let shakePrevSignX = 0;
 let shakePrevSignY = 0;
 let shakeFlipTimes: number[] = [];
-let shakeHappyUntil = 0;
 let lastShakeTriggerAt = 0;
 let shookDuringDrag = false;
 let shakeMoodToggle = false;
@@ -120,7 +120,6 @@ function resetShakeState() {
   shakePrevSignX = 0;
   shakePrevSignY = 0;
   shakeFlipTimes = [];
-  shakeHappyUntil = 0;
   lastShakeTriggerAt = 0;
   shookDuringDrag = false;
 }
@@ -128,7 +127,13 @@ function resetShakeState() {
 async function main() {
   subscribeUiTheme(() => {});
 
-  const BurgerCharacter = await loadBurgerRuntime();
+  const caps = await invoke<AppCapabilities>("get_app_capabilities").catch(() => ({
+    has_pet_window: true,
+    has_pro_pet: false,
+    has_pet_game: false,
+    has_wardrobe: false,
+  }));
+
   const svg = document.getElementById("bot") as unknown as SVGSVGElement;
   const stage = document.getElementById("stage") as HTMLElement;
   const bubbleStackEl = document.getElementById("pet-bubble-stack") as HTMLElement;
@@ -159,7 +164,7 @@ async function main() {
     );
   }
 
-  let bot: BurgerCharacterInstance | null = null;
+  let bot: PetRenderer | null = null;
   let hoverShowTimer: number | null = null;
   let hoverHideTimer: number | null = null;
 
@@ -224,8 +229,10 @@ async function main() {
     const nowHas = hasActiveModuleNotification();
     if (!prevHasModuleNotif && nowHas) {
       notifyBadgeActive = true;
+      bot?.setNotifyBadge?.(true);
     } else if (prevHasModuleNotif && !nowHas) {
       notifyBadgeActive = false;
+      bot?.setNotifyBadge?.(false);
       bot?.stop?.("notifying");
     }
     prevHasModuleNotif = nowHas;
@@ -473,18 +480,17 @@ async function main() {
     currentForm = form;
     markActive();
     orbitRing.setForm(form);
-    syncGameVisualLayers();
-    if (!bot) return;
     if (form === "dot") {
       stage.classList.add("is-snap-preview");
-      bot.setForm("dot");
+      bot?.setForm("dot");
     } else if (form === "pip") {
       stage.classList.remove("is-snap-preview");
-      bot.setForm("replica");
+      bot?.setForm("pip");
     } else {
       stage.classList.remove("is-snap-preview");
-      bot.setForm(form);
+      bot?.setForm(form);
     }
+    syncGameVisualLayers();
   }
 
   function applyMood(mood: string, transient?: boolean) {
@@ -503,16 +509,17 @@ async function main() {
   function applyPalette(palette: PaletteId, clearSpecialty = false) {
     markActive();
     currentBasePalette = palette;
-    if (clearSpecialty && gameSnapshot && gameSnapshot.equipped.palette !== "none") {
+    if (clearSpecialty && caps.has_pet_game && gameSnapshot && gameSnapshot.equipped.palette !== "none") {
       delete stage.dataset.palette;
       bot?.setPalette(palette);
       applyBurgerTheme(palette);
-      void invoke<PetGameSnapshot>("pet_game_equip_item", {
+      void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_equip_item", {
         slot: "palette",
         itemId: "none",
       })
         .then((snap) => {
           gameSnapshot = snap;
+          bot?.applyGameVisuals?.(snap);
         })
         .catch(() => {});
     } else {
@@ -524,123 +531,6 @@ async function main() {
 
   let gameSnapshot: PetGameSnapshot | null = null;
   let gameToastTimer: number | null = null;
-  let headLiftLayer: SVGGElement | null = null;
-  let lowerDropLayer: SVGGElement | null = null;
-  let dailyStackLayer: SVGGElement | null = null;
-  let hatLayer: SVGGElement | null = null;
-  let lettuceRefG: SVGGElement | null = null;
-  let lastHatId = "";
-  let lastStackLayers = -1;
-
-  function ensureGameSvgLayers() {
-    if (headLiftLayer && lowerDropLayer && dailyStackLayer && hatLayer) return;
-    const SVG_NS = "http://www.w3.org/2000/svg";
-    const rootG = svg.querySelector<SVGGElement>('g[id^="root"]');
-    const headG = svg.querySelector<SVGGElement>('g[id^="headG"]');
-    if (!rootG || !headG) return;
-
-    if (!headLiftLayer) {
-      const lift = document.createElementNS(SVG_NS, "g");
-      lift.setAttribute("data-layer", "head-lift");
-      rootG.insertBefore(lift, headG);
-      lift.appendChild(headG);
-      headLiftLayer = lift;
-    }
-    if (!lowerDropLayer) {
-      const drop = document.createElementNS(SVG_NS, "g");
-      drop.setAttribute("data-layer", "lower-drop");
-      rootG.insertBefore(drop, headLiftLayer);
-      const bottomG = svg.querySelector<SVGGElement>('g[id^="bottomG"]');
-      const lettuceG = svg.querySelector<SVGGElement>('g[id^="lettuceG"]');
-      const contactShadow = svg.querySelector<SVGElement>('[id^="contactShadow"]');
-      if (bottomG) drop.appendChild(bottomG);
-      if (lettuceG) {
-        drop.appendChild(lettuceG);
-        lettuceRefG = lettuceG;
-      }
-      if (contactShadow) drop.appendChild(contactShadow);
-      lowerDropLayer = drop;
-    }
-    if (!dailyStackLayer) {
-      const stack = document.createElementNS(SVG_NS, "g");
-      stack.setAttribute("data-layer", "daily-stack");
-      rootG.insertBefore(stack, headLiftLayer);
-      dailyStackLayer = stack;
-    }
-    if (!hatLayer) {
-      const hat = document.createElementNS(SVG_NS, "g");
-      hat.setAttribute("data-layer", "hat");
-      headG.appendChild(hat);
-      hatLayer = hat;
-    }
-  }
-
-  function hatSvgMarkup(hatId: string): string {
-    switch (hatId) {
-      case "hat_chef":
-        return `
-          <g transform="translate(512 246)">
-            <path d="M-86 14 C-112 -18 -102 -64 -62 -68 C-46 -98 46 -98 62 -68 C102 -64 112 -18 86 14 Z" fill="#FFFDF6" stroke="#2D3748" stroke-width="6" stroke-linejoin="round"/>
-            <rect x="-76" y="6" width="152" height="28" rx="8" fill="#F4EFE2" stroke="#2D3748" stroke-width="6"/>
-            <line x1="-26" y1="-44" x2="-22" y2="-4" stroke="#D5CDBB" stroke-width="5" stroke-linecap="round"/>
-            <line x1="26" y1="-44" x2="22" y2="-4" stroke="#D5CDBB" stroke-width="5" stroke-linecap="round"/>
-          </g>`;
-      case "hat_crown":
-        return `
-          <g transform="translate(512 242)">
-            <path d="M-74 22 L-84 -42 L-36 -8 L0 -58 L36 -8 L84 -42 L74 22 Z" fill="#F6C445" stroke="#5A3909" stroke-width="6" stroke-linejoin="round"/>
-            <rect x="-76" y="14" width="152" height="18" rx="7" fill="#E39D1E" stroke="#5A3909" stroke-width="6"/>
-            <circle cx="0" cy="-16" r="9" fill="#EF4444" stroke="#5A3909" stroke-width="4"/>
-            <circle cx="-46" cy="0" r="7" fill="#38BDF8" stroke="#5A3909" stroke-width="3.5"/>
-            <circle cx="46" cy="0" r="7" fill="#38BDF8" stroke="#5A3909" stroke-width="3.5"/>
-          </g>`;
-      case "hat_headphones":
-        return `
-          <g>
-            <path d="M188 476 C188 188 836 188 836 476" fill="none" stroke="#1E293B" stroke-width="24" stroke-linecap="round"/>
-            <path d="M214 456 C214 212 810 212 810 456" fill="none" stroke="#38BDF8" stroke-width="7" stroke-linecap="round" opacity="0.85"/>
-            <rect x="148" y="438" width="52" height="104" rx="24" fill="#1E293B" stroke="#38BDF8" stroke-width="6"/>
-            <rect x="824" y="438" width="52" height="104" rx="24" fill="#1E293B" stroke="#38BDF8" stroke-width="6"/>
-          </g>`;
-      default:
-        return "";
-    }
-  }
-
-  function dailyStackSvgMarkup(layers: number): string {
-    const parts: string[] = [];
-    if (layers >= 1) {
-      // Double patty tinted with the active collar/lettuce palette variables
-      parts.push(
-        `<rect x="208" y="618" width="608" height="44" rx="22" fill="var(--let2, #6F3C24)" stroke="var(--letshade, #3E1E11)" stroke-width="5"/>` +
-          `<path d="M244 634 Q320 648 402 632 T566 636 T774 632" fill="none" stroke="var(--let1, #8C5133)" stroke-width="6" stroke-linecap="round" opacity="0.78"/>`
-      );
-    }
-    if (layers >= 2) {
-      // Sunny-side fried egg
-      parts.push(
-        `<path d="M236 604 C236 584 334 578 450 586 C560 594 686 576 786 602 C806 608 790 626 754 626 C640 626 360 630 264 624 C240 622 236 614 236 604 Z" fill="#FFFDF7" stroke="#D9C7A3" stroke-width="4"/>` +
-          `<ellipse cx="628" cy="598" rx="46" ry="20" fill="#F59E0B" stroke="#D97706" stroke-width="4"/>`
-      );
-    }
-    if (layers >= 3) {
-      // Crispy bacon strip
-      parts.push(
-        `<path d="M216 568 C302 550 378 588 478 566 C578 544 666 584 806 562 L806 584 C666 604 578 566 478 588 C378 610 302 572 216 590 Z" fill="#B91C1C" stroke="#7F1D1D" stroke-width="4"/>` +
-          `<path d="M236 576 C316 560 388 594 482 574 C578 554 664 588 786 570" fill="none" stroke="#FCA5A5" stroke-width="5" stroke-linecap="round" opacity="0.8"/>`
-      );
-    }
-    if (layers >= 4) {
-      // Golden onion rings
-      parts.push(
-        `<ellipse cx="366" cy="548" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
-          `<ellipse cx="366" cy="548" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>` +
-          `<ellipse cx="648" cy="546" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
-          `<ellipse cx="648" cy="546" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>`
-      );
-    }
-    return parts.join("");
-  }
 
   function showGameToast(title: string, detail?: string) {
     const text = detail ? `${title} · ${detail}` : title;
@@ -662,7 +552,7 @@ async function main() {
   }
 
   function renderGameBadges() {
-    if (!gameSnapshot || !petVisible || isPetSuppressedByDock() || menuOpen) {
+    if (!caps.has_pet_game || !gameSnapshot || !petVisible || isPetSuppressedByDock() || menuOpen) {
       gameBadgesEl.hidden = true;
       gameBadgesEl.innerHTML = "";
       return;
@@ -687,73 +577,8 @@ async function main() {
     gameBadgesEl.hidden = false;
   }
 
-  let lastGameLayersVisible: boolean | null = null;
-
-  function isFullBurgerVisualVisible(inst?: BurgerCharacterInstance | null): boolean {
-    if (currentForm !== "full") return false;
-    const activeBot = inst ?? bot;
-    if (!activeBot || activeBot.formKind !== "full") return false;
-    const stateName = activeBot.state ?? "";
-    if (stateName === "spawning") return false;
-    const stateTableForm = (
-      window as unknown as {
-        BURGER_TABLES?: { STATES?: Record<string, { form?: string }> };
-      }
-    ).BURGER_TABLES?.STATES?.[stateName]?.form;
-    if (stateTableForm && stateTableForm !== "full") return false;
-    return true;
-  }
-
-  function syncStackMorphFrame(inst?: BurgerCharacterInstance | null) {
-    if (!gameSnapshot) return;
-    const isFull = isFullBurgerVisualVisible(inst);
-    const layers = isFull ? Math.max(0, Math.min(4, gameSnapshot.daily_stack_layers || 0)) : 0;
-    if (layers <= 0) {
-      headLiftLayer?.removeAttribute("transform");
-      lowerDropLayer?.removeAttribute("transform");
-      if (dailyStackLayer) {
-        dailyStackLayer.setAttribute("opacity", "0");
-        dailyStackLayer.removeAttribute("transform");
-      }
-      return;
-    }
-
-    const lettuceG = lettuceRefG ?? svg.querySelector<SVGGElement>('g[id^="lettuceG"]');
-    if (lettuceG && !lettuceRefG) lettuceRefG = lettuceG;
-    const letTransform = lettuceG?.getAttribute("transform") || "";
-    const parsedOp = Number.parseFloat(lettuceG?.getAttribute("opacity") ?? "1");
-    const reveal = Number.isFinite(parsedOp) ? Math.max(0, Math.min(1, parsedOp)) : 1;
-
-    // Split vertical expansion: top bun lifts up while collar + bottom bun shift slightly down.
-    const headLift = -layers * 15 * reveal;
-    const lowerDrop = layers * 7 * reveal;
-    if (headLiftLayer) {
-      if (reveal > 0.001) {
-        headLiftLayer.setAttribute("transform", `translate(0 ${headLift.toFixed(2)})`);
-      } else {
-        headLiftLayer.removeAttribute("transform");
-      }
-    }
-    if (lowerDropLayer) {
-      if (reveal > 0.001) {
-        lowerDropLayer.setAttribute("transform", `translate(0 ${lowerDrop.toFixed(2)})`);
-      } else {
-        lowerDropLayer.removeAttribute("transform");
-      }
-    }
-    if (dailyStackLayer) {
-      dailyStackLayer.setAttribute("opacity", reveal.toFixed(3));
-      const stackTransform = `translate(0 ${lowerDrop.toFixed(2)}) ${letTransform}`.trim();
-      if (stackTransform) {
-        dailyStackLayer.setAttribute("transform", stackTransform);
-      } else {
-        dailyStackLayer.removeAttribute("transform");
-      }
-    }
-  }
-
-  function syncGameVisualLayers(inst?: BurgerCharacterInstance | null) {
-    if (!gameSnapshot) return;
+  function syncGameVisualLayers() {
+    if (!caps.has_pet_game || !gameSnapshot) return;
     const gamePal = gameSnapshot.equipped.palette;
     if (gamePal && gamePal !== "none") {
       stage.dataset.palette = gamePal;
@@ -762,29 +587,11 @@ async function main() {
     }
     const effectivePalette = resolveEffectivePalette(currentBasePalette, gamePal);
     applyBurgerTheme(effectivePalette);
-    const activeBot = inst ?? bot;
-    if (activeBot && activeBot.paletteId !== effectivePalette) {
-      activeBot.setPalette(effectivePalette);
+    if (bot && bot.paletteId !== effectivePalette) {
+      bot.setPalette(effectivePalette);
     }
     stage.classList.toggle("is-sizzle-fever", Boolean(gameSnapshot.is_fever));
-    ensureGameSvgLayers();
-
-    const isFull = isFullBurgerVisualVisible(inst);
-    lastGameLayersVisible = isFull;
-    const layers = isFull ? Math.max(0, Math.min(4, gameSnapshot.daily_stack_layers || 0)) : 0;
-    if (dailyStackLayer && lastStackLayers !== layers) {
-      lastStackLayers = layers;
-      dailyStackLayer.innerHTML = layers > 0 ? dailyStackSvgMarkup(layers) : "";
-    }
-    syncStackMorphFrame(inst);
-    const hatId = isFull ? gameSnapshot.equipped.hat || "hat_none" : "hat_none";
-    if (hatLayer && lastHatId !== hatId) {
-      lastHatId = hatId;
-      hatLayer.innerHTML = hatSvgMarkup(hatId);
-    }
-    if (hatLayer) {
-      hatLayer.setAttribute("opacity", isFull && hatId !== "hat_none" ? "1" : "0");
-    }
+    bot?.applyGameVisuals?.(gameSnapshot);
     renderGameBadges();
   }
 
@@ -798,13 +605,14 @@ async function main() {
   });
   gameBadgesEl.addEventListener("click", async (e) => {
     e.stopPropagation();
+    if (!caps.has_pet_game) return;
     const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-game-action]");
     if (!btn) return;
     markActive();
     const action = btn.dataset.gameAction;
     if (action === "claim_offline") {
       try {
-        const snap = await invoke<PetGameSnapshot>("pet_game_claim_offline");
+        const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_claim_offline");
         applyGameSnapshot(snap);
         bot?.hop(0.45);
         bot?.emote("heart");
@@ -813,7 +621,7 @@ async function main() {
       }
     } else if (action === "open_chest") {
       try {
-        const res = await invoke<ChestOpenResult>("pet_game_open_chest");
+        const res = await invoke<ChestOpenResult>("plugin:hanbao-pro|pet_game_open_chest");
         applyGameSnapshot(res.snapshot);
         bot?.hop(0.55);
         bot?.burst?.(14, "confetti");
@@ -873,6 +681,7 @@ async function main() {
       case "pet_mood_changed":
         if (ev.payload.mood === "notifying") {
           notifyBadgeActive = true;
+          bot?.setNotifyBadge?.(true);
         }
         applyMood(ev.payload.mood, ev.payload.transient);
         break;
@@ -910,26 +719,20 @@ async function main() {
               shakeFinishTimer = null;
             }
             if (shakeMoodToggle) {
-              shakeHappyUntil = now + 2400;
               bot?.play("celebrate", { hold: 2400, force: true });
             } else {
-              shakeHappyUntil = now + 2200;
               bot?.play("dizzy", { hold: 2100, force: true });
               shakeFinishTimer = window.setTimeout(() => {
                 shakeFinishTimer = null;
                 if (!bot || !petVisible) return;
                 bot.hop(0.42);
                 bot.burst?.(16, "confetti");
-                bot.fx?.sparkles?.(512, 390, { n: 6, r0: 190, r1: 310 });
+                bot.sparkles?.(512, 390, { n: 6, r0: 190, r1: 310 });
               }, 1800);
             }
           }
 
-          if (now < shakeHappyUntil && bot?.body?.dragMotion) {
-            bot.body.dragMotion(vx, vy);
-          } else {
-            bot?.setExternalDrag(true, vx, vy);
-          }
+          bot?.setExternalDrag(true, vx, vy);
         } else {
           const hadShake = shookDuringDrag;
           resetShakeState();
@@ -1021,7 +824,6 @@ async function main() {
         if (!bot || !petVisible || isPetSuppressedByDock() || isDragging) break;
         markActive();
         const { pet_gx, pet_gy } = ev.payload;
-        bot.pointer = { x: pet_gx, y: pet_gy, at: performance.now() };
         bot.setGazeTarget({
           x: 512 + pet_gx * 340,
           y: 505 + pet_gy * 260,
@@ -1082,26 +884,20 @@ async function main() {
 
   const willBootSpawn = petVisible && !isPetSuppressedByDock() && currentForm === "full";
 
-  bot = new BurgerCharacter(svg, {
+  bot = await createPetRenderer({
+    svg,
+    stageEl: stage,
     state: willBootSpawn ? "spawning" : currentMood,
     palette: snapshot.config.pet.palette,
     followPointer: true,
     nativeDrag: true,
     paused: !petVisible || isPetSuppressedByDock(),
     pauseOffscreen: true,
-    onFrame: (_ms, inst) => {
-      if (notifyBadgeActive && inst.engine?.notify) {
-        inst.engine.notify.t = 1;
-      }
-      const gameLayersVisible = isFullBurgerVisualVisible(inst);
-      if (gameLayersVisible !== lastGameLayersVisible) {
-        lastGameLayersVisible = gameLayersVisible;
-        syncGameVisualLayers(inst);
-      } else {
-        syncStackMorphFrame(inst);
-      }
-    },
   });
+
+  if (notifyBadgeActive) {
+    bot.setNotifyBadge?.(true);
+  }
 
   if (willBootSpawn) {
     bot.play("spawning", { hold: 1800 });
@@ -1110,31 +906,31 @@ async function main() {
     applyForm(currentForm);
   }
 
-  ensureGameSvgLayers();
+  if (caps.has_pet_game) {
+    void (async () => {
+      try {
+        const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state");
+        applyGameSnapshot(snap);
+      } catch {
+        // pet-game unavailable
+      }
+    })();
 
-  void (async () => {
-    try {
-      const snap = await invoke<PetGameSnapshot>("pet_game_get_state");
-      applyGameSnapshot(snap);
-    } catch {
-      // pet-game feature disabled or unavailable
-    }
-  })();
+    void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+      applyGameSnapshot(ev.payload);
+    });
 
-  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
-    applyGameSnapshot(ev.payload);
-  });
-
-  void listen<PetGameToast>("pet-game:toast", (ev) => {
-    showGameToast(ev.payload.title, ev.payload.detail);
-    if (ev.payload.kind === "level_up" || ev.payload.kind === "recipe_discovered") {
-      bot?.hop(0.5);
-      bot?.burst?.(12, "confetti");
-    } else if (ev.payload.kind === "agent_cheer") {
-      bot?.emote("sparkle");
-      bot?.hop(0.35);
-    }
-  });
+    void listen<PetGameToast>("pet-game:toast", (ev) => {
+      showGameToast(ev.payload.title, ev.payload.detail);
+      if (ev.payload.kind === "level_up" || ev.payload.kind === "recipe_discovered") {
+        bot?.hop(0.5);
+        bot?.burst?.(12, "confetti");
+      } else if (ev.payload.kind === "agent_cheer") {
+        bot?.emote("sparkle");
+        bot?.hop(0.35);
+      }
+    });
+  }
 
   let ambientFxTimer: number | null = null;
   function triggerAmbientParticleShow() {
@@ -1146,38 +942,13 @@ async function main() {
       isDragging ||
       menuOpen ||
       currentForm !== "full" ||
-      bot.formKind !== "full" ||
+      (bot.formKind && bot.formKind !== "full") ||
       AMBIENT_FX_BLOCKED_MOODS.has(currentMood)
     ) {
       return;
     }
     markActive();
-    const roll = Math.random();
-    if (roll < 0.35) {
-      const count = 14 + Math.floor(Math.random() * 10);
-      bot.hop(0.42);
-      bot.burst?.(count, "confetti");
-      bot.fx?.sparkles?.(512, 390, { n: 5, r0: 190, r1: 310 });
-    } else if (roll < 0.6) {
-      const count = 6 + Math.floor(Math.random() * 4);
-      bot.fx?.sparkles?.(512, 400, { n: count, r0: 180, r1: 320 });
-      bot.emote(Math.random() < 0.5 ? "sparkle" : "heart");
-      bot.hop(0.3);
-    } else if (roll < 0.8) {
-      const count = 10 + Math.floor(Math.random() * 8);
-      bot.spinOnce(Math.random() < 0.5 ? 1 : -1);
-      bot.burst?.(count, "confetti");
-    } else if (roll < 0.92) {
-      if (currentMood === "idle") {
-        bot.play("celebrate", { hold: 2600 });
-      } else {
-        bot.burst?.(14, "confetti");
-        bot.fx?.sparkles?.(512, 395, { n: 5, r0: 190, r1: 310 });
-      }
-    } else {
-      bot.wiggle();
-      bot.fx?.sparkles?.(512, 410, { n: 5, r0: 200, r1: 300 });
-    }
+    bot.triggerAmbientFx?.(currentMood);
   }
 
   function scheduleNextAmbientFx(initial = false) {
@@ -1340,7 +1111,7 @@ async function main() {
       mood = pokeComboCount % 2 === 0 ? "angry" : "surprised";
     } else if (pokeComboCount >= 3) {
       mood = pokeComboCount % 2 === 0 ? "laughing" : "shy";
-      bot?.fx?.sparkles?.(512, 390, { n: 5, r0: 190, r1: 300 });
+      bot?.sparkles?.(512, 390, { n: 5, r0: 190, r1: 300 });
     } else {
       const mild = ["happy", "playful", "curious"];
       mood = mild[Math.floor(Math.random() * mild.length)];
@@ -1359,6 +1130,7 @@ async function main() {
     }
     if (notifyBadgeActive) {
       notifyBadgeActive = false;
+      bot?.setNotifyBadge?.(false);
       bot?.stop?.("notifying");
     }
     triggerPokeCombo();

@@ -2,54 +2,100 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
-const BURGER_MOTION_SRC = path.resolve("E:/个人网站/personal_icon/burger-motion/src");
-
-function copyDirRecursive(src: string, dest: string) {
+function copyDirFiltered(
+  src: string,
+  dest: string,
+  allowedExts: Set<string>,
+) {
+  if (!fs.existsSync(src)) return;
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
     if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, destPath);
-    } else if (entry.isFile() && entry.name.endsWith(".js")) {
-      fs.copyFileSync(srcPath, destPath);
+      copyDirFiltered(srcPath, destPath, allowedExts);
+    } else if (entry.isFile()) {
+      const ext = path.extname(entry.name).toLowerCase();
+      if (allowedExts.has(ext)) {
+        fs.copyFileSync(srcPath, destPath);
+      }
     }
   }
 }
 
+const MIME_MAP: Record<string, string> = {
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".webp": "image/webp",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".json": "application/json; charset=utf-8",
+};
+
 /**
- * Serves `E:\个人网站\personal_icon\burger-motion\src` directly during `vite dev`
- * and bundles its 20 vanilla JS files into `dist/burger-motion/src` during `vite build`.
+ * Serves `${proDir}/assets/*` under `/pro-assets/*` during `vite dev`
+ * and copies it into `dist/pro-assets/` during `vite build`.
  */
-function burgerMotionPlugin(): Plugin {
+function proAssetsPlugin(proDir: string): Plugin {
+  const assetsRoot = path.resolve(proDir, "assets");
   return {
-    name: "hanbao-burger-motion-ssot",
+    name: "hanbao-pro-assets",
     configureServer(server) {
-      server.middlewares.use("/burger-motion/src", (req, res, next) => {
+      server.middlewares.use("/pro-assets", (req, res, next) => {
         const cleanUrl = (req.url || "").split("?")[0].replace(/^\/+/, "");
-        const target = path.resolve(BURGER_MOTION_SRC, cleanUrl);
-        if (!target.startsWith(BURGER_MOTION_SRC) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+        const target = path.resolve(assetsRoot, cleanUrl);
+        if (
+          !target.startsWith(assetsRoot) ||
+          !fs.existsSync(target) ||
+          fs.statSync(target).isDirectory()
+        ) {
           next();
           return;
         }
-        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        const ext = path.extname(target).toLowerCase();
+        res.setHeader("Content-Type", MIME_MAP[ext] ?? "application/octet-stream");
         res.setHeader("Cache-Control", "no-store");
         fs.createReadStream(target).pipe(res);
       });
     },
     writeBundle(options) {
       const outDir = options.dir ? path.resolve(options.dir) : path.resolve(__dirname, "dist");
-      if (fs.existsSync(BURGER_MOTION_SRC)) {
-        copyDirRecursive(BURGER_MOTION_SRC, path.join(outDir, "burger-motion", "src"));
+      if (!fs.existsSync(assetsRoot)) return;
+      const proAssetsOut = path.join(outDir, "pro-assets");
+      for (const entry of fs.readdirSync(assetsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === "palettes") continue;
+        const allowedExts =
+          entry.name === "skins-webp" ? new Set([".webp", ".json"]) : new Set([".js"]);
+        copyDirFiltered(
+          path.join(assetsRoot, entry.name),
+          path.join(proAssetsOut, entry.name),
+          allowedExts,
+        );
       }
     },
   };
 }
 
 export default defineConfig(({ mode }) => {
+  const proDir = process.env.HANBAO_PRO_DIR
+    ? path.resolve(process.env.HANBAO_PRO_DIR)
+    : null;
+
   const variant =
-    process.env.HANBAO_VARIANT === "lite" || mode === "lite" ? "lite" : "full";
+    process.env.HANBAO_VARIANT === "lite" || mode === "lite"
+      ? "lite"
+      : proDir
+        ? "pro"
+        : "community";
   const isLite = variant === "lite";
+
+  const rendererAlias = proDir
+    ? path.resolve(proDir, "frontend-pro/pet-renderer/index.ts")
+    : path.resolve(__dirname, "src/pet/basic-renderer.ts");
+
+  const menuExtAlias = proDir
+    ? path.resolve(proDir, "frontend-pro/pet-menu-ext/index.ts")
+    : path.resolve(__dirname, "src/pet-menu/noop-extension.ts");
 
   const baseInputs = {
     island: path.resolve(__dirname, "src/island/index.html"),
@@ -63,6 +109,11 @@ export default defineConfig(({ mode }) => {
     "pet-menu": path.resolve(__dirname, "src/pet-menu/index.html"),
   };
 
+  const fsAllow = [__dirname, fs.realpathSync(__dirname)];
+  if (proDir && !isLite) {
+    fsAllow.push(proDir);
+  }
+
   return {
     root: __dirname,
     clearScreen: false,
@@ -73,21 +124,23 @@ export default defineConfig(({ mode }) => {
       port: 1420,
       strictPort: true,
       fs: {
-        allow: isLite ? [__dirname] : [__dirname, BURGER_MOTION_SRC],
+        allow: fsAllow,
       },
     },
-    resolve: isLite
-      ? undefined
-      : {
-          alias: {
-            "@burger-motion": BURGER_MOTION_SRC,
-          },
-        },
-    plugins: isLite ? [] : [burgerMotionPlugin()],
+    resolve: {
+      alias: {
+        "@hanbao-pro/pet-renderer": rendererAlias,
+        "@hanbao-pro/pet-menu-ext": menuExtAlias,
+        "@hanbao-shared": path.resolve(__dirname, "src/shared"),
+        "@tauri-apps/api": path.resolve(__dirname, "node_modules/@tauri-apps/api"),
+      },
+    },
+    plugins: !isLite && proDir ? [proAssetsPlugin(proDir)] : [],
     build: {
       target: "es2022",
       outDir: "dist",
       emptyOutDir: true,
+      sourcemap: variant === "pro" ? false : undefined,
       rollupOptions: {
         input: isLite ? baseInputs : fullInputs,
       },

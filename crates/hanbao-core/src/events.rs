@@ -969,7 +969,7 @@ pub enum AppEvent {
 }
 
 /// Factual domain activity events emitted by productivity modules for any
-/// downstream subscriber (e.g. `hanbao-pet-game`, analytics) with zero
+/// downstream subscriber (e.g. pet progression extensions, analytics) with zero
 /// upstream coupling.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]

@@ -5,7 +5,6 @@ members = [
   "crates/hanbao-platform",
   "crates/hanbao-storage",
   "crates/hanbao-modules",
-  "crates/hanbao-pet-game",
   "apps/desktop/src-tauri",
 ]
 
@@ -15,7 +14,6 @@ edition = "2021"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 
 [workspace.dependencies]
-hanbao-pet-game = { path = "crates/hanbao-pet-game" }
 base64 = "0.23"
 chrono = "0.4"
 png = "0.18"

@@ -1384,7 +1384,6 @@ version = "1.0.8"
 dependencies = [
  "hanbao-core",
  "hanbao-modules",
- "hanbao-pet-game",
  "hanbao-platform",
  "hanbao-storage",
  "png",
@@ -1395,6 +1394,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1417,19 +1417,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "windows 0.58.0",
-]
-
-[[package]]
-name = "hanbao-pet-game"
-version = "1.0.8"
-dependencies = [
- "chrono",
- "hanbao-core",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
 ]
 
 [[package]]

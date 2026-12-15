@@ -5,8 +5,6 @@ use hanbao_platform::{
     set_pet_topmost_noactivate, show_pet_window_noactivate,
 };
 use std::sync::Arc;
-#[cfg(feature = "pet-game")]
-use tauri::Emitter;
 use tauri::{AppHandle, State, WebviewWindow};
 
 #[tauri::command]
@@ -352,72 +350,4 @@ pub fn update_pet_settings(
         state.bus.broadcast(AppEvent::ConfigUpdated { config: cfg });
     }
     Ok(())
-}
-
-#[cfg(feature = "pet-game")]
-fn emit_game_updates(
-    app: &AppHandle,
-    snapshot: &hanbao_pet_game::PetGameSnapshot,
-    toasts: Vec<hanbao_pet_game::PetGameToast>,
-) {
-    let _ = app.emit("pet-game:state-changed", snapshot);
-    for toast in toasts {
-        let _ = app.emit("pet-game:toast", toast);
-    }
-}
-
-#[cfg(feature = "pet-game")]
-#[tauri::command]
-pub fn pet_game_get_state(
-    runtime: State<'_, Arc<hanbao_pet_game::PetGameRuntime>>,
-) -> Result<hanbao_pet_game::PetGameSnapshot, String> {
-    Ok(runtime.snapshot())
-}
-
-#[cfg(feature = "pet-game")]
-#[tauri::command]
-pub fn pet_game_claim_offline(
-    app: AppHandle,
-    runtime: State<'_, Arc<hanbao_pet_game::PetGameRuntime>>,
-) -> Result<hanbao_pet_game::PetGameSnapshot, String> {
-    let (snapshot, toasts) = runtime.claim_offline()?;
-    emit_game_updates(&app, &snapshot, toasts);
-    Ok(snapshot)
-}
-
-#[cfg(feature = "pet-game")]
-#[tauri::command]
-pub fn pet_game_open_chest(
-    app: AppHandle,
-    runtime: State<'_, Arc<hanbao_pet_game::PetGameRuntime>>,
-) -> Result<hanbao_pet_game::ChestOpenResult, String> {
-    let (result, toasts) = runtime.open_chest()?;
-    emit_game_updates(&app, &result.snapshot, toasts);
-    Ok(result)
-}
-
-#[cfg(feature = "pet-game")]
-#[tauri::command]
-pub fn pet_game_equip_item(
-    slot: String,
-    item_id: String,
-    app: AppHandle,
-    runtime: State<'_, Arc<hanbao_pet_game::PetGameRuntime>>,
-) -> Result<hanbao_pet_game::PetGameSnapshot, String> {
-    let (snapshot, toasts) = runtime.equip_item(&slot, &item_id)?;
-    emit_game_updates(&app, &snapshot, toasts);
-    Ok(snapshot)
-}
-
-#[cfg(feature = "pet-game")]
-#[tauri::command]
-pub fn pet_game_unlock_item(
-    slot: String,
-    item_id: String,
-    app: AppHandle,
-    runtime: State<'_, Arc<hanbao_pet_game::PetGameRuntime>>,
-) -> Result<hanbao_pet_game::PetGameSnapshot, String> {
-    let (snapshot, toasts) = runtime.unlock_item(&slot, &item_id)?;
-    emit_game_updates(&app, &snapshot, toasts);
-    Ok(snapshot)
 }

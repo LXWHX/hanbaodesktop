@@ -16,6 +16,7 @@ import {
   type AiQuotaAccountDto,
   type AiQuotaPayload,
   type AiQuotaWindowDto,
+  type AppCapabilities,
   type AppEvent,
   type AppSnapshot,
   type BatteryHistorySampleDto,
@@ -7780,6 +7781,12 @@ async function main() {
   };
 
   state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
+  const caps = await invoke<AppCapabilities>("get_app_capabilities").catch(() => ({
+    has_pet_window: __HANBAO_VARIANT__ !== "lite",
+    has_pro_pet: false,
+    has_pet_game: false,
+    has_wardrobe: false,
+  }));
   autoAvoiding = Boolean(state.auto_avoiding);
   capsLockOn = Boolean(state.caps_lock_on);
   syncInputStatusLights();
@@ -7787,20 +7794,22 @@ async function main() {
   activePageModuleId = rawLastPage === "input-status" ? null : rawLastPage;
   lastSavedPageModuleId = state.last_island_page ?? null;
   syncActiveBurgerTheme();
-  void invoke<PetGameSnapshot>("pet_game_get_state")
-    .then((snap) => {
-      equippedGamePalette = snap.equipped.palette;
-      syncActiveBurgerTheme();
-    })
-    .catch(() => {});
-  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
-    const next = ev.payload.equipped.palette;
-    if (next !== equippedGamePalette) {
-      equippedGamePalette = next;
-      syncActiveBurgerTheme();
-      renderCards();
-    }
-  });
+  if (caps.has_pet_game) {
+    void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state")
+      .then((snap) => {
+        equippedGamePalette = snap.equipped.palette;
+        syncActiveBurgerTheme();
+      })
+      .catch(() => {});
+    void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+      const next = ev.payload.equipped.palette;
+      if (next !== equippedGamePalette) {
+        equippedGamePalette = next;
+        syncActiveBurgerTheme();
+        renderCards();
+      }
+    });
+  }
   shell.dataset.edge = state.dock_edge || "top";
   syncCoexistenceChrome();
   startupSnapUntil = performance.now() + 2500;

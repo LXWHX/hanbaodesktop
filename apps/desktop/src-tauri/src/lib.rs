@@ -1,4 +1,5 @@
 mod commands;
+mod extension;
 pub mod mcp;
 #[cfg(feature = "pet-window")]
 mod pet_commands;
@@ -7,6 +8,11 @@ mod pet_host;
 mod state;
 mod tray;
 mod updater;
+
+pub use extension::{NoopExtension, ProCapabilities, ProExtension};
+#[cfg(feature = "pet-window")]
+pub use pet_host::start_input_counter_task;
+pub use state::{AppState, ChannelBus};
 
 use hanbao_core::AppEvent;
 use hanbao_modules::{
@@ -23,11 +29,9 @@ use hanbao_platform::cursor_screen_physical;
 #[cfg(not(feature = "pet-window"))]
 use hanbao_platform::{cursor_screen_physical, show_island_window_noactivate};
 use hanbao_storage::Storage;
-use state::{AppState, ChannelBus, Phase1Handles};
+use state::Phase1Handles;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-#[cfg(feature = "pet-game")]
-use tauri::Emitter;
 use tauri::Manager;
 use tracing::{info, warn};
 
@@ -100,37 +104,7 @@ macro_rules! invoke_with_base {
     };
 }
 
-#[cfg(all(feature = "pet-window", feature = "pet-game"))]
-fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
-    invoke_with_base![
-        pet_commands::pet_ready,
-        pet_commands::begin_pet_drag,
-        pet_commands::drag_pet_delta,
-        pet_commands::drag_pet_end,
-        pet_commands::undock_to_pet,
-        pet_commands::set_pet_size,
-        pet_commands::set_idle_fps,
-        pet_commands::reset_pet_position,
-        pet_commands::set_coexistence_mode,
-        pet_commands::report_pet_interaction,
-        pet_commands::open_pet_menu,
-        pet_commands::close_pet_menu,
-        pet_commands::hover_show_pet_island,
-        pet_commands::hover_hide_pet_island,
-        pet_commands::open_orbit_island,
-        pet_commands::trigger_pet_toy,
-        pet_commands::toggle_pet_sleep,
-        pet_commands::toggle_pet_visibility,
-        pet_commands::update_pet_settings,
-        pet_commands::pet_game_get_state,
-        pet_commands::pet_game_claim_offline,
-        pet_commands::pet_game_open_chest,
-        pet_commands::pet_game_equip_item,
-        pet_commands::pet_game_unlock_item,
-    ]
-}
-
-#[cfg(all(feature = "pet-window", not(feature = "pet-game")))]
+#[cfg(feature = "pet-window")]
 fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     invoke_with_base![
         pet_commands::pet_ready,
@@ -162,6 +136,17 @@ fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_with_extension(NoopExtension);
+}
+
+pub fn run_with_extension<E: ProExtension>(ext: E) {
+    run_with_extension_and_context(ext, tauri::generate_context!());
+}
+
+pub fn run_with_extension_and_context<E: ProExtension>(
+    ext: E,
+    context: tauri::Context<tauri::Wry>,
+) {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -215,21 +200,10 @@ pub fn run() {
         word_cards_mod,
     };
     let app_state = AppState::new(storage, bus, registry, handles, config.clone(), runtime_state);
+    let ext = Arc::new(ext);
+    let ext_setup = ext.clone();
+    let ext_exit = ext.clone();
 
-    #[cfg(feature = "pet-game")]
-    let pet_game_cancel = hanbao_pet_game::CancellationToken::new();
-    #[cfg(feature = "pet-game")]
-    let pet_game_cancel_setup = pet_game_cancel.clone();
-    #[cfg(feature = "pet-game")]
-    let pet_game_runtime = Arc::new(hanbao_pet_game::PetGameRuntime::new(
-        app_state.storage.dir().to_path_buf(),
-    ));
-    #[cfg(feature = "pet-game")]
-    let pet_game_runtime_setup = pet_game_runtime.clone();
-    #[cfg(feature = "pet-game")]
-    let pet_game_runtime_exit = pet_game_runtime.clone();
-
-    #[cfg_attr(not(feature = "pet-game"), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             #[cfg(feature = "pet-window")]
@@ -241,11 +215,9 @@ pub fn run() {
                 let _ = island.show();
             }
         }))
-        .manage(app_state.clone());
-    #[cfg(feature = "pet-game")]
-    {
-        builder = builder.manage(pet_game_runtime);
-    }
+        .manage(app_state.clone())
+        .manage(ext.capabilities());
+    builder = ext.configure_builder(builder);
     let builder = builder
         .invoke_handler(build_invoke_handler())
         .setup(move |app| {
@@ -269,33 +241,7 @@ pub fn run() {
             let _ = island_win;
             let _ = app_state.build_taskbar_battery_window_sync(&handle);
 
-            #[cfg(feature = "pet-game")]
-            {
-                let activity_rx = app_state.bus.subscribe_activity();
-                let cancel = pet_game_cancel_setup.clone();
-                let runtime_bg = pet_game_runtime_setup.clone();
-                let handle_state = handle.clone();
-                let handle_toast = handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = runtime_bg
-                        .start(
-                            activity_rx,
-                            cancel,
-                            move |snapshot| {
-                                let _ = handle_state.emit("pet-game:state-changed", snapshot);
-                            },
-                            move |toast| {
-                                let _ = handle_toast.emit("pet-game:toast", toast);
-                            },
-                        )
-                        .await;
-                });
-                #[cfg(feature = "pet-window")]
-                pet_host::start_input_counter_task(
-                    app_state.bus.clone(),
-                    pet_game_cancel_setup.clone(),
-                );
-            }
+            ext_setup.on_setup(&handle, &app_state);
 
             if let Ok(res_dir) = app.path().resource_dir() {
                 app_state.word_cards_mod.set_resource_dir(res_dir);
@@ -489,17 +435,13 @@ pub fn run() {
         });
 
     let app = builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Hanbao Desktop");
 
     let state_cleanup = app.state::<Arc<AppState>>().inner().clone();
     app.run(move |_app, event| {
         if let tauri::RunEvent::Exit = event {
-            #[cfg(feature = "pet-game")]
-            {
-                pet_game_cancel.cancel();
-                pet_game_runtime_exit.flush_save();
-            }
+            ext_exit.on_exit();
             if let Ok(mut reg) = state_cleanup.registry.lock() {
                 reg.shutdown_all();
             }

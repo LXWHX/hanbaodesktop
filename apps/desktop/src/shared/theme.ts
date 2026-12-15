@@ -2,14 +2,13 @@ import {
   PALETTES,
   type AnyPaletteId,
   type PaletteId,
-  type SpecialtyPaletteId,
   type UiTheme,
 } from "./types";
 
 const THEME_STORAGE_KEY = "hanbao.ui_theme";
 const THEME_CHANNEL_NAME = "hanbao-ui-theme";
 
-interface BurgerSkinTokens {
+export interface BurgerSkinTokens {
   lightAccent: string;
   lightAccent2: string;
   lightSoft: string;
@@ -21,7 +20,13 @@ interface BurgerSkinTokens {
   ribbon: [string, string, string];
 }
 
-const SKIN_TOKENS: Record<AnyPaletteId, BurgerSkinTokens> = {
+export interface PaletteCoreColors {
+  bun: string;
+  lettuce: string;
+  accent: string;
+}
+
+const SKIN_TOKENS: Record<string, BurgerSkinTokens> = {
   teal: {
     lightAccent: "#2D6670",
     lightAccent2: "#588C54",
@@ -110,61 +115,21 @@ const SKIN_TOKENS: Record<AnyPaletteId, BurgerSkinTokens> = {
     darkBorder: "rgba(124, 162, 223, 0.55)",
     ribbon: ["#8BAEE6", "#44649D", "#2E4A7F"],
   },
-  lava_truffle: {
-    lightAccent: "#C8321F",
-    lightAccent2: "#D9682B",
-    lightSoft: "rgba(200, 50, 31, 0.10)",
-    lightBorder: "rgba(200, 50, 31, 0.45)",
-    darkAccent: "#FF784E",
-    darkAccent2: "#FFB84D",
-    darkSoft: "rgba(255, 120, 78, 0.14)",
-    darkBorder: "rgba(255, 120, 78, 0.55)",
-    ribbon: ["#FFB84D", "#FF5E3A", "#D93025"],
-  },
-  matcha: {
-    lightAccent: "#246E3C",
-    lightAccent2: "#4A9E62",
-    lightSoft: "rgba(36, 110, 60, 0.10)",
-    lightBorder: "rgba(36, 110, 60, 0.45)",
-    darkAccent: "#8CD47E",
-    darkAccent2: "#BFE09A",
-    darkSoft: "rgba(140, 212, 126, 0.14)",
-    darkBorder: "rgba(140, 212, 126, 0.55)",
-    ribbon: ["#BFE09A", "#3D9956", "#1F5632"],
-  },
-  mango_sunset: {
-    lightAccent: "#C93A3A",
-    lightAccent2: "#D47A18",
-    lightSoft: "rgba(201, 58, 58, 0.10)",
-    lightBorder: "rgba(201, 58, 58, 0.45)",
-    darkAccent: "#FFB84D",
-    darkAccent2: "#FF7B7B",
-    darkSoft: "rgba(255, 184, 77, 0.14)",
-    darkBorder: "rgba(255, 184, 77, 0.55)",
-    ribbon: ["#FFE382", "#FF9472", "#E03E52"],
-  },
-  cyber: {
-    lightAccent: "#007A99",
-    lightAccent2: "#B8297A",
-    lightSoft: "rgba(0, 122, 153, 0.10)",
-    lightBorder: "rgba(0, 122, 153, 0.45)",
-    darkAccent: "#00F5D4",
-    darkAccent2: "#FF5EC4",
-    darkSoft: "rgba(0, 245, 212, 0.14)",
-    darkBorder: "rgba(0, 245, 212, 0.55)",
-    ribbon: ["#00F5D4", "#00BBF9", "#FF3CAC"],
-  },
 };
 
-const SPECIALTY_PALETTE_COLORS: Record<
-  SpecialtyPaletteId,
-  { bun: string; lettuce: string; accent: string }
-> = {
-  lava_truffle: { bun: "#18181F", lettuce: "#FF5E3A", accent: "#D93025" },
-  matcha: { bun: "#E2F3CE", lettuce: "#3D9956", accent: "#246E3C" },
-  mango_sunset: { bun: "#FFE382", lettuce: "#FF6B6B", accent: "#E03E52" },
-  cyber: { bun: "#1D2247", lettuce: "#00F5D4", accent: "#0081B4" },
-};
+const EXTRA_PALETTE_COLORS: Record<string, PaletteCoreColors> = {};
+
+/**
+ * Registers extension palette tokens & core colors at runtime (used by private overlays).
+ */
+export function registerExtraPalettes(
+  entries: Record<string, { tokens: BurgerSkinTokens; core: PaletteCoreColors }>
+): void {
+  for (const [id, entry] of Object.entries(entries)) {
+    SKIN_TOKENS[id] = entry.tokens;
+    EXTRA_PALETTE_COLORS[id] = entry.core;
+  }
+}
 
 export function resolveEffectivePalette(
   basePalette: PaletteId,
@@ -178,9 +143,9 @@ export function resolveEffectivePalette(
 
 export function getPaletteCoreColors(
   paletteId?: AnyPaletteId | string
-): { bun: string; lettuce: string; accent: string } {
-  if (paletteId && paletteId in SPECIALTY_PALETTE_COLORS) {
-    return SPECIALTY_PALETTE_COLORS[paletteId as SpecialtyPaletteId];
+): PaletteCoreColors {
+  if (paletteId && paletteId in EXTRA_PALETTE_COLORS) {
+    return EXTRA_PALETTE_COLORS[paletteId];
   }
   const pal = PALETTES.find((p) => p.id === paletteId) || PALETTES[0];
   return { bun: pal.bun, lettuce: pal.lettuce, accent: pal.accent };

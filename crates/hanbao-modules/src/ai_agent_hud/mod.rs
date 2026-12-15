@@ -230,6 +230,7 @@ impl InnerState {
                     active_tool: None,
                     active_tool_summary: None,
                     recent_tools: Vec::new(),
+                    alert_acked_ms: None,
                     updated_at_ms: now,
                 },
             );
@@ -274,6 +275,7 @@ impl InnerState {
             active_tool: None,
             active_tool_summary: None,
             recent_tools: Vec::new(),
+            alert_acked_ms: None,
             updated_at_ms: now,
         });
 
@@ -1202,6 +1204,46 @@ impl AiAgentHudModule {
                     guard.pending_approvals.clear();
                 }
                 self.emit_and_sync(ctx, None);
+                Ok(json!({ "ok": true }))
+            }
+            "ack_alerts" => {
+                let mut changed = false;
+                if let Some(alerts) = payload.get("alerts").and_then(|v| v.as_array()) {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    for item in alerts {
+                        let sid = item.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                        if sid.is_empty() {
+                            continue;
+                        }
+                        if let Some(sess) = guard.sessions.get_mut(sid) {
+                            let ack_ms = item
+                                .get("updated_at_ms")
+                                .and_then(|v| v.as_u64())
+                                .filter(|&v| v > 0)
+                                .unwrap_or(sess.updated_at_ms);
+                            if sess.alert_acked_ms != Some(ack_ms) {
+                                sess.alert_acked_ms = Some(ack_ms);
+                                changed = true;
+                            }
+                        }
+                    }
+                } else if let Some(sid) = payload.get("session_id").and_then(|v| v.as_str()) {
+                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(sess) = guard.sessions.get_mut(sid) {
+                        let ack_ms = payload
+                            .get("updated_at_ms")
+                            .and_then(|v| v.as_u64())
+                            .filter(|&v| v > 0)
+                            .unwrap_or(sess.updated_at_ms);
+                        if sess.alert_acked_ms != Some(ack_ms) {
+                            sess.alert_acked_ms = Some(ack_ms);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.emit_and_sync(ctx, None);
+                }
                 Ok(json!({ "ok": true }))
             }
             "focus_session" => {

@@ -294,8 +294,13 @@ async function main() {
       (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
     );
     const nowMs = Date.now();
-    const isUnackedTerminal = (s: { session_id: string; updated_at_ms: number }) =>
+    const isUnackedTerminal = (s: {
+      session_id: string;
+      updated_at_ms: number;
+      alert_acked_ms?: number | null;
+    }) =>
       nowMs - s.updated_at_ms <= AGENT_TERMINAL_REMINDER_MS &&
+      s.alert_acked_ms !== s.updated_at_ms &&
       acknowledgedAgentAlerts.get(s.session_id) !== s.updated_at_ms;
     const recentErrorSessions = sessions.filter(
       (s) => s.phase === "error" && isUnackedTerminal(s)
@@ -390,7 +395,7 @@ async function main() {
         : undefined;
       if (pomo?.active_reminder) {
         pills.push(
-          `<button type="button" class="pet-bubble" data-bubble-action="none"><span class="dot"></span><span>${escapeHtml(pomo.active_reminder.slice(0, 12))}</span></button>`
+          `<button type="button" class="pet-bubble" data-bubble-action="pomo_ack_reminder" title="点击关闭番茄钟提醒"><span class="dot"></span><span>${escapeHtml(pomo.active_reminder.slice(0, 12))}</span></button>`
         );
       } else if (pomo?.running) {
         const tag = pomo.phase === "focus" ? "🍅" : "☕";
@@ -444,10 +449,16 @@ async function main() {
         acknowledgedAgentAlerts.set(sid, ts);
         renderAmbientBubble();
         void invoke("ai_agent_hud_action", {
+          action: "ack_alerts",
+          payload: { alerts: [{ session_id: sid, updated_at_ms: ts }] },
+        });
+        void invoke("ai_agent_hud_action", {
           action: "focus_session",
           payload: { session_id: sid },
         });
       }
+    } else if (action === "pomo_ack_reminder") {
+      void invoke("pomodoro_action", { action: "ack_reminder" });
     } else if (action === "water") {
       void invoke("health_action", { action: "confirm_water" });
     } else if (action === "stand") {
@@ -601,31 +612,31 @@ async function main() {
     if (layers >= 1) {
       // Double patty tinted with the active collar/lettuce palette variables
       parts.push(
-        `<rect x="208" y="574" width="608" height="44" rx="22" fill="var(--let2, #6F3C24)" stroke="var(--letshade, #3E1E11)" stroke-width="5"/>` +
-          `<path d="M244 590 Q320 604 402 588 T566 592 T774 588" fill="none" stroke="var(--let1, #8C5133)" stroke-width="6" stroke-linecap="round" opacity="0.78"/>`
+        `<rect x="208" y="618" width="608" height="44" rx="22" fill="var(--let2, #6F3C24)" stroke="var(--letshade, #3E1E11)" stroke-width="5"/>` +
+          `<path d="M244 634 Q320 648 402 632 T566 636 T774 632" fill="none" stroke="var(--let1, #8C5133)" stroke-width="6" stroke-linecap="round" opacity="0.78"/>`
       );
     }
     if (layers >= 2) {
       // Sunny-side fried egg
       parts.push(
-        `<path d="M236 556 C236 534 334 528 450 536 C560 544 686 526 786 552 C806 558 790 578 754 578 C640 578 360 582 264 576 C240 574 236 566 236 556 Z" fill="#FFFDF7" stroke="#D9C7A3" stroke-width="4"/>` +
-          `<ellipse cx="628" cy="548" rx="46" ry="20" fill="#F59E0B" stroke="#D97706" stroke-width="4"/>`
+        `<path d="M236 604 C236 584 334 578 450 586 C560 594 686 576 786 602 C806 608 790 626 754 626 C640 626 360 630 264 624 C240 622 236 614 236 604 Z" fill="#FFFDF7" stroke="#D9C7A3" stroke-width="4"/>` +
+          `<ellipse cx="628" cy="598" rx="46" ry="20" fill="#F59E0B" stroke="#D97706" stroke-width="4"/>`
       );
     }
     if (layers >= 3) {
       // Crispy bacon strip
       parts.push(
-        `<path d="M216 522 C302 504 378 542 478 520 C578 498 666 538 806 516 L806 538 C666 558 578 520 478 542 C378 564 302 526 216 544 Z" fill="#B91C1C" stroke="#7F1D1D" stroke-width="4"/>` +
-          `<path d="M236 530 C316 514 388 548 482 528 C578 508 664 542 786 524" fill="none" stroke="#FCA5A5" stroke-width="5" stroke-linecap="round" opacity="0.8"/>`
+        `<path d="M216 568 C302 550 378 588 478 566 C578 544 666 584 806 562 L806 584 C666 604 578 566 478 588 C378 610 302 572 216 590 Z" fill="#B91C1C" stroke="#7F1D1D" stroke-width="4"/>` +
+          `<path d="M236 576 C316 560 388 594 482 574 C578 554 664 588 786 570" fill="none" stroke="#FCA5A5" stroke-width="5" stroke-linecap="round" opacity="0.8"/>`
       );
     }
     if (layers >= 4) {
       // Golden onion rings
       parts.push(
-        `<ellipse cx="366" cy="496" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
-          `<ellipse cx="366" cy="496" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>` +
-          `<ellipse cx="648" cy="494" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
-          `<ellipse cx="648" cy="494" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>`
+        `<ellipse cx="366" cy="548" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
+          `<ellipse cx="366" cy="548" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>` +
+          `<ellipse cx="648" cy="546" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
+          `<ellipse cx="648" cy="546" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>`
       );
     }
     return parts.join("");

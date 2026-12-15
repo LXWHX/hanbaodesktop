@@ -729,6 +729,7 @@ export interface AgentSessionDto {
   active_tool?: string | null;
   active_tool_summary?: string | null;
   recent_tools: AgentToolEventDto[];
+  alert_acked_ms?: number | null;
   updated_at_ms: number;
 }
 

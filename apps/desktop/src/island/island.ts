@@ -134,13 +134,23 @@ function isAgentChoiceTool(tool?: string | null): boolean {
 function acknowledgeCurrentAgentAlerts(hud?: AiAgentHudPayload | null) {
   if (!hud?.sessions?.length) return;
   let changed = false;
+  const toSync: { session_id: string; updated_at_ms: number }[] = [];
   for (const s of hud.sessions) {
     if (s.phase === "completed" || s.phase === "error") {
       if (acknowledgedAgentAlerts.get(s.session_id) !== s.updated_at_ms) {
         acknowledgedAgentAlerts.set(s.session_id, s.updated_at_ms);
         changed = true;
       }
+      if (s.alert_acked_ms !== s.updated_at_ms) {
+        toSync.push({ session_id: s.session_id, updated_at_ms: s.updated_at_ms });
+      }
     }
+  }
+  if (toSync.length > 0) {
+    void invoke("ai_agent_hud_action", {
+      action: "ack_alerts",
+      payload: { alerts: toSync },
+    });
   }
   if (changed && state) {
     updateCapsuleClockAndChips();
@@ -698,8 +708,13 @@ function syncCapsuleReminderGlow() {
     ) {
       hasAlert = true;
     } else {
-      const isUnackedTerminal = (s: { session_id: string; updated_at_ms: number }) =>
+      const isUnackedTerminal = (s: {
+        session_id: string;
+        updated_at_ms: number;
+        alert_acked_ms?: number | null;
+      }) =>
         nowMs - s.updated_at_ms <= AGENT_TERMINAL_REMINDER_MS &&
+        s.alert_acked_ms !== s.updated_at_ms &&
         acknowledgedAgentAlerts.get(s.session_id) !== s.updated_at_ms;
       if (sessions.some((s) => s.phase === "error" && isUnackedTerminal(s))) {
         hasAlert = true;
@@ -1314,8 +1329,13 @@ function updateCapsuleClockAndChips() {
           (s) => s.phase === "thinking" || s.phase === "searching" || s.phase === "tool_running"
         );
         const nowMs = Date.now();
-        const isUnackedTerminal = (s: { session_id: string; updated_at_ms: number }) =>
+        const isUnackedTerminal = (s: {
+          session_id: string;
+          updated_at_ms: number;
+          alert_acked_ms?: number | null;
+        }) =>
           nowMs - s.updated_at_ms <= AGENT_TERMINAL_REMINDER_MS &&
+          s.alert_acked_ms !== s.updated_at_ms &&
           acknowledgedAgentAlerts.get(s.session_id) !== s.updated_at_ms;
         const recentErrorSessions = sessions.filter(
           (s) => s.phase === "error" && isUnackedTerminal(s)
@@ -6089,16 +6109,68 @@ type MorphPhase = "collapsed" | "swell" | "opening" | "open" | "collapsing";
 
 const PANEL_SHRINK_HOVER_GRACE_MS = 2000;
 const OPEN_EXPAND_HOVER_GRACE_MS = 2000;
+const OUTER_RETREAT_MARGIN_PX = 64;
+const OUTWARD_MOVE_THRESHOLD_PX = 28;
 let morphPhase: MorphPhase = "collapsed";
 let pendingClickKick = false;
 let morphRafId: number | null = null;
 let lastFrameTime = 0;
 let capsuleAnchorInOpen: { x: number; y: number } | null = null;
 let panelShrinkGraceUntil = 0;
+let outsideLeaveStartDist: number | null = null;
 
 function leaveCollapseDelayMs(baseMs: number): number {
   const rem = panelShrinkGraceUntil - performance.now();
   return rem > baseMs ? Math.ceil(rem) : baseMs;
+}
+
+function distToRect(
+  x: number,
+  y: number,
+  r: { left: number; top: number; right: number; bottom: number }
+): number {
+  const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+  const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+  return Math.hypot(dx, dy);
+}
+
+function activeIslandBoundingRect(): { left: number; top: number; right: number; bottom: number } {
+  const mr = morphEl.getBoundingClientRect();
+  if (morphPhase === "opening") {
+    const t = openTargetRect(currentEdge());
+    return {
+      left: Math.min(mr.left, t.x),
+      top: Math.min(mr.top, t.y),
+      right: Math.max(mr.right, t.x + t.w),
+      bottom: Math.max(mr.bottom, t.y + t.h),
+    };
+  }
+  return { left: mr.left, top: mr.top, right: mr.right, bottom: mr.bottom };
+}
+
+function isPointerInsideRect(
+  x: number,
+  y: number,
+  r: { left: number; top: number; right: number; bottom: number }
+): boolean {
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+function triggerImmediateOutsideCollapse() {
+  if ((morphPhase !== "open" && morphPhase !== "opening") || pinnedOpen || hasActiveTextInput()) {
+    return;
+  }
+  panelShrinkGraceUntil = 0;
+  outsideLeaveStartDist = null;
+  if (leaveCollapseTimer !== null) {
+    window.clearTimeout(leaveCollapseTimer);
+    leaveCollapseTimer = null;
+  }
+  if (petAnchored) {
+    void invoke("hover_hide_pet_island", { force: false });
+  } else {
+    void invoke("collapse_island");
+  }
 }
 
 function currentEdge(): DockEdge {
@@ -6650,6 +6722,7 @@ function cancelStage1Swell() {
 
 function beginStage2Open(anchorX?: number, anchorY?: number) {
   panelShrinkGraceUntil = performance.now() + OPEN_EXPAND_HOVER_GRACE_MS;
+  outsideLeaveStartDist = null;
   clearInputHudNotice(true);
   const edge = currentEdge();
   const anchor =
@@ -6737,6 +6810,7 @@ function beginStage2Open(anchorX?: number, anchorY?: number) {
 
 function beginCollapseMorph(anchorX?: number, anchorY?: number) {
   panelShrinkGraceUntil = 0;
+  outsideLeaveStartDist = null;
   islandAutoExpandedForAgent = false;
   clearTimers();
   const edge = currentEdge();
@@ -6801,6 +6875,7 @@ function beginCollapseMorph(anchorX?: number, anchorY?: number) {
 
 function setOpenImmediate(open: boolean) {
   panelShrinkGraceUntil = 0;
+  outsideLeaveStartDist = null;
   clearTimers();
   if (open) {
     clearInputHudNotice(true);
@@ -7384,6 +7459,7 @@ async function main() {
 
   morphEl.addEventListener("mouseenter", (e) => {
     markActivity();
+    outsideLeaveStartDist = null;
     capMascot.setHovered(true);
     headerMascot.setHovered(true);
     if (leaveCollapseTimer !== null) {
@@ -7469,9 +7545,56 @@ async function main() {
 
   healthSideBubble.addEventListener("mouseenter", () => {
     markActivity();
+    outsideLeaveStartDist = null;
     if (leaveCollapseTimer !== null) {
       window.clearTimeout(leaveCollapseTimer);
       leaveCollapseTimer = null;
+    }
+  });
+
+  window.addEventListener(
+    "mousemove",
+    (e) => {
+      if ((morphPhase !== "open" && morphPhase !== "opening") || pinnedOpen || hasActiveTextInput()) {
+        outsideLeaveStartDist = null;
+        return;
+      }
+      const rect = activeIslandBoundingRect();
+      if (isPointerInsideRect(e.clientX, e.clientY, rect)) {
+        outsideLeaveStartDist = null;
+        return;
+      }
+      const bubbleCount = Number(healthSideBubble.dataset.count || "0");
+      if (bubbleCount > 0 && isPointerInsideRect(e.clientX, e.clientY, healthSideBubble.getBoundingClientRect())) {
+        outsideLeaveStartDist = null;
+        return;
+      }
+      const dist = distToRect(e.clientX, e.clientY, rect);
+      if (outsideLeaveStartDist === null) {
+        outsideLeaveStartDist = dist;
+      }
+      if (
+        dist > OUTER_RETREAT_MARGIN_PX ||
+        (dist - outsideLeaveStartDist >= OUTWARD_MOVE_THRESHOLD_PX && dist > 12)
+      ) {
+        triggerImmediateOutsideCollapse();
+      }
+    },
+    { passive: true }
+  );
+
+  document.documentElement.addEventListener("mouseleave", (e) => {
+    if ((morphPhase !== "open" && morphPhase !== "opening") || pinnedOpen || hasActiveTextInput()) {
+      return;
+    }
+    const edge = currentEdge();
+    const atAnchoredEdge =
+      (edge === "top" && e.clientY <= 2) ||
+      (edge === "bottom" && e.clientY >= window.innerHeight - 2) ||
+      (edge === "left" && e.clientX <= 2) ||
+      (edge === "right" && e.clientX >= window.innerWidth - 2);
+    if (!atAnchoredEdge) {
+      triggerImmediateOutsideCollapse();
     }
   });
 

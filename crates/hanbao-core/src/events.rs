@@ -725,6 +725,8 @@ pub struct AgentSessionDto {
     pub active_tool_summary: Option<String>,
     #[serde(default)]
     pub recent_tools: Vec<AgentToolEventDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_acked_ms: Option<u64>,
     pub updated_at_ms: u64,
 }
 

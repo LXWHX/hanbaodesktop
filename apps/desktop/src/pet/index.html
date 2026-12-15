@@ -684,6 +684,16 @@
       pointer-events: none;
     }
 
+    #stage.is-orbit-mode .pet-game-badges {
+      top: 50%;
+      right: auto;
+      left: 50%;
+      flex-direction: row;
+      align-items: center;
+      justify-content: center;
+      transform: translate(-50%, calc(var(--burger-size, 220px) * -0.30));
+    }
+
     .pet-game-badges[hidden] {
       display: none !important;
     }

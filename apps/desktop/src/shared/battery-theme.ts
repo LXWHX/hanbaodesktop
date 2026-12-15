@@ -1,4 +1,5 @@
-import { PALETTES, type PaletteId, type WirelessBatteryDevice } from "./types";
+import { getPaletteCoreColors } from "./theme";
+import { type AnyPaletteId, type WirelessBatteryDevice } from "./types";
 
 interface BrandThemeRule {
   brand: string;
@@ -169,9 +170,9 @@ export function detectDeviceBrandTheme(
   return null;
 }
 
-export function paletteFallbackColor(paletteId?: PaletteId | string): string {
-  const found = PALETTES.find((p) => p.id === paletteId);
-  return found?.lettuce ?? found?.accent ?? "#00B8FC";
+export function paletteFallbackColor(paletteId?: AnyPaletteId | string): string {
+  const core = getPaletteCoreColors(paletteId);
+  return core.lettuce ?? core.accent ?? "#00B8FC";
 }
 
 export function resolveDeviceThemeColor(

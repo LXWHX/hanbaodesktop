@@ -1,10 +1,15 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { aiAccentColor, aiProviderIcon, getAiProviderMeta } from "../shared/ai-icons";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { icon, type IconName } from "../shared/icons";
 import { DEFAULT_PERF_CUSTOM_METRICS, renderPerfBarHtml } from "../shared/perf-resident";
 import { renderJapaneseWordHtml, romajiToHiragana } from "../shared/romaji";
-import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
+import {
+  applyBurgerTheme,
+  resolveEffectivePalette,
+  subscribeUiTheme,
+} from "../shared/theme";
 import { speakWordText } from "../shared/tts";
 import {
   type AiAgentHudPayload,
@@ -25,6 +30,7 @@ import {
   type IslandPanelStyle,
   type LivePayPayload,
   type ModuleStatus,
+  type PetGameSnapshot,
   type PomodoroFocusPayload,
   type ProcMetricDto,
   type SysinfoPayload,
@@ -37,6 +43,11 @@ import {
 import { MascotFace, type MascotState } from "./mascot-face";
 
 const shell = document.getElementById("shell") as HTMLElement;
+let equippedGamePalette: string | null = null;
+function syncActiveBurgerTheme() {
+  if (!state) return;
+  applyBurgerTheme(resolveEffectivePalette(state.config.pet.palette, equippedGamePalette));
+}
 const morphEl = document.getElementById("morph") as HTMLElement;
 const capsule = document.getElementById("capsule") as HTMLElement;
 const edgeGrip = document.getElementById("edge-grip") as HTMLElement;
@@ -416,7 +427,9 @@ function deviceBatteryColor(dev: WirelessBatteryDevice): string {
   if (dev.percent < Math.min(12, thr)) return "#E05252";
   if (dev.percent < thr) return "var(--np-warn)";
   const bw = getBatteryWidgetConfig();
-  const fallback = paletteFallbackColor(state?.config.pet.palette);
+  const fallback = paletteFallbackColor(
+    resolveEffectivePalette(state?.config.pet.palette ?? "teal", equippedGamePalette)
+  );
   return resolveDeviceThemeColor(dev, bw.device_colors, fallback).color;
 }
 
@@ -7020,7 +7033,7 @@ function handleEvent(ev: AppEvent) {
       break;
     case "pet_palette_changed":
       state.config.pet.palette = ev.payload.palette;
-      applyBurgerTheme(ev.payload.palette);
+      syncActiveBurgerTheme();
       break;
     case "module_data_updated":
       state.module_data[ev.payload.module_id] = ev.payload.payload;
@@ -7114,7 +7127,7 @@ function handleEvent(ev: AppEvent) {
     }
     case "config_updated":
       state.config = ev.payload.config;
-      applyBurgerTheme(state.config.pet.palette);
+      syncActiveBurgerTheme();
       if (state.config.general.minimal_capsule) {
         clearInputHudNotice(true);
       }
@@ -7650,7 +7663,21 @@ async function main() {
   const rawLastPage = state.last_island_page || localStorage.getItem(LS_LAST_PAGE_MODULE) || null;
   activePageModuleId = rawLastPage === "input-status" ? null : rawLastPage;
   lastSavedPageModuleId = state.last_island_page ?? null;
-  applyBurgerTheme(state.config.pet.palette);
+  syncActiveBurgerTheme();
+  void invoke<PetGameSnapshot>("pet_game_get_state")
+    .then((snap) => {
+      equippedGamePalette = snap.equipped.palette;
+      syncActiveBurgerTheme();
+    })
+    .catch(() => {});
+  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+    const next = ev.payload.equipped.palette;
+    if (next !== equippedGamePalette) {
+      equippedGamePalette = next;
+      syncActiveBurgerTheme();
+      renderCards();
+    }
+  });
   shell.dataset.edge = state.dock_edge || "top";
   syncCoexistenceChrome();
   startupSnapUntil = performance.now() + 2500;

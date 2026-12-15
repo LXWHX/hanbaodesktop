@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   AI_ACCENTS,
   AI_RELAY_ICONS,
@@ -18,7 +19,13 @@ import {
   normalizePerfMetricOrder,
   renderPerfBarHtml,
 } from "../shared/perf-resident";
-import { applyBurgerTheme, getUiTheme, setUiTheme, subscribeUiTheme } from "../shared/theme";
+import {
+  applyBurgerTheme,
+  getUiTheme,
+  resolveEffectivePalette,
+  setUiTheme,
+  subscribeUiTheme,
+} from "../shared/theme";
 import {
   PALETTES,
   type AiAgentHudPayload,
@@ -44,6 +51,7 @@ import {
   type PaletteId,
   type PerfBarStyle,
   type PerfMetricId,
+  type PetGameSnapshot,
   type PetIslandMode,
   type PomodoroFocusPayload,
   type SysinfoPayload,
@@ -150,6 +158,11 @@ let activeSection: SettingsSectionId = "general";
 let suppressSidebarClickUntil = 0;
 let snapshot: AppSnapshot | null = null;
 let previewBot: BurgerCharacterInstance | null = null;
+let equippedGamePalette: string | null = null;
+function syncActiveBurgerTheme() {
+  if (!snapshot) return;
+  applyBurgerTheme(resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette));
+}
 let previewMountSeq = 0;
 let settingsToast = "";
 let avoidPickerOpen = false;
@@ -2437,7 +2450,9 @@ function renderSettingsMain() {
     const pinnedIds = bw.pinned_device_ids ?? [];
     const lowThr = bw.low_battery_threshold ?? 20;
     const customColors = bw.device_colors ?? {};
-    const fallbackColor = paletteFallbackColor(snapshot.config.pet.palette);
+    const fallbackColor = paletteFallbackColor(
+      resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette)
+    );
 
     const devIcon = (kind: string): IconName => {
       switch (kind) {
@@ -4605,7 +4620,7 @@ function handleEvent(ev: AppEvent) {
   switch (ev.type) {
     case "pet_palette_changed":
       snapshot.config.pet.palette = ev.payload.palette;
-      applyBurgerTheme(ev.payload.palette);
+      syncActiveBurgerTheme();
       previewBot?.setPalette(ev.payload.palette);
       renderRoot();
       break;
@@ -4696,7 +4711,7 @@ function handleEvent(ev: AppEvent) {
       break;
     case "config_updated": {
       snapshot.config = ev.payload.config;
-      applyBurgerTheme(snapshot.config.pet.palette);
+      syncActiveBurgerTheme();
       const activeEl = document.activeElement;
       const editingInput =
         !isWizardMode() &&
@@ -4760,7 +4775,20 @@ async function main() {
   };
 
   snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
-  applyBurgerTheme(snapshot.config.pet.palette);
+  syncActiveBurgerTheme();
+  void invoke<PetGameSnapshot>("pet_game_get_state")
+    .then((snap) => {
+      equippedGamePalette = snap.equipped.palette;
+      syncActiveBurgerTheme();
+    })
+    .catch(() => {});
+  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+    const next = ev.payload.equipped.palette;
+    if (next !== equippedGamePalette) {
+      equippedGamePalette = next;
+      syncActiveBurgerTheme();
+    }
+  });
   applyTargetFromParams(initialStep, initialSection);
 
   renderRoot();

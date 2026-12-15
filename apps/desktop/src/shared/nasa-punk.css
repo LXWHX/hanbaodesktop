@@ -44,6 +44,7 @@
   --skin-dark-accent-2: #5EB5A6;
   --skin-dark-soft: rgba(140, 186, 103, 0.14);
   --skin-dark-border: rgba(140, 186, 103, 0.55);
+  --collar-shadow-alpha: 0.55;
 
   /* §3 Typography */
   --font-head: "Helvetica Neue", Helvetica, Arial, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
@@ -187,6 +188,11 @@ html.np-console {
 :root[data-np-theme="console"] .np-sf-stripe {
   height: 2.5px;
   opacity: 0.9;
+}
+
+/* Unified collar contact-shadow attenuation for bright collars */
+svg ellipse[id^="contactShadow"] {
+  fill-opacity: var(--collar-shadow-alpha, 1);
 }
 
 /* Doc-control metadata bar */

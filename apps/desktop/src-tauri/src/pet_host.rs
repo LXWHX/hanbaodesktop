@@ -109,7 +109,7 @@ pub fn start_input_counter_task(
     };
 
     tauri::async_runtime::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(1500));
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {

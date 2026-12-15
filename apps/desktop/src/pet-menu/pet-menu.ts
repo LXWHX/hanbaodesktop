@@ -1,7 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { icon, type IconName } from "../shared/icons";
-import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
+import {
+  applyBurgerTheme,
+  resolveEffectivePalette,
+  subscribeUiTheme,
+} from "../shared/theme";
 import {
   PALETTES,
   type AppEvent,
@@ -35,6 +39,13 @@ const GAME_SWATCH_COLORS: Record<string, string> = {
   mango_sunset: "linear-gradient(135deg, #FFE382 0%, #FF6B6B 100%)",
   cyber: "linear-gradient(135deg, #1D2247 0%, #00F5D4 100%)",
 };
+
+function syncActiveBurgerTheme() {
+  if (!state) return;
+  applyBurgerTheme(
+    resolveEffectivePalette(state.config.pet.palette, gameSnap?.equipped.palette)
+  );
+}
 
 function showGameBanner(text: string, isError = false) {
   gameBanner = { text, isError };
@@ -463,6 +474,7 @@ function wireGamePanelEvents(panel: HTMLElement) {
           });
           showGameBanner("解锁并已装备！");
         }
+        syncActiveBurgerTheme();
         render(false, false);
       } catch (err) {
         showGameBanner(String(err), true);
@@ -705,12 +717,12 @@ function handleEvent(ev: AppEvent) {
       break;
     case "pet_palette_changed":
       state.config.pet.palette = ev.payload.palette;
-      applyBurgerTheme(ev.payload.palette);
+      syncActiveBurgerTheme();
       if (menuOpen) render(false, false);
       break;
     case "config_updated":
       state.config = ev.payload.config;
-      applyBurgerTheme(state.config.pet.palette);
+      syncActiveBurgerTheme();
       if (menuOpen) render(false, false);
       break;
     case "module_data_updated":
@@ -762,10 +774,12 @@ async function main() {
     handleEvent(ev);
   };
   state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
-  applyBurgerTheme(state.config.pet.palette);
+  syncActiveBurgerTheme();
   await refreshGameSnapshot();
+  syncActiveBurgerTheme();
   void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
     gameSnap = ev.payload;
+    syncActiveBurgerTheme();
     if (
       menuOpen &&
       (menuMode === "game" ||

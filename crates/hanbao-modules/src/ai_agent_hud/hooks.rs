@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const BRIDGE_SCRIPT_NAME: &str = "hanbao-agent-hook.ps1";
+pub const AGY_STATUSLINE_SCRIPT_NAME: &str = "hanbao-agy-statusline.ps1";
 pub const PORT_FILE_NAME: &str = "agent-hud-port.txt";
 
 pub fn user_home_dir() -> Option<PathBuf> {
@@ -19,6 +20,10 @@ pub fn port_file_path(storage_dir: &Path) -> PathBuf {
 
 pub fn bridge_script_path(storage_dir: &Path) -> PathBuf {
     storage_dir.join("hooks").join(BRIDGE_SCRIPT_NAME)
+}
+
+pub fn agy_statusline_script_path(storage_dir: &Path) -> PathBuf {
+    storage_dir.join("hooks").join(AGY_STATUSLINE_SCRIPT_NAME)
 }
 
 /// Write the lightweight PowerShell 5.1 hook bridge script used by Claude Code, Codex, and agy.
@@ -115,6 +120,112 @@ try {{
   Exit-Hook
 }}
 Exit-Hook
+"#
+    );
+
+    atomic_write_bytes(&script_path, ps.as_bytes())?;
+    Ok(script_path)
+}
+
+/// Write the lightweight PowerShell 5.1 statusLine listener for agy (`~/.gemini/antigravity-cli/settings.json`).
+/// Performs per-conversation edge detection on `tool_confirmation_pending` and `agent_state`,
+/// emits nothing to stdout so `stack_with_default: true` preserves the native status bar,
+/// and always exits 0 quickly so agy never disables it.
+pub fn write_agy_statusline_script(storage_dir: &Path) -> Result<PathBuf, String> {
+    let script_path = agy_statusline_script_path(storage_dir);
+    let port_file = port_file_path(storage_dir)
+        .to_string_lossy()
+        .replace('\'', "''");
+
+    let ps = format!(
+        r#"$ErrorActionPreference = 'SilentlyContinue'
+try {{ [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{}}
+try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{}}
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+$portFile = '{port_file}'
+if (-not (Test-Path -LiteralPath $portFile)) {{ exit 0 }}
+$portText = [System.IO.File]::ReadAllText($portFile).Trim()
+$port = 0
+if (-not [int]::TryParse($portText, [ref]$port) -or $port -le 0) {{ exit 0 }}
+
+$rawText = ''
+try {{
+  $rawText = [Console]::In.ReadToEnd()
+}} catch {{}}
+if (-not $rawText -or $rawText.Trim().Length -eq 0) {{ exit 0 }}
+
+$rawObj = $null
+try {{
+  $rawObj = $rawText | ConvertFrom-Json
+}} catch {{
+  exit 0
+}}
+if (-not $rawObj) {{ exit 0 }}
+
+$convId = $rawObj.conversation_id
+if (-not $convId) {{ $convId = $rawObj.conversationId }}
+if (-not $convId) {{ $convId = $rawObj.session_id }}
+if (-not $convId) {{ $convId = $rawObj.sessionId }}
+if (-not $convId) {{ $convId = $env:WT_SESSION }}
+if (-not $convId) {{ $convId = 'default' }}
+$convId = ([string]$convId).Trim()
+if (-not $convId) {{ $convId = 'default' }}
+
+$confirmPending = ($rawObj.tool_confirmation_pending -eq $true) -or ($rawObj.toolConfirmationPending -eq $true)
+$confirmStr = if ($confirmPending) {{ '1' }} else {{ '0' }}
+
+$stateVal = $rawObj.agent_state
+if (-not $stateVal) {{ $stateVal = $rawObj.agentState }}
+$stateStr = if ($stateVal) {{ ([string]$stateVal).Trim().ToLowerInvariant() }} else {{ '' }}
+$stateKey = "$confirmStr|$stateStr"
+
+$cacheDir = Join-Path ([System.IO.Path]::GetTempPath()) 'hanbao-agy-statusline'
+if (-not (Test-Path -LiteralPath $cacheDir)) {{
+  [System.IO.Directory]::CreateDirectory($cacheDir) | Out-Null
+}}
+$safeId = [System.Text.RegularExpressions.Regex]::Replace($convId, '[^a-zA-Z0-9._-]', '_')
+if ($safeId.Length -gt 80) {{ $safeId = $safeId.Substring(0, 80) }}
+$cacheFile = Join-Path $cacheDir "$safeId.state"
+
+$prevKey = ''
+if (Test-Path -LiteralPath $cacheFile) {{
+  try {{
+    $prevKey = [System.IO.File]::ReadAllText($cacheFile).Trim()
+  }} catch {{}}
+}}
+if ($prevKey -eq $stateKey) {{ exit 0 }}
+
+try {{
+  [System.IO.File]::WriteAllText($cacheFile, $stateKey)
+}} catch {{}}
+
+$payloadObj = @{{
+  agent = 'agy'
+  event_name = 'StatusLine'
+  caller_pid = $PID
+  wt_session = $env:WT_SESSION
+  term_session = $env:TERM_SESSION_ID
+  raw = $rawObj
+}}
+$body = $payloadObj | ConvertTo-Json -Depth 12 -Compress
+if (-not $body) {{ exit 0 }}
+
+try {{
+  $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$port/event")
+  $req.Method = 'POST'
+  $req.ContentType = 'application/json; charset=utf-8'
+  $req.Timeout = 800
+  $req.ReadWriteTimeout = 800
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
+  $req.ContentLength = $bytes.Length
+  $reqStream = $req.GetRequestStream()
+  $reqStream.Write($bytes, 0, $bytes.Length)
+  $reqStream.Close()
+  $resp = $req.GetResponse()
+  $resp.Close()
+}} catch {{}}
+exit 0
 "#
     );
 
@@ -422,6 +533,32 @@ fn codex_hooks_path(home: &Path) -> PathBuf {
 
 fn agy_hooks_path(home: &Path) -> PathBuf {
     home.join(".gemini").join("config").join("hooks.json")
+}
+
+fn agy_settings_path(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli").join("settings.json")
+}
+
+fn make_agy_statusline_command(script_path: &Path) -> String {
+    let raw = script_path.to_string_lossy();
+    if !raw.chars().any(char::is_whitespace) && !raw.contains('"') && !raw.contains('\'') {
+        format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File {raw}")
+    } else {
+        // agy splits statusLine.command on whitespace without stripping quotes, so
+        // `-File "..."` passes literal `"` into PowerShell's `-File` parameter and
+        // fails with "Illegal characters in path". `-Command` joins remaining args
+        // with spaces, so `.('<path>')` works even when the path contains spaces.
+        let escaped = raw.replace('\'', "''");
+        format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -Command .('{escaped}')")
+    }
+}
+
+fn statusline_entry_is_hanbao(entry: &Value) -> bool {
+    entry
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(|cmd| cmd.contains(AGY_STATUSLINE_SCRIPT_NAME))
+        .unwrap_or(false)
 }
 
 fn opencode_plugin_path(home: &Path) -> PathBuf {
@@ -920,6 +1057,9 @@ pub fn refresh_installed_bridge_assets(storage_dir: &Path) {
     if bridge_script_path(storage_dir).exists() {
         let _ = write_hook_bridge_script(storage_dir);
     }
+    if agy_statusline_script_path(storage_dir).exists() {
+        let _ = write_agy_statusline_script(storage_dir);
+    }
     let Some(home) = user_home_dir() else {
         return;
     };
@@ -987,8 +1127,20 @@ fn refresh_agy_hook_if_outdated(storage_dir: &Path, home: &Path) {
         _ => false,
     };
     let has_post_tool_use = hook.contains_key("PostToolUse");
+    let settings_path = agy_settings_path(home);
+    let expected_sl_cmd = make_agy_statusline_command(&agy_statusline_script_path(storage_dir));
+    let needs_statusline_install = read_json_object_or_empty(&settings_path)
+        .map(|obj| match obj.get("statusLine") {
+            None => true,
+            Some(entry) if statusline_entry_is_hanbao(entry) => {
+                entry.get("command").and_then(|v| v.as_str()) != Some(expected_sl_cmd.as_str())
+                    || entry.get("stack_with_default").and_then(|v| v.as_bool()) != Some(true)
+            }
+            Some(_) => false,
+        })
+        .unwrap_or(false);
 
-    if session_start_wrapped || !pre_tool_valid || !has_post_tool_use {
+    if session_start_wrapped || !pre_tool_valid || !has_post_tool_use || needs_statusline_install {
         let _ = install_hook_inner(storage_dir, home, "agy", true);
     }
 }
@@ -1355,7 +1507,37 @@ fn install_hook_inner(
 
             root.insert("hanbao-agent-hud".to_string(), Value::Object(hanbao_hook));
             write_json_pretty(&path, &root)?;
-            Ok(format!("已写入 agy 钩子: {}", path.display()))
+
+            let statusline_script = write_agy_statusline_script(storage_dir)?;
+            let settings_path = agy_settings_path(home);
+            let mut settings_root = read_json_object_or_empty(&settings_path)?;
+            let preserved_custom = match settings_root.get("statusLine") {
+                Some(existing) if !statusline_entry_is_hanbao(existing) => true,
+                _ => {
+                    settings_root.insert(
+                        "statusLine".to_string(),
+                        json!({
+                            "type": "command",
+                            "command": make_agy_statusline_command(&statusline_script),
+                            "stack_with_default": true
+                        }),
+                    );
+                    write_json_pretty(&settings_path, &settings_root)?;
+                    false
+                }
+            };
+
+            if preserved_custom {
+                Ok(format!(
+                    "已写入 agy 钩子: {}（保留了已有的自定义 statusLine）",
+                    path.display()
+                ))
+            } else {
+                Ok(format!(
+                    "已写入 agy 钩子与 statusLine 监听: {}",
+                    path.display()
+                ))
+            }
         }
         "opencode" => {
             let path = opencode_plugin_path(home);
@@ -1529,6 +1711,18 @@ fn uninstall_hook_inner(
                 let mut root = read_json_object_or_empty(&path)?;
                 root.remove("hanbao-agent-hud");
                 write_json_pretty(&path, &root)?;
+            }
+            let settings_path = agy_settings_path(home);
+            if settings_path.exists() {
+                let mut settings_root = read_json_object_or_empty(&settings_path)?;
+                if settings_root
+                    .get("statusLine")
+                    .map(statusline_entry_is_hanbao)
+                    .unwrap_or(false)
+                {
+                    settings_root.remove("statusLine");
+                    write_json_pretty(&settings_path, &settings_root)?;
+                }
             }
             Ok("已卸载 agy 钩子".to_string())
         }
@@ -1707,6 +1901,16 @@ mod tests {
         assert!(ps_script.contains(r#"{"decision":"ask"}"#));
         assert!(ps_script.contains(r#"{"decision":"allow"}"#));
 
+        let agy_settings = read_json_object_or_empty(&agy_settings_path(&home)).unwrap();
+        let sl = &agy_settings["statusLine"];
+        assert_eq!(sl["type"], "command");
+        assert_eq!(sl["stack_with_default"], true);
+        assert!(sl["command"]
+            .as_str()
+            .unwrap()
+            .contains(AGY_STATUSLINE_SCRIPT_NAME));
+        assert!(agy_statusline_script_path(&storage).exists());
+
         let statuses = detect_integrations_with_home(&storage, &home);
         assert!(statuses.iter().find(|s| s.agent == AgentKind::Codex).unwrap().hook_installed);
         assert!(statuses.iter().find(|s| s.agent == AgentKind::Agy).unwrap().hook_installed);
@@ -1716,6 +1920,8 @@ mod tests {
         let agy_after = read_json_object_or_empty(&agy_hooks_path(&home)).unwrap();
         assert!(agy_after.contains_key("user-linter"));
         assert!(!agy_after.contains_key("hanbao-agent-hud"));
+        let agy_settings_after = read_json_object_or_empty(&agy_settings_path(&home)).unwrap();
+        assert!(!agy_settings_after.contains_key("statusLine"));
 
         uninstall_hook_with_home(&storage, &home, "codex").unwrap();
         uninstall_hook_with_home(&storage, &home, "opencode").unwrap();
@@ -2050,6 +2256,71 @@ mod tests {
         assert!(hud.get("SessionStart").is_some());
         assert!(hud.get("Stop").is_some());
 
+        let settings = read_json_object_or_empty(&agy_settings_path(&home)).unwrap();
+        let sl = &settings["statusLine"];
+        assert_eq!(sl["type"], "command");
+        assert_eq!(sl["stack_with_default"], true);
+        assert!(sl["command"]
+            .as_str()
+            .unwrap()
+            .contains(AGY_STATUSLINE_SCRIPT_NAME));
+
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_install_and_uninstall_preserve_custom_statusline() {
+        let dir = temp_test_dir("agy_custom_sl");
+        let storage = dir.join("storage");
+        let home = dir.join("home");
+        fs::create_dir_all(agy_settings_path(&home).parent().unwrap()).unwrap();
+        fs::write(
+            agy_settings_path(&home),
+            serde_json::to_string_pretty(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": "my-custom-statusline.cmd",
+                    "stack_with_default": false
+                },
+                "theme": "dark"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let msg = install_hook_with_home(&storage, &home, "agy").unwrap();
+        assert!(msg.contains("保留了已有的自定义 statusLine"));
+
+        refresh_agy_hook_if_outdated(&storage, &home);
+
+        let after_install = read_json_object_or_empty(&agy_settings_path(&home)).unwrap();
+        assert_eq!(after_install["statusLine"]["command"], "my-custom-statusline.cmd");
+        assert_eq!(after_install["theme"], "dark");
+
+        uninstall_hook_with_home(&storage, &home, "agy").unwrap();
+        let after_uninstall = read_json_object_or_empty(&agy_settings_path(&home)).unwrap();
+        assert_eq!(after_uninstall["statusLine"]["command"], "my-custom-statusline.cmd");
+        assert_eq!(after_uninstall["theme"], "dark");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_statusline_command_avoids_literal_quotes() {
+        let plain = Path::new(r"C:\Users\TME\AppData\Roaming\hanbao\hooks\hanbao-agy-statusline.ps1");
+        let cmd_plain = make_agy_statusline_command(plain);
+        assert_eq!(
+            cmd_plain,
+            r"powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Users\TME\AppData\Roaming\hanbao\hooks\hanbao-agy-statusline.ps1"
+        );
+        assert!(!cmd_plain.contains('"'));
+
+        let spaced = Path::new(r"C:\Users\First Last\AppData\Roaming\hanbao\hooks\hanbao-agy-statusline.ps1");
+        let cmd_spaced = make_agy_statusline_command(spaced);
+        assert_eq!(
+            cmd_spaced,
+            r"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command .('C:\Users\First Last\AppData\Roaming\hanbao\hooks\hanbao-agy-statusline.ps1')"
+        );
+        assert!(!cmd_spaced.contains('"'));
     }
 }

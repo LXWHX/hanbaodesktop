@@ -283,10 +283,16 @@ impl InnerState {
         if let Some(c) = ev.cwd.filter(|s| !s.trim().is_empty()) {
             sess.cwd = c;
         }
+        let prev_phase = sess.phase;
+        let is_statusline = ev.tool_status.as_deref() == Some("statusline");
         let preserve_completed = ev.phase == AgentPhase::Idle
             && sess.phase == AgentPhase::Completed
             && now.saturating_sub(sess.updated_at_ms) < 10_000;
-        if !preserve_completed {
+        let preserve_user_choice = is_statusline
+            && matches!(ev.phase, AgentPhase::Thinking | AgentPhase::ToolRunning)
+            && sess.phase == AgentPhase::WaitingApproval
+            && sess.active_tool.as_deref().map(is_user_choice_tool).unwrap_or(false);
+        if !preserve_completed && !preserve_user_choice {
             sess.phase = ev.phase;
         }
         sess.updated_at_ms = now;
@@ -297,6 +303,10 @@ impl InnerState {
 
         match ev.phase {
             AgentPhase::ToolRunning | AgentPhase::Searching => {
+                if is_statusline && !preserve_user_choice && prev_phase == AgentPhase::WaitingApproval {
+                    sess.active_tool = None;
+                    sess.active_tool_summary = None;
+                }
                 if let Some(ref tool_name) = ev.tool_name {
                     let summary_text = ev.tool_summary.clone().unwrap_or_default();
                     if let Some(wait_ms) = ev.pending_wait_ms {
@@ -351,6 +361,10 @@ impl InnerState {
                 transient_mood = Some("fail");
             }
             AgentPhase::Thinking => {
+                if is_statusline && !preserve_user_choice && prev_phase == AgentPhase::WaitingApproval {
+                    sess.active_tool = None;
+                    sess.active_tool_summary = None;
+                }
                 if ev.tool_status.as_deref() == Some("done") {
                     self.pending_tool_deadlines.remove(&key);
                     sess.active_tool = None;
@@ -365,11 +379,23 @@ impl InnerState {
             }
             AgentPhase::Idle => {
                 self.pending_tool_deadlines.remove(&key);
+                if !preserve_completed {
+                    sess.active_tool = None;
+                    sess.active_tool_summary = None;
+                }
             }
             AgentPhase::WaitingApproval => {
                 self.pending_tool_deadlines.remove(&key);
                 if let Some(ref tool_name) = ev.tool_name {
                     sess.active_tool = Some(tool_name.clone());
+                    sess.active_tool_summary = ev.tool_summary.clone();
+                } else if ev.tool_summary.is_some()
+                    && !sess
+                        .active_tool
+                        .as_deref()
+                        .map(is_user_choice_tool)
+                        .unwrap_or(false)
+                {
                     sess.active_tool_summary = ev.tool_summary.clone();
                 }
                 transient_mood = Some("notifying");
@@ -447,7 +473,12 @@ fn parse_agent_kind(raw: Option<&str>) -> AgentKind {
 
 fn extract_cwd(body: &Value, raw: &Value) -> Option<String> {
     raw.get("cwd")
-        .or_else(|| raw.get("workspace"))
+        .or_else(|| raw.get("workspace").filter(|v| v.is_string()))
+        .or_else(|| {
+            raw.get("workspace")
+                .and_then(|v| v.as_object())
+                .and_then(|obj| obj.get("current_dir").or_else(|| obj.get("project_dir")))
+        })
         .or_else(|| {
             raw.get("workspacePaths")
                 .and_then(|v| v.as_array())
@@ -579,6 +610,7 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         .map(|s| truncate_text(s, 96));
 
     let lower_ev = event_name.to_ascii_lowercase();
+    let mut statusline_fallback_summary: Option<String> = None;
     let (phase, tool_status) = if let Some(explicit_phase) = body.get("phase").and_then(|v| v.as_str()) {
         let p = match explicit_phase {
             "thinking" => AgentPhase::Thinking,
@@ -590,6 +622,39 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
             _ => AgentPhase::Idle,
         };
         (p, None)
+    } else if lower_ev == "statusline" || lower_ev == "status_line" {
+        let confirm_pending = raw
+            .get("tool_confirmation_pending")
+            .or_else(|| raw.get("toolConfirmationPending"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let agent_state = raw
+            .get("agent_state")
+            .or_else(|| raw.get("agentState"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if confirm_pending {
+            statusline_fallback_summary = Some("等待确认工具执行".to_string());
+            (AgentPhase::WaitingApproval, Some("statusline".to_string()))
+        } else {
+            match agent_state.as_str() {
+                "reviewing" => {
+                    statusline_fallback_summary = Some("等待审阅计划/产物".to_string());
+                    (AgentPhase::WaitingApproval, Some("statusline".to_string()))
+                }
+                "authenticating" => {
+                    statusline_fallback_summary = Some("等待登录认证".to_string());
+                    (AgentPhase::WaitingApproval, Some("statusline".to_string()))
+                }
+                "error" => (AgentPhase::Error, Some("error".to_string())),
+                "tool_use" => (AgentPhase::ToolRunning, Some("statusline".to_string())),
+                "working" | "initializing" => (AgentPhase::Thinking, Some("statusline".to_string())),
+                "idle" => (AgentPhase::Idle, Some("statusline".to_string())),
+                _ => return None,
+            }
+        }
     } else if lower_ev.contains("pretooluse")
         || lower_ev == "pre_tool_use"
         || lower_ev == "beforetool"
@@ -692,7 +757,7 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         thought,
         tool_id: None,
         tool_name,
-        tool_summary: summary,
+        tool_summary: summary.or(statusline_fallback_summary),
         tool_status,
         pending_wait_ms: None,
         timestamp_ms: now_ms(),
@@ -1808,5 +1873,151 @@ mod tests {
         });
         assert!(!state.sessions.contains_key("proc:opencode:4242"));
         assert!(state.sessions.contains_key("ses_real_1"));
+    }
+
+    #[test]
+    fn agy_statusline_confirmation_reviewing_authenticating_and_recovery() {
+        let mut state = InnerState::default();
+        let now = now_ms();
+
+        let mut ev_confirm = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "StatusLine",
+            "raw": {
+                "conversation_id": "agy-sl-1",
+                "workspace": { "current_dir": "E:\\repo\\demo" },
+                "tool_confirmation_pending": true,
+                "agent_state": "tool_use"
+            }
+        }))
+        .unwrap();
+        ev_confirm.timestamp_ms = now;
+        assert_eq!(ev_confirm.cwd.as_deref(), Some("E:\\repo\\demo"));
+        assert_eq!(ev_confirm.phase, AgentPhase::WaitingApproval);
+        assert_eq!(ev_confirm.tool_summary.as_deref(), Some("等待确认工具执行"));
+        state.apply_normalized_event(ev_confirm);
+        assert_eq!(state.sessions["agy-sl-1"].phase, AgentPhase::WaitingApproval);
+        assert_eq!(
+            state.sessions["agy-sl-1"].active_tool_summary.as_deref(),
+            Some("等待确认工具执行")
+        );
+
+        let mut ev_running = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "StatusLine",
+            "raw": {
+                "conversation_id": "agy-sl-1",
+                "agent_state": "tool_use"
+            }
+        }))
+        .unwrap();
+        ev_running.timestamp_ms = now + 100;
+        assert_eq!(ev_running.phase, AgentPhase::ToolRunning);
+        state.apply_normalized_event(ev_running);
+        assert_eq!(state.sessions["agy-sl-1"].phase, AgentPhase::ToolRunning);
+        assert!(state.sessions["agy-sl-1"].active_tool_summary.is_none());
+
+        let ev_review = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "StatusLine",
+            "raw": {
+                "conversation_id": "agy-sl-1",
+                "agent_state": "reviewing"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_review.phase, AgentPhase::WaitingApproval);
+        assert_eq!(ev_review.tool_summary.as_deref(), Some("等待审阅计划/产物"));
+
+        let ev_auth = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "StatusLine",
+            "raw": {
+                "conversation_id": "agy-sl-1",
+                "agent_state": "authenticating"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_auth.phase, AgentPhase::WaitingApproval);
+        assert_eq!(ev_auth.tool_summary.as_deref(), Some("等待登录认证"));
+
+        let ev_err = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "StatusLine",
+            "raw": {
+                "conversation_id": "agy-sl-1",
+                "agent_state": "error"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_err.phase, AgentPhase::Error);
+
+        let ev_idle = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "StatusLine",
+            "raw": {
+                "conversation_id": "agy-sl-1",
+                "agent_state": "idle"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_idle.phase, AgentPhase::Idle);
+    }
+
+    #[test]
+    fn agy_statusline_does_not_clobber_active_ask_question() {
+        let mut state = InnerState::default();
+        let now = now_ms();
+
+        let mut ev_ask = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "PreToolUse",
+            "raw": {
+                "conversationId": "agy-sl-ask",
+                "toolCall": {
+                    "name": "ask_question",
+                    "args": { "questions": [{ "question": "选择方案 A 还是 B？" }] }
+                }
+            }
+        }))
+        .unwrap();
+        ev_ask.timestamp_ms = now;
+        state.apply_normalized_event(ev_ask);
+        assert_eq!(state.sessions["agy-sl-ask"].phase, AgentPhase::WaitingApproval);
+        assert_eq!(
+            state.sessions["agy-sl-ask"].active_tool.as_deref(),
+            Some("ask_question")
+        );
+
+        let mut ev_sl = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "StatusLine",
+            "raw": {
+                "conversation_id": "agy-sl-ask",
+                "agent_state": "tool_use"
+            }
+        }))
+        .unwrap();
+        ev_sl.timestamp_ms = now + 100;
+        state.apply_normalized_event(ev_sl);
+        assert_eq!(state.sessions["agy-sl-ask"].phase, AgentPhase::WaitingApproval);
+        assert_eq!(
+            state.sessions["agy-sl-ask"].active_tool.as_deref(),
+            Some("ask_question")
+        );
+
+        let mut ev_post = normalize_incoming_event(&json!({
+            "agent": "agy",
+            "event_name": "PostToolUse",
+            "raw": {
+                "conversationId": "agy-sl-ask",
+                "toolCall": { "name": "ask_question" }
+            }
+        }))
+        .unwrap();
+        ev_post.timestamp_ms = now + 200;
+        state.apply_normalized_event(ev_post);
+        assert_eq!(state.sessions["agy-sl-ask"].phase, AgentPhase::Thinking);
+        assert!(state.sessions["agy-sl-ask"].active_tool.is_none());
     }
 }

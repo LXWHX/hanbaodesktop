@@ -76,6 +76,21 @@ pub fn save_pet_state_atomic(path: &Path, state: &PetSaveState) -> std::io::Resu
         file.write_all(&json)?;
         file.sync_all()?;
     }
-    fs::rename(&tmp_path, path)?;
-    Ok(())
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::AlreadyExists
+                ) && attempt < 3 =>
+            {
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err.expect("retry loop only exits via return on success or final error"))
 }

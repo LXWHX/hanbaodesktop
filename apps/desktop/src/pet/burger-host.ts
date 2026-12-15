@@ -2,7 +2,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { loadBurgerRuntime, type BurgerCharacterInstance } from "../shared/burger-loader";
 import { icon } from "../shared/icons";
-import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
+import {
+  applyBurgerTheme,
+  resolveEffectivePalette,
+  subscribeUiTheme,
+} from "../shared/theme";
 import { createOrbitRingController } from "./orbit-ring";
 import type {
   AiAgentHudPayload,
@@ -483,12 +487,15 @@ async function main() {
     }
   }
 
+  let currentBasePalette: PaletteId = "teal";
+
   function applyPalette(palette: PaletteId, clearSpecialty = false) {
     markActive();
-    applyBurgerTheme(palette);
+    currentBasePalette = palette;
     bot?.setPalette(palette);
     if (clearSpecialty && gameSnapshot && gameSnapshot.equipped.palette !== "none") {
       delete stage.dataset.palette;
+      applyBurgerTheme(palette);
       void invoke<PetGameSnapshot>("pet_game_equip_item", {
         slot: "palette",
         itemId: "none",
@@ -497,6 +504,8 @@ async function main() {
           gameSnapshot = snap;
         })
         .catch(() => {});
+    } else {
+      applyBurgerTheme(resolveEffectivePalette(palette, gameSnapshot?.equipped.palette));
     }
   }
 
@@ -738,6 +747,7 @@ async function main() {
     } else {
       delete stage.dataset.palette;
     }
+    applyBurgerTheme(resolveEffectivePalette(currentBasePalette, gamePal));
     stage.classList.toggle("is-sizzle-fever", Boolean(gameSnapshot.is_fever));
     ensureGameSvgLayers();
 
@@ -1011,6 +1021,7 @@ async function main() {
   };
 
   const snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
+  currentBasePalette = snapshot.config.pet.palette;
   targetIdleFps = snapshot.config.pet.idle_fps || 30;
   currentMood = snapshot.mood || "idle";
   currentForm = snapshot.form || "full";

@@ -226,6 +226,8 @@ pub fn run() {
     ));
     #[cfg(feature = "pet-game")]
     let pet_game_runtime_setup = pet_game_runtime.clone();
+    #[cfg(feature = "pet-game")]
+    let pet_game_runtime_exit = pet_game_runtime.clone();
 
     #[cfg_attr(not(feature = "pet-game"), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
@@ -494,7 +496,10 @@ pub fn run() {
     app.run(move |_app, event| {
         if let tauri::RunEvent::Exit = event {
             #[cfg(feature = "pet-game")]
-            pet_game_cancel.cancel();
+            {
+                pet_game_cancel.cancel();
+                pet_game_runtime_exit.flush_save();
+            }
             if let Ok(mut reg) = state_cleanup.registry.lock() {
                 reg.shutdown_all();
             }

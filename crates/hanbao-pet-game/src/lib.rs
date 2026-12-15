@@ -50,6 +50,19 @@ impl PetGameRuntime {
         self.save_path.clone()
     }
 
+    pub fn flush_save(&self) {
+        match self.engine.lock() {
+            Ok(guard) => {
+                if let Err(err) = save_pet_state_atomic(&self.save_path, &guard.state) {
+                    warn!(save_path = ?self.save_path, "failed to flush pet_state.json on exit: {err}");
+                }
+            }
+            Err(err) => {
+                warn!(save_path = ?self.save_path, "failed to lock pet-game engine on exit: {err}");
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> PetGameSnapshot {
         let now = now_unix_secs();
         let guard = self.engine.lock().expect("pet-game engine lock poisoned");

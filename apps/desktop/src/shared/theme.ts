@@ -1,4 +1,10 @@
-import { PALETTES, type PaletteId, type UiTheme } from "./types";
+import {
+  PALETTES,
+  type AnyPaletteId,
+  type PaletteId,
+  type SpecialtyPaletteId,
+  type UiTheme,
+} from "./types";
 
 const THEME_STORAGE_KEY = "hanbao.ui_theme";
 const THEME_CHANNEL_NAME = "hanbao-ui-theme";
@@ -15,7 +21,7 @@ interface BurgerSkinTokens {
   ribbon: [string, string, string];
 }
 
-const SKIN_TOKENS: Record<PaletteId, BurgerSkinTokens> = {
+const SKIN_TOKENS: Record<AnyPaletteId, BurgerSkinTokens> = {
   teal: {
     lightAccent: "#2D6670",
     lightAccent2: "#588C54",
@@ -104,7 +110,81 @@ const SKIN_TOKENS: Record<PaletteId, BurgerSkinTokens> = {
     darkBorder: "rgba(124, 162, 223, 0.55)",
     ribbon: ["#8BAEE6", "#44649D", "#2E4A7F"],
   },
+  lava_truffle: {
+    lightAccent: "#C8321F",
+    lightAccent2: "#D9682B",
+    lightSoft: "rgba(200, 50, 31, 0.10)",
+    lightBorder: "rgba(200, 50, 31, 0.45)",
+    darkAccent: "#FF784E",
+    darkAccent2: "#FFB84D",
+    darkSoft: "rgba(255, 120, 78, 0.14)",
+    darkBorder: "rgba(255, 120, 78, 0.55)",
+    ribbon: ["#FFB84D", "#FF5E3A", "#D93025"],
+  },
+  matcha: {
+    lightAccent: "#246E3C",
+    lightAccent2: "#4A9E62",
+    lightSoft: "rgba(36, 110, 60, 0.10)",
+    lightBorder: "rgba(36, 110, 60, 0.45)",
+    darkAccent: "#8CD47E",
+    darkAccent2: "#BFE09A",
+    darkSoft: "rgba(140, 212, 126, 0.14)",
+    darkBorder: "rgba(140, 212, 126, 0.55)",
+    ribbon: ["#BFE09A", "#3D9956", "#1F5632"],
+  },
+  mango_sunset: {
+    lightAccent: "#C93A3A",
+    lightAccent2: "#D47A18",
+    lightSoft: "rgba(201, 58, 58, 0.10)",
+    lightBorder: "rgba(201, 58, 58, 0.45)",
+    darkAccent: "#FFB84D",
+    darkAccent2: "#FF7B7B",
+    darkSoft: "rgba(255, 184, 77, 0.14)",
+    darkBorder: "rgba(255, 184, 77, 0.55)",
+    ribbon: ["#FFE382", "#FF9472", "#E03E52"],
+  },
+  cyber: {
+    lightAccent: "#007A99",
+    lightAccent2: "#B8297A",
+    lightSoft: "rgba(0, 122, 153, 0.10)",
+    lightBorder: "rgba(0, 122, 153, 0.45)",
+    darkAccent: "#00F5D4",
+    darkAccent2: "#FF5EC4",
+    darkSoft: "rgba(0, 245, 212, 0.14)",
+    darkBorder: "rgba(0, 245, 212, 0.55)",
+    ribbon: ["#00F5D4", "#00BBF9", "#FF3CAC"],
+  },
 };
+
+const SPECIALTY_PALETTE_COLORS: Record<
+  SpecialtyPaletteId,
+  { bun: string; lettuce: string; accent: string }
+> = {
+  lava_truffle: { bun: "#18181F", lettuce: "#FF5E3A", accent: "#D93025" },
+  matcha: { bun: "#E2F3CE", lettuce: "#3D9956", accent: "#246E3C" },
+  mango_sunset: { bun: "#FFE382", lettuce: "#FF6B6B", accent: "#E03E52" },
+  cyber: { bun: "#1D2247", lettuce: "#00F5D4", accent: "#0081B4" },
+};
+
+export function resolveEffectivePalette(
+  basePalette: PaletteId,
+  gamePalette?: string | null
+): AnyPaletteId {
+  if (gamePalette && gamePalette !== "none" && gamePalette in SKIN_TOKENS) {
+    return gamePalette as AnyPaletteId;
+  }
+  return basePalette;
+}
+
+export function getPaletteCoreColors(
+  paletteId?: AnyPaletteId | string
+): { bun: string; lettuce: string; accent: string } {
+  if (paletteId && paletteId in SPECIALTY_PALETTE_COLORS) {
+    return SPECIALTY_PALETTE_COLORS[paletteId as SpecialtyPaletteId];
+  }
+  const pal = PALETTES.find((p) => p.id === paletteId) || PALETTES[0];
+  return { bun: pal.bun, lettuce: pal.lettuce, accent: pal.accent };
+}
 
 function normalizeTheme(raw: string | null | undefined): UiTheme {
   return raw === "console" ? "console" : "light";
@@ -194,18 +274,32 @@ export function subscribeUiTheme(onChange: (theme: UiTheme) => void): () => void
   };
 }
 
+function hexLuma(hex: string): number {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length !== 6) return 0.35;
+  const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
+  const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
+  const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
+  if (![r, g, b].every(Number.isFinite)) return 0.35;
+  const toLinear = (c: number) =>
+    c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
 /**
  * Applies the selected burger skin's calibrated NASA-Punk tokens onto :root
  * so both Light Print and Dark Console modes stay unified and legible.
  */
-export function applyBurgerTheme(paletteId: PaletteId): void {
-  const pal = PALETTES.find((p) => p.id === paletteId) || PALETTES[0];
-  const skin = SKIN_TOKENS[pal.id] || SKIN_TOKENS.teal;
+export function applyBurgerTheme(paletteId: AnyPaletteId | string): void {
+  const id: AnyPaletteId =
+    paletteId && paletteId in SKIN_TOKENS ? (paletteId as AnyPaletteId) : PALETTES[0].id;
+  const core = getPaletteCoreColors(id);
+  const skin = SKIN_TOKENS[id] || SKIN_TOKENS.teal;
   const root = document.documentElement.style;
 
-  root.setProperty("--burger-bun", pal.bun);
-  root.setProperty("--burger-lettuce", pal.lettuce);
-  root.setProperty("--burger-accent", pal.accent);
+  root.setProperty("--burger-bun", core.bun);
+  root.setProperty("--burger-lettuce", core.lettuce);
+  root.setProperty("--burger-accent", core.accent);
   root.setProperty("--burger-grad-0", skin.ribbon[0]);
   root.setProperty("--burger-grad-1", skin.ribbon[1]);
   root.setProperty("--burger-grad-2", skin.ribbon[2]);
@@ -223,4 +317,9 @@ export function applyBurgerTheme(paletteId: PaletteId): void {
   root.setProperty("--skin-dark-accent-2", skin.darkAccent2);
   root.setProperty("--skin-dark-soft", skin.darkSoft);
   root.setProperty("--skin-dark-border", skin.darkBorder);
+
+  // Reduce black contact-shadow opacity on bright collars so they don't look muddy.
+  const collarLuma = hexLuma(core.lettuce);
+  const collarShadowAlpha = Math.max(0.35, Math.min(1, 1 - collarLuma * 1.05));
+  root.setProperty("--collar-shadow-alpha", collarShadowAlpha.toFixed(3));
 }

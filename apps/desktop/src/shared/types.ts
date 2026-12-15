@@ -59,6 +59,14 @@ export type PaletteId =
   | "black"
   | "blue";
 
+export type SpecialtyPaletteId =
+  | "lava_truffle"
+  | "matcha"
+  | "mango_sunset"
+  | "cyber";
+
+export type AnyPaletteId = PaletteId | SpecialtyPaletteId;
+
 export interface PaletteMeta {
   id: PaletteId;
   code: string;

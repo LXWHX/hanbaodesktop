@@ -1,11 +1,14 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { icon, type IconName } from "../shared/icons";
+import { resolveEffectivePalette } from "../shared/theme";
 import type {
   AppConfig,
   AppEvent,
   AppSnapshot,
   BatteryResidentStyle,
+  PetGameSnapshot,
   WirelessBatteryDevice,
   WirelessBatteryPayload,
 } from "../shared/types";
@@ -13,6 +16,7 @@ import type {
 const root = document.getElementById("tb-root") as HTMLDivElement;
 
 let snapshot: AppSnapshot | null = null;
+let equippedGamePalette: string | null = null;
 let darkTaskbar = true;
 let lastSentWidth = 0;
 let lastSentHeight = 0;
@@ -202,7 +206,9 @@ function render() {
   const showPercent = bw?.taskbar_show_percent ?? true;
   const lowThreshold = bw?.low_battery_threshold ?? 20;
   const customColors = bw?.device_colors;
-  const fallbackColor = paletteFallbackColor(snapshot.config.pet.palette);
+  const fallbackColor = paletteFallbackColor(
+    resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette)
+  );
 
   root.innerHTML = devices
     .map((d) => renderItem(d, style, showPercent, lowThreshold, customColors, fallbackColor))
@@ -268,6 +274,19 @@ async function bootstrap() {
     handleEvent(ev);
   };
   snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: ch });
+  void invoke<PetGameSnapshot>("pet_game_get_state")
+    .then((snap) => {
+      equippedGamePalette = snap.equipped.palette;
+      render();
+    })
+    .catch(() => {});
+  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+    const next = ev.payload.equipped.palette;
+    if (next !== equippedGamePalette) {
+      equippedGamePalette = next;
+      render();
+    }
+  });
   render();
   if (pendingEvents.length > 0) {
     const queued = pendingEvents.splice(0, pendingEvents.length);

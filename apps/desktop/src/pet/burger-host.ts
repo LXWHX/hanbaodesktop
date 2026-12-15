@@ -31,6 +31,7 @@ let shakeHappyUntil = 0;
 let lastShakeTriggerAt = 0;
 let shookDuringDrag = false;
 let shakeMoodToggle = false;
+let shakeFinishTimer: number | null = null;
 let currentMood = "idle";
 let notifyBadgeActive = false;
 let prevHasModuleNotif = false;
@@ -147,6 +148,7 @@ async function main() {
   });
 
   function syncBurgerSizing() {
+    stage.classList.toggle("is-orbit-mode", petIslandMode === "orbit");
     stage.style.setProperty(
       "--burger-size",
       petIslandMode === "orbit" ? `${burgerSizePx}px` : "100%"
@@ -298,7 +300,7 @@ async function main() {
       (s) => s.phase === "completed" && isUnackedTerminal(s)
     );
 
-    const shownWaiting = waitingSessions.slice(0, 3);
+    const shownWaiting = waitingSessions.slice(0, 1);
     shownWaiting.forEach((sess, idx) => {
       const suffix =
         idx === shownWaiting.length - 1 && waitingSessions.length > shownWaiting.length
@@ -320,7 +322,7 @@ async function main() {
       );
     }
 
-    const remainSlots = Math.max(0, 3 - pills.length);
+    const remainSlots = Math.max(0, 1 - pills.length);
     const shownSessions = activeSessions.slice(0, remainSlots);
     shownSessions.forEach((sess, idx) => {
       const baseLabel = sess.active_tool
@@ -336,12 +338,12 @@ async function main() {
       );
     });
 
-    if (waitingSessions.length === 0 && activeSessions.length === 0) {
+    if (pills.length === 0 && waitingSessions.length === 0 && activeSessions.length === 0) {
       let earliestExpiryMs: number | null = null;
       const terminalCandidates =
         recentErrorSessions.length > 0
-          ? recentErrorSessions.slice(0, 3).map((s) => ({ sess: s, isError: true }))
-          : recentCompletedSessions.slice(0, 3).map((s) => ({ sess: s, isError: false }));
+          ? recentErrorSessions.slice(0, 1).map((s) => ({ sess: s, isError: true }))
+          : recentCompletedSessions.slice(0, 1).map((s) => ({ sess: s, isError: false }));
 
       terminalCandidates.forEach(({ sess, isError }) => {
         const remaining = Math.max(0, AGENT_TERMINAL_REMINDER_MS - (nowMs - sess.updated_at_ms));
@@ -501,13 +503,15 @@ async function main() {
   let gameSnapshot: PetGameSnapshot | null = null;
   let gameToastTimer: number | null = null;
   let headLiftLayer: SVGGElement | null = null;
+  let lowerDropLayer: SVGGElement | null = null;
   let dailyStackLayer: SVGGElement | null = null;
   let hatLayer: SVGGElement | null = null;
+  let lettuceRefG: SVGGElement | null = null;
   let lastHatId = "";
   let lastStackLayers = -1;
 
   function ensureGameSvgLayers() {
-    if (headLiftLayer && dailyStackLayer && hatLayer) return;
+    if (headLiftLayer && lowerDropLayer && dailyStackLayer && hatLayer) return;
     const SVG_NS = "http://www.w3.org/2000/svg";
     const rootG = svg.querySelector<SVGGElement>('g[id^="root"]');
     const headG = svg.querySelector<SVGGElement>('g[id^="headG"]');
@@ -519,6 +523,21 @@ async function main() {
       rootG.insertBefore(lift, headG);
       lift.appendChild(headG);
       headLiftLayer = lift;
+    }
+    if (!lowerDropLayer) {
+      const drop = document.createElementNS(SVG_NS, "g");
+      drop.setAttribute("data-layer", "lower-drop");
+      rootG.insertBefore(drop, headLiftLayer);
+      const bottomG = svg.querySelector<SVGGElement>('g[id^="bottomG"]');
+      const lettuceG = svg.querySelector<SVGGElement>('g[id^="lettuceG"]');
+      const contactShadow = svg.querySelector<SVGElement>('[id^="contactShadow"]');
+      if (bottomG) drop.appendChild(bottomG);
+      if (lettuceG) {
+        drop.appendChild(lettuceG);
+        lettuceRefG = lettuceG;
+      }
+      if (contactShadow) drop.appendChild(contactShadow);
+      lowerDropLayer = drop;
     }
     if (!dailyStackLayer) {
       const stack = document.createElementNS(SVG_NS, "g");
@@ -569,10 +588,10 @@ async function main() {
   function dailyStackSvgMarkup(layers: number): string {
     const parts: string[] = [];
     if (layers >= 1) {
-      // Double beef patty
+      // Double patty tinted with the active collar/lettuce palette variables
       parts.push(
-        `<rect x="208" y="574" width="608" height="44" rx="22" fill="#6F3C24" stroke="#3E1E11" stroke-width="5"/>` +
-          `<path d="M244 590 Q320 604 402 588 T566 592 T774 588" fill="none" stroke="#8C5133" stroke-width="6" stroke-linecap="round" opacity="0.75"/>`
+        `<rect x="208" y="574" width="608" height="44" rx="22" fill="var(--let2, #6F3C24)" stroke="var(--letshade, #3E1E11)" stroke-width="5"/>` +
+          `<path d="M244 590 Q320 604 402 588 T566 592 T774 588" fill="none" stroke="var(--let1, #8C5133)" stroke-width="6" stroke-linecap="round" opacity="0.78"/>`
       );
     }
     if (layers >= 2) {
@@ -646,7 +665,72 @@ async function main() {
     gameBadgesEl.hidden = false;
   }
 
-  function syncGameVisualLayers() {
+  let lastGameLayersVisible: boolean | null = null;
+
+  function isFullBurgerVisualVisible(inst?: BurgerCharacterInstance | null): boolean {
+    if (currentForm !== "full") return false;
+    const activeBot = inst ?? bot;
+    if (!activeBot || activeBot.formKind !== "full") return false;
+    const stateName = activeBot.state ?? "";
+    if (stateName === "spawning") return false;
+    const stateTableForm = (
+      window as unknown as {
+        BURGER_TABLES?: { STATES?: Record<string, { form?: string }> };
+      }
+    ).BURGER_TABLES?.STATES?.[stateName]?.form;
+    if (stateTableForm && stateTableForm !== "full") return false;
+    return true;
+  }
+
+  function syncStackMorphFrame(inst?: BurgerCharacterInstance | null) {
+    if (!gameSnapshot) return;
+    const isFull = isFullBurgerVisualVisible(inst);
+    const layers = isFull ? Math.max(0, Math.min(4, gameSnapshot.daily_stack_layers || 0)) : 0;
+    if (layers <= 0) {
+      headLiftLayer?.removeAttribute("transform");
+      lowerDropLayer?.removeAttribute("transform");
+      if (dailyStackLayer) {
+        dailyStackLayer.setAttribute("opacity", "0");
+        dailyStackLayer.removeAttribute("transform");
+      }
+      return;
+    }
+
+    const lettuceG = lettuceRefG ?? svg.querySelector<SVGGElement>('g[id^="lettuceG"]');
+    if (lettuceG && !lettuceRefG) lettuceRefG = lettuceG;
+    const letTransform = lettuceG?.getAttribute("transform") || "";
+    const parsedOp = Number.parseFloat(lettuceG?.getAttribute("opacity") ?? "1");
+    const reveal = Number.isFinite(parsedOp) ? Math.max(0, Math.min(1, parsedOp)) : 1;
+
+    // Split vertical expansion: top bun lifts up while collar + bottom bun shift slightly down.
+    const headLift = -layers * 15 * reveal;
+    const lowerDrop = layers * 7 * reveal;
+    if (headLiftLayer) {
+      if (reveal > 0.001) {
+        headLiftLayer.setAttribute("transform", `translate(0 ${headLift.toFixed(2)})`);
+      } else {
+        headLiftLayer.removeAttribute("transform");
+      }
+    }
+    if (lowerDropLayer) {
+      if (reveal > 0.001) {
+        lowerDropLayer.setAttribute("transform", `translate(0 ${lowerDrop.toFixed(2)})`);
+      } else {
+        lowerDropLayer.removeAttribute("transform");
+      }
+    }
+    if (dailyStackLayer) {
+      dailyStackLayer.setAttribute("opacity", reveal.toFixed(3));
+      const stackTransform = `translate(0 ${lowerDrop.toFixed(2)}) ${letTransform}`.trim();
+      if (stackTransform) {
+        dailyStackLayer.setAttribute("transform", stackTransform);
+      } else {
+        dailyStackLayer.removeAttribute("transform");
+      }
+    }
+  }
+
+  function syncGameVisualLayers(inst?: BurgerCharacterInstance | null) {
     if (!gameSnapshot) return;
     const gamePal = gameSnapshot.equipped.palette;
     if (gamePal && gamePal !== "none") {
@@ -657,20 +741,21 @@ async function main() {
     stage.classList.toggle("is-sizzle-fever", Boolean(gameSnapshot.is_fever));
     ensureGameSvgLayers();
 
-    const isFull = currentForm === "full";
+    const isFull = isFullBurgerVisualVisible(inst);
+    lastGameLayersVisible = isFull;
     const layers = isFull ? Math.max(0, Math.min(4, gameSnapshot.daily_stack_layers || 0)) : 0;
-    if (headLiftLayer) {
-      headLiftLayer.setAttribute("transform", layers > 0 ? `translate(0 ${-layers * 22})` : "");
-    }
     if (dailyStackLayer && lastStackLayers !== layers) {
       lastStackLayers = layers;
       dailyStackLayer.innerHTML = layers > 0 ? dailyStackSvgMarkup(layers) : "";
-      dailyStackLayer.setAttribute("opacity", layers > 0 ? "1" : "0");
     }
+    syncStackMorphFrame(inst);
     const hatId = isFull ? gameSnapshot.equipped.hat || "hat_none" : "hat_none";
     if (hatLayer && lastHatId !== hatId) {
       lastHatId = hatId;
       hatLayer.innerHTML = hatSvgMarkup(hatId);
+    }
+    if (hatLayer) {
+      hatLayer.setAttribute("opacity", isFull && hatId !== "hat_none" ? "1" : "0");
     }
     renderGameBadges();
   }
@@ -787,15 +872,29 @@ async function main() {
           if (signY !== 0) shakePrevSignY = signY;
           shakeFlipTimes = shakeFlipTimes.filter((t) => now - t <= 1100);
 
-          if (shakeFlipTimes.length >= 3 && now - lastShakeTriggerAt >= 1200) {
+          if (shakeFlipTimes.length >= 3 && now - lastShakeTriggerAt >= 1800) {
             lastShakeTriggerAt = now;
-            shakeHappyUntil = now + 1800;
             shookDuringDrag = true;
             shakeFlipTimes = [];
             shakeMoodToggle = !shakeMoodToggle;
-            const mood = shakeMoodToggle ? "laughing" : "happy";
-            bot?.play(mood, { hold: 2000, force: true });
-            bot?.emote(mood === "laughing" ? "sparkle" : "heart");
+            if (shakeFinishTimer !== null) {
+              window.clearTimeout(shakeFinishTimer);
+              shakeFinishTimer = null;
+            }
+            if (shakeMoodToggle) {
+              shakeHappyUntil = now + 2400;
+              bot?.play("celebrate", { hold: 2400, force: true });
+            } else {
+              shakeHappyUntil = now + 2200;
+              bot?.play("dizzy", { hold: 2100, force: true });
+              shakeFinishTimer = window.setTimeout(() => {
+                shakeFinishTimer = null;
+                if (!bot || !petVisible) return;
+                bot.hop(0.42);
+                bot.burst?.(16, "confetti");
+                bot.fx?.sparkles?.(512, 390, { n: 6, r0: 190, r1: 310 });
+              }, 1800);
+            }
           }
 
           if (now < shakeHappyUntil && bot?.body?.dragMotion) {
@@ -808,10 +907,6 @@ async function main() {
           resetShakeState();
           bot?.setExternalDrag(false, 0, 0);
           if (hadShake) {
-            bot?.hop(0.55);
-            bot?.emote("heart");
-            bot?.play("happy", { hold: 2000, force: true });
-            void invoke("trigger_pet_toy", { toy: "poke_mood", mood: "happy" });
             void invoke("report_pet_interaction", { action: "poke" });
           }
           if (pointerState?.startedDrag) {
@@ -968,6 +1063,13 @@ async function main() {
     onFrame: (_ms, inst) => {
       if (notifyBadgeActive && inst.engine?.notify) {
         inst.engine.notify.t = 1;
+      }
+      const gameLayersVisible = isFullBurgerVisualVisible(inst);
+      if (gameLayersVisible !== lastGameLayersVisible) {
+        lastGameLayersVisible = gameLayersVisible;
+        syncGameVisualLayers(inst);
+      } else {
+        syncStackMorphFrame(inst);
       }
     },
   });

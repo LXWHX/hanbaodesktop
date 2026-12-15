@@ -1794,16 +1794,19 @@ impl WordCardsModule {
             "know" => {
                 if let Ok(Some(id)) = self.resolve_verified_target_id(&payload) {
                     self.apply_rating_and_advance(&id, Rating::Good);
+                    ctx.emit_activity(hanbao_core::ActivityEvent::WordBatchCompleted { count: 1 });
                 }
             }
             "easy" => {
                 if let Ok(Some(id)) = self.resolve_verified_target_id(&payload) {
                     self.apply_rating_and_advance(&id, Rating::Easy);
+                    ctx.emit_activity(hanbao_core::ActivityEvent::WordBatchCompleted { count: 1 });
                 }
             }
             "fuzzy" => {
                 if let Ok(Some(id)) = self.resolve_verified_target_id(&payload) {
                     self.apply_rating_and_advance(&id, Rating::Hard);
+                    ctx.emit_activity(hanbao_core::ActivityEvent::WordBatchCompleted { count: 1 });
                 }
             }
             "forgot" => {
@@ -1854,6 +1857,9 @@ impl WordCardsModule {
                     }
                     if correct {
                         self.inner.advance_to_next(Some(&target_id));
+                        ctx.emit_activity(hanbao_core::ActivityEvent::WordBatchCompleted {
+                            count: 1,
+                        });
                     }
                 }
             }
@@ -1938,6 +1944,9 @@ impl WordCardsModule {
                         }
                         if correct {
                             self.inner.advance_to_next(Some(&target_id));
+                            ctx.emit_activity(hanbao_core::ActivityEvent::WordBatchCompleted {
+                                count: 1,
+                            });
                         } else if let Ok(mut hint) = self.inner.spell_hint_count.lock() {
                             *hint = (*hint + 1).min(16);
                         }

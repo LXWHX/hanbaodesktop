@@ -965,3 +965,28 @@ pub enum AppEvent {
     },
     UpdateStatusChanged(UpdateStatusDto),
 }
+
+/// Factual domain activity events emitted by productivity modules for any
+/// downstream subscriber (e.g. `hanbao-pet-game`, analytics) with zero
+/// upstream coupling.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+pub enum ActivityEvent {
+    PomodoroCompleted {
+        duration_secs: u64,
+    },
+    WordBatchCompleted {
+        count: u32,
+    },
+    HealthCheckIn {
+        kind: String,
+    },
+    AgentTaskCompleted {
+        agent: String,
+    },
+    InputActivitySummary {
+        key_count: u32,
+        click_count: u32,
+        window_secs: u64,
+    },
+}

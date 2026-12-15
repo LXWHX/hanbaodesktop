@@ -383,3 +383,279 @@ html, body {
   box-shadow: 0 0 0 2px var(--np-accent);
   transform: scale(1.1);
 }
+
+/* ==================== Pet Game Tab ==================== */
+.ctx-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 5px 6px 2px;
+  border-bottom: 1px solid var(--np-rule);
+}
+
+.ctx-tab {
+  border: 1px solid var(--np-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--np-ink-muted);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 6px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ctx-tab.is-active {
+  background: var(--np-accent-soft);
+  border-color: var(--np-accent-border);
+  color: var(--np-accent);
+}
+
+.game-panel {
+  flex: 1;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow-y: auto;
+  font-size: 11px;
+}
+
+.game-stats-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--np-bg-card);
+  border: 1px solid var(--np-border);
+}
+
+.game-stat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+.game-lv-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--np-accent-soft);
+  border: 1px solid var(--np-accent-border);
+  color: var(--np-accent);
+  font-size: 10.5px;
+}
+
+.game-coins-pill {
+  color: #d97706;
+  font-size: 11.5px;
+}
+
+.game-rate-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--np-ink-muted);
+  line-height: 1.3;
+}
+
+.game-meter-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.game-meter-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--np-ink-muted);
+}
+
+.game-meter-label .is-fever {
+  color: #ea580c;
+  font-weight: 700;
+}
+
+.game-meter-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--np-gauge-track);
+  overflow: hidden;
+}
+
+.game-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--np-accent);
+  transition: width 220ms ease;
+}
+
+.game-meter-fill.is-sizzle {
+  background: linear-gradient(90deg, #f59e0b 0%, #ef4444 100%);
+}
+
+.game-meter-fill.is-chest {
+  background: linear-gradient(90deg, #38bdf8 0%, #6366f1 100%);
+}
+
+.game-actions-row {
+  display: flex;
+  gap: 5px;
+}
+
+.game-action-btn {
+  flex: 1;
+  border: 1px solid var(--np-accent-border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  background: var(--np-accent-soft);
+  color: var(--np-accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.game-action-btn:hover {
+  background: var(--np-accent);
+  color: var(--np-ink-on-accent);
+}
+
+.game-action-btn.is-offline {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
+.game-action-btn.is-offline:hover {
+  background: #d97706;
+  color: #fff;
+}
+
+.game-sec-title {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--np-ink-muted);
+  text-transform: uppercase;
+}
+
+.game-wardrobe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.game-item-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--np-border);
+  background: var(--np-bg-card);
+  color: var(--np-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.game-item-btn:hover {
+  border-color: var(--np-accent-border);
+}
+
+.game-item-btn.is-equipped {
+  border-color: var(--np-accent);
+  background: var(--np-accent-soft);
+  color: var(--np-accent);
+}
+
+.game-item-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  flex-shrink: 0;
+}
+
+.game-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.game-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-item-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--np-ink-muted);
+  flex-shrink: 0;
+}
+
+.game-recipe-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.game-recipe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px dashed var(--np-border);
+  font-size: 10px;
+  color: var(--np-ink-muted);
+}
+
+.game-recipe-row.is-discovered {
+  border-style: solid;
+  border-color: var(--np-accent-border);
+  background: var(--np-accent-soft);
+  color: var(--np-ink);
+  font-weight: 600;
+}
+
+.game-receipt {
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--np-bg-docbar);
+  color: var(--np-ink-docbar);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  text-align: center;
+}
+
+.game-msg-bar {
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--np-accent-soft);
+  border: 1px solid var(--np-accent-border);
+  color: var(--np-accent);
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.game-msg-bar.is-error {
+  background: var(--np-warn-soft);
+  border-color: var(--np-warn-border);
+  color: var(--np-warn);
+}

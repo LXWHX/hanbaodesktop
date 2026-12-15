@@ -1,4 +1,6 @@
+pub mod autostart;
 pub mod global_hotkey;
+pub mod input_counter;
 pub mod input_monitor;
 pub mod island_window;
 pub mod pet_window;
@@ -7,6 +9,7 @@ pub mod taskbar_window;
 pub use global_hotkey::{
     install_toggle_island_hotkey, shell_open_path, shell_reveal_path, GlobalHotkeyHandle,
 };
+pub use input_counter::InputCounterHandle;
 pub use input_monitor::{
     install_input_monitor, is_caps_lock_on, read_lock_keys, InputMonitor, InputMonitorEvent,
     InputMonitorHandle, InputState, SwitchKeys,

@@ -7549,6 +7549,10 @@ async function main() {
     void invoke("open_onboarding", { step: 2, section });
   });
 
+  if (__HANBAO_VARIANT__ === "lite") {
+    btnUndock.style.display = "none";
+  }
+
   btnUndock.addEventListener("click", () => {
     pinnedOpen = false;
     updateHeaderButtonIcons();

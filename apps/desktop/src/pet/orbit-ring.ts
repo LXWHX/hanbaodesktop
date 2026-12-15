@@ -912,7 +912,7 @@ export function createOrbitRingController(opts: {
 
   function syncVisibility() {
     const active = isActive();
-    layerEl.hidden = state.mode !== "orbit";
+    layerEl.hidden = state.mode !== "orbit" || state.menuOpen;
     layerEl.classList.toggle("is-active", active);
     layerEl.classList.toggle("is-dragging", isDragging);
     layerEl.classList.toggle("is-snap-hidden", snapHidden);

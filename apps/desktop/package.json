@@ -5,7 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:full": "tauri dev",
+    "dev:lite": "vite --mode lite",
+    "dev:tauri:lite": "tauri dev --config src-tauri/tauri.lite.conf.json -- --no-default-features --features lite",
     "build": "tsc --noEmit && vite build",
+    "build:vite:lite": "tsc --noEmit && vite build --mode lite",
+    "build:full": "tauri build",
+    "build:lite": "tauri build --config src-tauri/tauri.lite.conf.json -- --no-default-features --features lite",
     "preview": "vite preview",
     "tauri": "tauri"
   },

@@ -1,11 +1,11 @@
 use crate::state::{AppState, TrayCheckItems};
 use hanbao_core::AppEvent;
+use hanbao_platform::autostart;
 use std::io::Cursor;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::AppHandle;
-use tauri_plugin_autostart::ManagerExt;
 use tracing::warn;
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
@@ -135,9 +135,14 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let state_menu = state.clone();
     let state_click = state.clone();
 
+    #[cfg(feature = "pet-window")]
+    let tooltip = "汉堡桌宠 (Hanbao Desktop)";
+    #[cfg(not(feature = "pet-window"))]
+    let tooltip = "汉堡灵动岛 (Hanbao Lite)";
+
     TrayIconBuilder::with_id("hanbao-tray")
         .icon(icon)
-        .tooltip("汉堡桌宠 (Hanbao Desktop)")
+        .tooltip(tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -147,11 +152,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                     .lock()
                     .map(|c| c.general.autostart)
                     .unwrap_or(false);
-                let res = if enabled {
-                    app.autolaunch().enable()
-                } else {
-                    app.autolaunch().disable()
-                };
+                let res = autostart::sync(enabled);
                 if let Err(err) = res {
                     warn!("autostart toggle failed: {}", err);
                     state_menu.sync_tray_checks();

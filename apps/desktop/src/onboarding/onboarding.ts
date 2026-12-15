@@ -77,9 +77,12 @@ interface SidebarItem {
   moduleId?: string;
 }
 
+const IS_LITE_VARIANT =
+  typeof __HANBAO_VARIANT__ !== "undefined" && __HANBAO_VARIANT__ === "lite";
+
 const SYSTEM_NAV: SidebarItem[] = [
   { id: "general", label: "通用与系统", iconName: "sliders" },
-  { id: "pet", label: "汉堡吉祥物", iconName: "burger" },
+  ...(!IS_LITE_VARIANT ? [{ id: "pet", label: "汉堡吉祥物", iconName: "burger" } as SidebarItem] : []),
   { id: "island", label: "边缘灵动岛", iconName: "layout" },
   { id: "modules", label: "模块与常驻", iconName: "cpu" },
 ];
@@ -479,7 +482,7 @@ function renderWizardView() {
             <svg id="wizard-preview-bot" role="img" aria-label="汉堡预览"></svg>
           </div>
         </div>
-        <div style="display:flex;gap:8px;margin-top:8px">
+        <div style="display:${IS_LITE_VARIANT ? "none" : "flex"};gap:8px;margin-top:8px">
           <button id="btn-reset-pos" class="np-btn" style="flex:1">回到屏幕中央</button>
         </div>
       </div>
@@ -489,7 +492,7 @@ function renderWizardView() {
           <p class="sec-row-desc">桌面悬浮汉堡与灵动岛将实时同步该套主题色。</p>
         </div>
         <div class="palette-grid">${renderPaletteCardsHtml(snapshot.config.pet.palette)}</div>
-        <div class="pet-controls">
+        ${IS_LITE_VARIANT ? "" : `<div class="pet-controls">
           <div class="mini-setting">
             <div style="display:flex;justify-content:space-between;align-items:center">
               <span style="font-weight:600">桌宠尺寸</span>
@@ -508,10 +511,10 @@ function renderWizardView() {
               </select>
             </div>
           </div>
-        </div>
+        </div>`}
       </div>
     </div>
-    <div class="practice-list" style="margin-top:12px">
+    ${IS_LITE_VARIANT ? "" : `<div class="practice-list" style="margin-top:12px">
       ${[
         ["drag", "01", "自由拖动与环状常驻", "不抢当前打字焦点；可在汉堡设置中开启环状常驻与环绕快捷芯片", snapshot.onboarding_progress.dragged],
         ["poke", "02", "单击 / 双击 / 右键快捷菜单", "单击跳起、双击特技，右键汉堡可随时打开快捷菜单、玩具与设置中心", snapshot.onboarding_progress.poked],
@@ -536,14 +539,16 @@ function renderWizardView() {
         `
         )
         .join("")}
-    </div>
+    </div>`}
   `;
   bindAppearanceHandlers(p1);
   p1.querySelector("#btn-try-morph")?.addEventListener("click", () => {
     void invoke("report_pet_interaction", { action: "morph" });
     void invoke("toggle_island");
   });
-  void mountPreviewBot(p1.querySelector<SVGSVGElement>("#wizard-preview-bot"));
+  if (!IS_LITE_VARIANT) {
+    void mountPreviewBot(p1.querySelector<SVGSVGElement>("#wizard-preview-bot"));
+  }
 
   const availableMods = snapshot.modules.filter((m) => !m.manifest.coming_soon && m.manifest.id !== "input-status");
   const enabledCount = availableMods.filter((m) => m.enabled).length;
@@ -591,10 +596,10 @@ function renderWizardView() {
   p3.innerHTML = `
     <div class="sec-label" style="margin-top:0">灵动岛与交互偏好</div>
     <div class="sec-card">
-      <div class="sec-row">
+      ${IS_LITE_VARIANT ? "" : `<div class="sec-row">
         <div><div class="sec-row-title">汉堡与灵动岛同时出现</div><div class="sec-row-desc">开启后桌面汉堡与屏幕边缘灵动岛共存；关闭则拖到边缘变形</div></div>
         ${switchHtml("wiz-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
-      </div>
+      </div>`}
       <div class="sec-row">
         <div><div class="sec-row-title">极简刘海模式</div><div class="sec-row-desc">收起时仅显示精致窄条，鼠标悬停或点击即可展开</div></div>
         ${switchHtml("wiz-minimal", wizMinimal, wizMinimal ? "已开启" : "已关闭")}
@@ -612,7 +617,11 @@ function renderWizardView() {
     <div class="sec-label">启动与快捷操作</div>
     <div class="sec-card">
       <div class="sec-row">
-        <div><div class="sec-row-title">开机自启动</div><div class="sec-row-desc">登录 Windows 后自动启动汉堡桌宠</div></div>
+        <div>
+          <div class="sec-row-title">开机自启动</div>
+          <div class="sec-row-desc">登录 Windows 后自动启动汉堡桌宠</div>
+          <div id="wiz-autostart-err" class="np-mono" style="display:none;font-size:11px;color:var(--np-danger, #e5534b);margin-top:4px"></div>
+        </div>
         ${switchHtml("wiz-autostart", g.autostart, g.autostart ? "已开启" : "已关闭")}
       </div>
       <div class="sec-row">
@@ -641,9 +650,22 @@ function renderWizardView() {
       </div>
     </div>
   `;
-  p3.querySelector("#wiz-autostart")?.addEventListener("click", () => {
+  p3.querySelector("#wiz-autostart")?.addEventListener("click", async () => {
     if (!snapshot) return;
-    void invoke("set_autostart", { enabled: !snapshot.config.general.autostart });
+    const errEl = p3.querySelector("#wiz-autostart-err") as HTMLElement | null;
+    if (errEl) {
+      errEl.style.display = "none";
+      errEl.textContent = "";
+    }
+    try {
+      await invoke("set_autostart", { enabled: !snapshot.config.general.autostart });
+    } catch (err) {
+      console.error("[hanbao-onboarding] set_autostart failed:", err);
+      if (errEl) {
+        errEl.textContent = `开机自启设置失败：${err instanceof Error ? err.message : String(err)}`;
+        errEl.style.display = "block";
+      }
+    }
   });
   p3.querySelector("#wiz-coexist")?.addEventListener("click", () => {
     if (!snapshot) return;
@@ -908,13 +930,13 @@ function renderSettingsMain() {
           </div>
           ${switchHtml("set-autostart", g.autostart, g.autostart ? "已开启" : "已关闭")}
         </div>
-        <div class="sec-row">
+        ${IS_LITE_VARIANT ? "" : `<div class="sec-row">
           <div>
             <div class="sec-row-title">汉堡与灵动岛同时出现</div>
             <div class="sec-row-desc">开启：桌面汉堡与边缘灵动岛共存；关闭：拖到屏幕边缘变形为胶囊，向外拖出变回汉堡</div>
           </div>
           ${switchHtml("set-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
-        </div>
+        </div>`}
         <div class="sec-row">
           <div>
             <div class="sec-row-title">全局展开 / 收起快捷键</div>
@@ -974,8 +996,13 @@ function renderSettingsMain() {
       </div>
     `;
 
-    settingsMain.querySelector("#set-autostart")?.addEventListener("click", () => {
-      void invoke("set_autostart", { enabled: !g.autostart });
+    settingsMain.querySelector("#set-autostart")?.addEventListener("click", async () => {
+      try {
+        await invoke("set_autostart", { enabled: !g.autostart });
+      } catch (err) {
+        console.error("[hanbao-settings] set_autostart failed:", err);
+        showToast("开机自启设置失败，请检查权限或重试");
+      }
     });
     settingsMain.querySelector("#set-coexist")?.addEventListener("click", () => {
       void invoke("set_coexistence_mode", { enabled: !g.coexistence_mode });

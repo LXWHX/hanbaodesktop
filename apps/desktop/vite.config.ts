@@ -46,34 +46,51 @@ function burgerMotionPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  root: __dirname,
-  clearScreen: false,
-  server: {
-    port: 1420,
-    strictPort: true,
-    fs: {
-      allow: [__dirname, BURGER_MOTION_SRC],
+export default defineConfig(({ mode }) => {
+  const variant =
+    process.env.HANBAO_VARIANT === "lite" || mode === "lite" ? "lite" : "full";
+  const isLite = variant === "lite";
+
+  const baseInputs = {
+    island: path.resolve(__dirname, "src/island/index.html"),
+    onboarding: path.resolve(__dirname, "src/onboarding/index.html"),
+    "taskbar-battery": path.resolve(__dirname, "src/taskbar-battery/index.html"),
+  };
+
+  const fullInputs = {
+    ...baseInputs,
+    pet: path.resolve(__dirname, "src/pet/index.html"),
+    "pet-menu": path.resolve(__dirname, "src/pet-menu/index.html"),
+  };
+
+  return {
+    root: __dirname,
+    clearScreen: false,
+    define: {
+      __HANBAO_VARIANT__: JSON.stringify(variant),
     },
-  },
-  resolve: {
-    alias: {
-      "@burger-motion": BURGER_MOTION_SRC,
-    },
-  },
-  plugins: [burgerMotionPlugin()],
-  build: {
-    target: "es2022",
-    outDir: "dist",
-    emptyOutDir: true,
-    rollupOptions: {
-      input: {
-        pet: path.resolve(__dirname, "src/pet/index.html"),
-        "pet-menu": path.resolve(__dirname, "src/pet-menu/index.html"),
-        island: path.resolve(__dirname, "src/island/index.html"),
-        onboarding: path.resolve(__dirname, "src/onboarding/index.html"),
-        "taskbar-battery": path.resolve(__dirname, "src/taskbar-battery/index.html"),
+    server: {
+      port: 1420,
+      strictPort: true,
+      fs: {
+        allow: isLite ? [__dirname] : [__dirname, BURGER_MOTION_SRC],
       },
     },
-  },
+    resolve: isLite
+      ? undefined
+      : {
+          alias: {
+            "@burger-motion": BURGER_MOTION_SRC,
+          },
+        },
+    plugins: isLite ? [] : [burgerMotionPlugin()],
+    build: {
+      target: "es2022",
+      outDir: "dist",
+      emptyOutDir: true,
+      rollupOptions: {
+        input: isLite ? baseInputs : fullInputs,
+      },
+    },
+  };
 });

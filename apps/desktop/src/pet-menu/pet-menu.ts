@@ -1,26 +1,66 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { icon, type IconName } from "../shared/icons";
 import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
 import {
   PALETTES,
   type AppEvent,
   type AppSnapshot,
-  type HealthReminderPayload,
+  type ChestOpenResult,
   type PaletteId,
+  type PetGameSnapshot,
+  type PetGameToast,
   type PetIslandMode,
-  type PomodoroFocusPayload,
 } from "../shared/types";
 
 const root = document.getElementById("menu-root") as HTMLElement;
 
 let state: AppSnapshot | null = null;
+let gameSnap: PetGameSnapshot | null = null;
+let gameBanner: { text: string; isError: boolean } | null = null;
+let gameBannerTimer: number | null = null;
 let menuOpen = false;
-let menuMode: "radial" | "context" = "radial";
+let menuMode: "radial" | "context" | "game" = "radial";
+let contextTab: "control" | "game" = "control";
 let anchorX = 180;
 let anchorY = 180;
 let sectorDir = "full";
 let activeDrawer: "palette" | "toys" | null = null;
 let lastRadialKey = "";
+
+const GAME_SWATCH_COLORS: Record<string, string> = {
+  none: "linear-gradient(135deg, #FFFBEF 0%, #8CBA67 55%, #32667B 100%)",
+  lava_truffle: "linear-gradient(135deg, #18181F 0%, #FF5E3A 100%)",
+  matcha: "linear-gradient(135deg, #E2F3CE 0%, #3D9956 100%)",
+  mango_sunset: "linear-gradient(135deg, #FFE382 0%, #FF6B6B 100%)",
+  cyber: "linear-gradient(135deg, #1D2247 0%, #00F5D4 100%)",
+};
+
+function showGameBanner(text: string, isError = false) {
+  gameBanner = { text, isError };
+  if (gameBannerTimer !== null) {
+    window.clearTimeout(gameBannerTimer);
+  }
+  gameBannerTimer = window.setTimeout(() => {
+    gameBannerTimer = null;
+    gameBanner = null;
+    if (menuOpen && (menuMode === "game" || (menuMode === "context" && contextTab === "game"))) {
+      render(false, false);
+    }
+  }, 2600);
+  if (menuOpen) render(false, false);
+}
+
+async function refreshGameSnapshot() {
+  try {
+    gameSnap = await invoke<PetGameSnapshot>("pet_game_get_state");
+    if (menuOpen && (menuMode === "game" || (menuMode === "context" && contextTab === "game"))) {
+      render(false, false);
+    }
+  } catch {
+    gameSnap = null;
+  }
+}
 
 interface RadialNodeDef {
   id: string;
@@ -53,38 +93,27 @@ function getArcSpan(dir: string): { startDeg: number; endDeg: number; fullCircle
   }
 }
 
-function isModuleEnabled(id: string): boolean {
-  return Boolean(state?.modules.find((m) => m.manifest.id === id)?.enabled);
-}
-
 function computeRadialKey(): string {
   if (!state) return "";
-  const pomoEnabled = isModuleEnabled("pomodoro-focus");
-  const pomo = pomoEnabled
-    ? (state.module_data["pomodoro-focus"] as PomodoroFocusPayload | undefined)
-    : undefined;
-  const healthEnabled = isModuleEnabled("health-reminder");
-  const health = healthEnabled
-    ? (state.module_data["health-reminder"] as HealthReminderPayload | undefined)
-    : undefined;
-  const clipEnabled = isModuleEnabled("clipboard-shelf");
   return JSON.stringify([
     activeDrawer,
     activeDrawer === "palette" ? state.config.pet.palette : "",
     activeDrawer === "toys" ? Boolean(state.pet_sleep_dnd) : false,
-    pomoEnabled,
-    Boolean(pomo?.running),
-    healthEnabled,
-    Boolean(health?.water_pending),
-    Boolean(health?.sedentary_pending),
-    health?.water_remind_enabled !== false,
-    health?.sedentary_remind_enabled !== false,
-    clipEnabled,
+    gameSnap?.unopened_chests ?? 0,
+    gameSnap?.pending_offline_coins ?? 0,
   ]);
 }
 
 function buildRadialNodes(): RadialNodeDef[] {
   const nodes: RadialNodeDef[] = [
+    {
+      id: "game",
+      label: "汉堡养成",
+      iconName: "bolt",
+      onClick: () => {
+        void invoke("open_pet_menu", { mode: "game" });
+      },
+    },
     {
       id: "palette",
       label: "换装配色",
@@ -105,74 +134,53 @@ function buildRadialNodes(): RadialNodeDef[] {
         render(false, activeDrawer !== null);
       },
     },
-    {
-      id: "island",
-      label: "灵动岛",
-      iconName: "layout",
-      onClick: () => {
-        void invoke("close_pet_menu");
-        void invoke("toggle_island");
-      },
-    },
   ];
 
-  const dynamicSlots: RadialNodeDef[] = [];
-  if (isModuleEnabled("pomodoro-focus")) {
-    const pomo = state?.module_data["pomodoro-focus"] as PomodoroFocusPayload | undefined;
-    const running = Boolean(pomo?.running);
-    dynamicSlots.push({
-      id: "pomo-toggle",
-      label: running ? "暂停专注" : "开始专注",
-      iconName: running ? "pause" : "timer",
-      active: running,
+  if (gameSnap && gameSnap.unopened_chests > 0) {
+    nodes.push({
+      id: "open-chest",
+      label: `开盲盒 ×${gameSnap.unopened_chests}`,
+      iconName: "spark",
+      active: true,
       onClick: () => {
-        void invoke("pomodoro_action", { action: running ? "pause" : "start" });
-        void invoke("close_pet_menu");
+        void (async () => {
+          try {
+            const res = await invoke<ChestOpenResult>("pet_game_open_chest");
+            gameSnap = res.snapshot;
+            showGameBanner(`开箱获得：${res.item_name}`);
+          } catch (err) {
+            showGameBanner(String(err), true);
+          }
+          if (menuOpen && menuMode === "radial") {
+            render(false, false);
+          }
+        })();
       },
     });
   }
 
-  if (isModuleEnabled("health-reminder")) {
-    const health = state?.module_data["health-reminder"] as HealthReminderPayload | undefined;
-    if (health?.water_remind_enabled !== false) {
-      dynamicSlots.push({
-        id: "health-water",
-        label: "喝水 +1",
-        iconName: "droplet",
-        active: Boolean(health?.water_pending),
-        onClick: () => {
-          void invoke("health_action", { action: "drink_water" });
-          void invoke("close_pet_menu");
-        },
-      });
-    }
-    if (health?.sedentary_remind_enabled !== false) {
-      dynamicSlots.push({
-        id: "health-sedentary",
-        label: "起身活动",
-        iconName: "chair",
-        active: Boolean(health?.sedentary_pending),
-        onClick: () => {
-          void invoke("health_action", { action: "stand_up" });
-          void invoke("close_pet_menu");
-        },
-      });
-    }
-  }
-
-  if (isModuleEnabled("clipboard-shelf") && dynamicSlots.length < 4) {
-    dynamicSlots.push({
-      id: "shelf",
-      label: "暂存架",
-      iconName: "clipboard",
+  if (gameSnap && gameSnap.pending_offline_coins > 0) {
+    nodes.push({
+      id: "claim-offline",
+      label: `领收益 +${gameSnap.pending_offline_coins}`,
+      iconName: "bolt",
+      active: true,
       onClick: () => {
-        void invoke("close_pet_menu");
-        void invoke("toggle_island");
+        void (async () => {
+          try {
+            gameSnap = await invoke<PetGameSnapshot>("pet_game_claim_offline");
+          } catch (err) {
+            showGameBanner(String(err), true);
+          }
+          if (menuOpen && menuMode === "radial") {
+            render(false, false);
+          }
+        })();
       },
     });
   }
 
-  return [...nodes, ...dynamicSlots.slice(0, 4)];
+  return nodes;
 }
 
 function renderRadial(animateEntrance = false, animateDrawer = false) {
@@ -246,6 +254,16 @@ function renderRadial(animateEntrance = false, animateDrawer = false) {
       dot.addEventListener("click", (e) => {
         e.stopPropagation();
         void invoke("set_palette", { palette: pal.id as PaletteId });
+        if (gameSnap && gameSnap.equipped.palette !== "none") {
+          void invoke<PetGameSnapshot>("pet_game_equip_item", {
+            slot: "palette",
+            itemId: "none",
+          })
+            .then((snap) => {
+              gameSnap = snap;
+            })
+            .catch(() => {});
+        }
       });
       drawer.appendChild(dot);
     }
@@ -302,6 +320,157 @@ function renderRadial(animateEntrance = false, animateDrawer = false) {
   lastRadialKey = computeRadialKey();
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildGameBodyHtml(): string {
+  if (!gameSnap) {
+    return `<div class="game-panel"><div class="game-stats-card">正在载入汉堡养成数据…</div></div>`;
+  }
+  const expPct = Math.min(
+    100,
+    Math.round((gameSnap.exp / Math.max(1, gameSnap.exp_to_next)) * 100)
+  );
+  const heatPct = Math.min(100, Math.round(gameSnap.sizzle_heat));
+  const chestPct = Math.min(
+    100,
+    Math.round((gameSnap.chest_progress / Math.max(1, gameSnap.chest_target)) * 100)
+  );
+  const buffText =
+    gameSnap.active_buff_mult > 1.001 ? ` · Buff ×${gameSnap.active_buff_mult.toFixed(2)}` : "";
+
+  const actionBtns: string[] = [];
+  if (gameSnap.pending_offline_coins > 0) {
+    actionBtns.push(
+      `<button type="button" class="game-action-btn is-offline" data-game-cmd="claim_offline">🧀 领离线 +${gameSnap.pending_offline_coins}</button>`
+    );
+  }
+  if (gameSnap.unopened_chests > 0) {
+    actionBtns.push(
+      `<button type="button" class="game-action-btn" data-game-cmd="open_chest">🎁 开盲盒 ×${gameSnap.unopened_chests}</button>`
+    );
+  }
+
+  const palettesHtml = gameSnap.palettes
+    .map((p) => {
+      const swatch = GAME_SWATCH_COLORS[p.id] || GAME_SWATCH_COLORS.none;
+      const tag = p.equipped ? "已装备" : p.unlocked ? "换上" : `${p.price}币`;
+      return `<button type="button" class="game-item-btn${p.equipped ? " is-equipped" : ""}" data-game-slot="palette" data-game-id="${p.id}" data-game-unlocked="${p.unlocked}">
+        <span class="game-item-left"><span class="game-item-swatch" style="background:${swatch}"></span><span class="game-item-name">${escapeHtml(p.name)}</span></span>
+        <span class="game-item-tag">${tag}</span>
+      </button>`;
+    })
+    .join("");
+
+  const hatsHtml = gameSnap.hats
+    .map((h) => {
+      const tag = h.equipped ? "已装备" : h.unlocked ? "戴上" : `${h.price}币`;
+      return `<button type="button" class="game-item-btn${h.equipped ? " is-equipped" : ""}" data-game-slot="hat" data-game-id="${h.id}" data-game-unlocked="${h.unlocked}">
+        <span class="game-item-left"><span class="game-item-name">${escapeHtml(h.name)}</span></span>
+        <span class="game-item-tag">${tag}</span>
+      </button>`;
+    })
+    .join("");
+
+  const recipesHtml = gameSnap.recipes
+    .map(
+      (r) => `<div class="game-recipe-row${r.discovered ? " is-discovered" : ""}">
+        <span>${r.discovered ? `🍽️ ${escapeHtml(r.name)}` : "❓ 隐藏配方 · ???"}</span>
+        <span>${r.discovered ? `+${r.bonus_pct}%` : "待研发"}</span>
+      </div>`
+    )
+    .join("");
+
+  const bannerHtml = gameBanner
+    ? `<div class="game-msg-bar${gameBanner.isError ? " is-error" : ""}">${escapeHtml(gameBanner.text)}</div>`
+    : "";
+
+  return `
+    <div class="game-panel">
+      ${bannerHtml}
+      <div class="game-stats-card">
+        <div class="game-stat-top">
+          <span class="game-lv-badge">Lv.${gameSnap.level}</span>
+          <span class="game-coins-pill">🧀 ${gameSnap.cheese_coins} 币</span>
+        </div>
+        <div class="game-rate-sub">挂机 +${gameSnap.idle_coins_per_min.toFixed(2)} 币/分（等级 +${gameSnap.level_bonus_pct}% · 菜谱 +${gameSnap.recipe_bonus_pct}%${buffText}）</div>
+        <div class="game-meter-row">
+          <div class="game-meter-label"><span>EXP</span><span>${gameSnap.exp}/${gameSnap.exp_to_next}</span></div>
+          <div class="game-meter-track"><div class="game-meter-fill" style="width:${expPct}%"></div></div>
+        </div>
+        <div class="game-meter-row">
+          <div class="game-meter-label"><span>滋滋热度</span><span class="${gameSnap.is_fever ? "is-fever" : ""}">${gameSnap.is_fever ? `FEVER ×1.5 · ${gameSnap.fever_remaining_secs}s` : `${heatPct}%`}</span></div>
+          <div class="game-meter-track"><div class="game-meter-fill is-sizzle" style="width:${heatPct}%"></div></div>
+        </div>
+        <div class="game-meter-row">
+          <div class="game-meter-label"><span>阶梯盲盒</span><span>${Math.floor(gameSnap.chest_progress)}/${gameSnap.chest_target}</span></div>
+          <div class="game-meter-track"><div class="game-meter-fill is-chest" style="width:${chestPct}%"></div></div>
+        </div>
+        ${actionBtns.length > 0 ? `<div class="game-actions-row">${actionBtns.join("")}</div>` : ""}
+      </div>
+      <div class="game-sec-title">限定皮肤配色（不选则随系统配色）</div>
+      <div class="game-wardrobe-grid">${palettesHtml}</div>
+      <div class="game-sec-title">头饰槽位</div>
+      <div class="game-wardrobe-grid">${hatsHtml}</div>
+      <div class="game-sec-title">隐藏菜谱 (${gameSnap.discovered_recipes.length}/${gameSnap.recipes.length})</div>
+      <div class="game-recipe-list">${recipesHtml}</div>
+      <div class="game-receipt">🧾 今日小票 · 敲击 ${gameSnap.daily_receipt.today_taps} · 叠层 ${gameSnap.daily_receipt.daily_stack_layers}/4 · 最高 ${gameSnap.daily_receipt.max_daily_stack} 层</div>
+    </div>
+  `;
+}
+
+function wireGamePanelEvents(panel: HTMLElement) {
+  panel.querySelectorAll<HTMLButtonElement>("[data-game-cmd]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cmd = btn.dataset.gameCmd;
+      try {
+        if (cmd === "claim_offline") {
+          gameSnap = await invoke<PetGameSnapshot>("pet_game_claim_offline");
+          showGameBanner("已领取离线挂机芝士币！");
+        } else if (cmd === "open_chest") {
+          const res = await invoke<ChestOpenResult>("pet_game_open_chest");
+          gameSnap = res.snapshot;
+          showGameBanner(`开箱获得：${res.item_name}`);
+        }
+      } catch (err) {
+        showGameBanner(String(err), true);
+      }
+    });
+  });
+
+  panel.querySelectorAll<HTMLButtonElement>("[data-game-slot]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const slot = btn.dataset.gameSlot;
+      const itemId = btn.dataset.gameId;
+      const unlocked = btn.dataset.gameUnlocked === "true";
+      if (!slot || !itemId) return;
+      try {
+        if (unlocked) {
+          gameSnap = await invoke<PetGameSnapshot>("pet_game_equip_item", {
+            slot,
+            itemId,
+          });
+        } else {
+          await invoke<PetGameSnapshot>("pet_game_unlock_item", { slot, itemId });
+          gameSnap = await invoke<PetGameSnapshot>("pet_game_equip_item", {
+            slot,
+            itemId,
+          });
+          showGameBanner("解锁并已装备！");
+        }
+        render(false, false);
+      } catch (err) {
+        showGameBanner(String(err), true);
+      }
+    });
+  });
+}
+
 function renderContext(animateEntrance = false) {
   const cfg = state?.config;
   const coexist = Boolean(cfg?.general.coexistence_mode);
@@ -314,6 +483,9 @@ function renderContext(animateEntrance = false) {
   const hideCap = Boolean(cfg?.general.hide_from_capture);
   const islandActionLabel =
     state?.docked || coexist ? "展开 / 收起灵动岛" : "停靠为边缘灵动岛";
+  const showGameTab = Boolean(gameSnap);
+  const activeTab: "control" | "game" =
+    menuMode === "game" ? "game" : showGameTab ? contextTab : "control";
 
   const panel = document.createElement("div");
   panel.className = animateEntrance ? "ctx-panel is-entering" : "ctx-panel";
@@ -332,11 +504,14 @@ function renderContext(animateEntrance = false) {
       `<button type="button" class="ctx-pal-dot${pal.id === currentPal ? " is-current" : ""}" data-ctx-palette="${pal.id}" title="${pal.name}" style="background:linear-gradient(135deg, ${pal.bun} 0%, ${pal.lettuce} 55%, ${pal.accent} 100%)"></button>`
   ).join("");
 
-  panel.innerHTML = `
-    <div class="ctx-head">
-      <span class="ctx-head-accent"><span class="ctx-head-dot"></span>HANBAO // CMD</span>
-      <span>${currentPal.toUpperCase()}</span>
-    </div>
+  const tabsHtml = showGameTab
+    ? `<div class="ctx-tabs">
+        <button type="button" class="ctx-tab${activeTab === "control" ? " is-active" : ""}" data-ctx-tab="control">控制台</button>
+        <button type="button" class="ctx-tab${activeTab === "game" ? " is-active" : ""}" data-ctx-tab="game">汉堡养成${gameSnap && gameSnap.unopened_chests > 0 ? ` (${gameSnap.unopened_chests})` : ""}</button>
+      </div>`
+    : "";
+
+  const controlBodyHtml = `
     <div class="ctx-body">
       <button class="ctx-item" data-cmd="toggle_island">
         <span class="ctx-left">${icon("layout", 14)}<span>${islandActionLabel}</span></span>
@@ -386,6 +561,32 @@ function renderContext(animateEntrance = false) {
     </div>
   `;
 
+  panel.innerHTML = `
+    <div class="ctx-head">
+      <span class="ctx-head-accent"><span class="ctx-head-dot"></span>HANBAO // ${activeTab === "game" ? "BAKERY" : "CMD"}</span>
+      <span>${activeTab === "game" && gameSnap ? `LV.${gameSnap.level}` : currentPal.toUpperCase()}</span>
+    </div>
+    ${tabsHtml}
+    ${activeTab === "game" ? buildGameBodyHtml() : controlBodyHtml}
+  `;
+
+  panel.querySelectorAll<HTMLButtonElement>("[data-ctx-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.ctxTab === "game" ? "game" : "control";
+      contextTab = next;
+      if (menuMode === "game" && next === "control") {
+        menuMode = "context";
+      }
+      render(false, false);
+    });
+  });
+
+  if (activeTab === "game") {
+    wireGamePanelEvents(panel);
+    root.replaceChildren(panel);
+    return;
+  }
+
   panel.querySelectorAll<HTMLButtonElement>("[data-size]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const sz = Number(btn.dataset.size || "220");
@@ -406,6 +607,16 @@ function renderContext(animateEntrance = false) {
       const pal = btn.dataset.ctxPalette as PaletteId;
       if (!pal) return;
       void invoke("set_palette", { palette: pal });
+      if (gameSnap && gameSnap.equipped.palette !== "none") {
+        void invoke<PetGameSnapshot>("pet_game_equip_item", {
+          slot: "palette",
+          itemId: "none",
+        })
+          .then((snap) => {
+            gameSnap = snap;
+          })
+          .catch(() => {});
+      }
     });
   });
 
@@ -456,8 +667,8 @@ function renderContext(animateEntrance = false) {
 }
 
 function render(animateEntrance = false, animateDrawer = false) {
-  root.dataset.mode = menuMode;
-  if (menuMode === "context") {
+  root.dataset.mode = menuMode === "game" ? "context" : menuMode;
+  if (menuMode === "context" || menuMode === "game") {
     renderContext(animateEntrance);
   } else {
     renderRadial(animateEntrance, animateDrawer);
@@ -470,11 +681,22 @@ function handleEvent(ev: AppEvent) {
     case "pet_menu_state_changed":
       if (ev.payload.open) {
         menuOpen = true;
-        menuMode = ev.payload.mode === "context" ? "context" : "radial";
+        menuMode =
+          ev.payload.mode === "game"
+            ? "game"
+            : ev.payload.mode === "context"
+              ? "context"
+              : "radial";
+        if (menuMode === "game") {
+          contextTab = "game";
+        } else if (menuMode === "context") {
+          contextTab = "control";
+        }
         anchorX = ev.payload.anchor_x;
         anchorY = ev.payload.anchor_y;
         sectorDir = ev.payload.sector_dir || "full";
         activeDrawer = null;
+        void refreshGameSnapshot();
         render(true, false);
       } else {
         menuOpen = false;
@@ -493,24 +715,12 @@ function handleEvent(ev: AppEvent) {
       break;
     case "module_data_updated":
       state.module_data[ev.payload.module_id] = ev.payload.payload;
-      if (
-        menuOpen &&
-        menuMode === "radial" &&
-        (ev.payload.module_id === "pomodoro-focus" ||
-          ev.payload.module_id === "health-reminder") &&
-        computeRadialKey() !== lastRadialKey
-      ) {
-        render(false, false);
-      }
       break;
     case "module_state_changed": {
       const m = state.modules.find((x) => x.manifest.id === ev.payload.module_id);
       if (m) {
         m.enabled = ev.payload.enabled;
         m.running = ev.payload.running;
-      }
-      if (menuOpen && menuMode === "radial" && computeRadialKey() !== lastRadialKey) {
-        render(false, false);
       }
       break;
     }
@@ -553,6 +763,23 @@ async function main() {
   };
   state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
   applyBurgerTheme(state.config.pet.palette);
+  await refreshGameSnapshot();
+  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+    gameSnap = ev.payload;
+    if (
+      menuOpen &&
+      (menuMode === "game" ||
+        (menuMode === "context" && contextTab === "game") ||
+        (menuMode === "radial" && computeRadialKey() !== lastRadialKey))
+    ) {
+      render(false, false);
+    }
+  });
+  void listen<PetGameToast>("pet-game:toast", (ev) => {
+    if (ev.payload.kind === "recipe_discovered" || ev.payload.kind === "level_up") {
+      showGameBanner(`${ev.payload.title} · ${ev.payload.detail}`);
+    }
+  });
   render(false, false);
   if (pendingEvents.length > 0) {
     const queued = pendingEvents.splice(0, pendingEvents.length);

@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { loadBurgerRuntime, type BurgerCharacterInstance } from "../shared/burger-loader";
 import { icon } from "../shared/icons";
 import { applyBurgerTheme, subscribeUiTheme } from "../shared/theme";
@@ -7,10 +8,13 @@ import type {
   AiAgentHudPayload,
   AppEvent,
   AppSnapshot,
+  ChestOpenResult,
   HealthReminderPayload,
   PaletteId,
   PetConfig,
   PetForm,
+  PetGameSnapshot,
+  PetGameToast,
   PetIslandMode,
   PomodoroFocusPayload,
   WirelessBatteryPayload,
@@ -123,6 +127,8 @@ async function main() {
   const svg = document.getElementById("bot") as unknown as SVGSVGElement;
   const stage = document.getElementById("stage") as HTMLElement;
   const bubbleStackEl = document.getElementById("pet-bubble-stack") as HTMLElement;
+  const gameBadgesEl = document.getElementById("pet-game-badges") as HTMLElement;
+  const gameToastEl = document.getElementById("pet-game-toast") as HTMLElement;
   const orbitLayerEl = document.getElementById("orbit-layer") as HTMLElement;
   const orbitTrackSvgEl = document.getElementById("orbit-track-svg") as unknown as SVGSVGElement;
   const orbitUnitsEl = document.getElementById("orbit-units") as HTMLElement;
@@ -450,6 +456,7 @@ async function main() {
     currentForm = form;
     markActive();
     orbitRing.setForm(form);
+    syncGameVisualLayers();
     if (!bot) return;
     if (form === "dot") {
       stage.classList.add("is-snap-preview");
@@ -474,15 +481,240 @@ async function main() {
     }
   }
 
-  function applyPalette(palette: PaletteId) {
+  function applyPalette(palette: PaletteId, clearSpecialty = false) {
     markActive();
     applyBurgerTheme(palette);
     bot?.setPalette(palette);
+    if (clearSpecialty && gameSnapshot && gameSnapshot.equipped.palette !== "none") {
+      delete stage.dataset.palette;
+      void invoke<PetGameSnapshot>("pet_game_equip_item", {
+        slot: "palette",
+        itemId: "none",
+      })
+        .then((snap) => {
+          gameSnapshot = snap;
+        })
+        .catch(() => {});
+    }
   }
+
+  let gameSnapshot: PetGameSnapshot | null = null;
+  let gameToastTimer: number | null = null;
+  let headLiftLayer: SVGGElement | null = null;
+  let dailyStackLayer: SVGGElement | null = null;
+  let hatLayer: SVGGElement | null = null;
+  let lastHatId = "";
+  let lastStackLayers = -1;
+
+  function ensureGameSvgLayers() {
+    if (headLiftLayer && dailyStackLayer && hatLayer) return;
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const rootG = svg.querySelector<SVGGElement>('g[id^="root"]');
+    const headG = svg.querySelector<SVGGElement>('g[id^="headG"]');
+    if (!rootG || !headG) return;
+
+    if (!headLiftLayer) {
+      const lift = document.createElementNS(SVG_NS, "g");
+      lift.setAttribute("data-layer", "head-lift");
+      rootG.insertBefore(lift, headG);
+      lift.appendChild(headG);
+      headLiftLayer = lift;
+    }
+    if (!dailyStackLayer) {
+      const stack = document.createElementNS(SVG_NS, "g");
+      stack.setAttribute("data-layer", "daily-stack");
+      rootG.insertBefore(stack, headLiftLayer);
+      dailyStackLayer = stack;
+    }
+    if (!hatLayer) {
+      const hat = document.createElementNS(SVG_NS, "g");
+      hat.setAttribute("data-layer", "hat");
+      headG.appendChild(hat);
+      hatLayer = hat;
+    }
+  }
+
+  function hatSvgMarkup(hatId: string): string {
+    switch (hatId) {
+      case "hat_chef":
+        return `
+          <g transform="translate(512 246)">
+            <path d="M-86 14 C-112 -18 -102 -64 -62 -68 C-46 -98 46 -98 62 -68 C102 -64 112 -18 86 14 Z" fill="#FFFDF6" stroke="#2D3748" stroke-width="6" stroke-linejoin="round"/>
+            <rect x="-76" y="6" width="152" height="28" rx="8" fill="#F4EFE2" stroke="#2D3748" stroke-width="6"/>
+            <line x1="-26" y1="-44" x2="-22" y2="-4" stroke="#D5CDBB" stroke-width="5" stroke-linecap="round"/>
+            <line x1="26" y1="-44" x2="22" y2="-4" stroke="#D5CDBB" stroke-width="5" stroke-linecap="round"/>
+          </g>`;
+      case "hat_crown":
+        return `
+          <g transform="translate(512 242)">
+            <path d="M-74 22 L-84 -42 L-36 -8 L0 -58 L36 -8 L84 -42 L74 22 Z" fill="#F6C445" stroke="#5A3909" stroke-width="6" stroke-linejoin="round"/>
+            <rect x="-76" y="14" width="152" height="18" rx="7" fill="#E39D1E" stroke="#5A3909" stroke-width="6"/>
+            <circle cx="0" cy="-16" r="9" fill="#EF4444" stroke="#5A3909" stroke-width="4"/>
+            <circle cx="-46" cy="0" r="7" fill="#38BDF8" stroke="#5A3909" stroke-width="3.5"/>
+            <circle cx="46" cy="0" r="7" fill="#38BDF8" stroke="#5A3909" stroke-width="3.5"/>
+          </g>`;
+      case "hat_headphones":
+        return `
+          <g>
+            <path d="M188 476 C188 188 836 188 836 476" fill="none" stroke="#1E293B" stroke-width="24" stroke-linecap="round"/>
+            <path d="M214 456 C214 212 810 212 810 456" fill="none" stroke="#38BDF8" stroke-width="7" stroke-linecap="round" opacity="0.85"/>
+            <rect x="148" y="438" width="52" height="104" rx="24" fill="#1E293B" stroke="#38BDF8" stroke-width="6"/>
+            <rect x="824" y="438" width="52" height="104" rx="24" fill="#1E293B" stroke="#38BDF8" stroke-width="6"/>
+          </g>`;
+      default:
+        return "";
+    }
+  }
+
+  function dailyStackSvgMarkup(layers: number): string {
+    const parts: string[] = [];
+    if (layers >= 1) {
+      // Double beef patty
+      parts.push(
+        `<rect x="208" y="574" width="608" height="44" rx="22" fill="#6F3C24" stroke="#3E1E11" stroke-width="5"/>` +
+          `<path d="M244 590 Q320 604 402 588 T566 592 T774 588" fill="none" stroke="#8C5133" stroke-width="6" stroke-linecap="round" opacity="0.75"/>`
+      );
+    }
+    if (layers >= 2) {
+      // Sunny-side fried egg
+      parts.push(
+        `<path d="M236 556 C236 534 334 528 450 536 C560 544 686 526 786 552 C806 558 790 578 754 578 C640 578 360 582 264 576 C240 574 236 566 236 556 Z" fill="#FFFDF7" stroke="#D9C7A3" stroke-width="4"/>` +
+          `<ellipse cx="628" cy="548" rx="46" ry="20" fill="#F59E0B" stroke="#D97706" stroke-width="4"/>`
+      );
+    }
+    if (layers >= 3) {
+      // Crispy bacon strip
+      parts.push(
+        `<path d="M216 522 C302 504 378 542 478 520 C578 498 666 538 806 516 L806 538 C666 558 578 520 478 542 C378 564 302 526 216 544 Z" fill="#B91C1C" stroke="#7F1D1D" stroke-width="4"/>` +
+          `<path d="M236 530 C316 514 388 548 482 528 C578 508 664 542 786 524" fill="none" stroke="#FCA5A5" stroke-width="5" stroke-linecap="round" opacity="0.8"/>`
+      );
+    }
+    if (layers >= 4) {
+      // Golden onion rings
+      parts.push(
+        `<ellipse cx="366" cy="496" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
+          `<ellipse cx="366" cy="496" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>` +
+          `<ellipse cx="648" cy="494" rx="108" ry="20" fill="none" stroke="#FBBF24" stroke-width="18"/>` +
+          `<ellipse cx="648" cy="494" rx="108" ry="20" fill="none" stroke="#B45309" stroke-width="4"/>`
+      );
+    }
+    return parts.join("");
+  }
+
+  function showGameToast(title: string, detail?: string) {
+    const text = detail ? `${title} · ${detail}` : title;
+    gameToastEl.textContent = text;
+    gameToastEl.hidden = false;
+    gameToastEl.classList.add("is-visible");
+    if (gameToastTimer !== null) {
+      window.clearTimeout(gameToastTimer);
+    }
+    gameToastTimer = window.setTimeout(() => {
+      gameToastTimer = null;
+      gameToastEl.classList.remove("is-visible");
+      window.setTimeout(() => {
+        if (!gameToastEl.classList.contains("is-visible")) {
+          gameToastEl.hidden = true;
+        }
+      }, 220);
+    }, 2500);
+  }
+
+  function renderGameBadges() {
+    if (!gameSnapshot || !petVisible || isPetSuppressedByDock() || menuOpen) {
+      gameBadgesEl.hidden = true;
+      gameBadgesEl.innerHTML = "";
+      return;
+    }
+    const items: string[] = [];
+    if (gameSnapshot.pending_offline_coins > 0) {
+      items.push(
+        `<button type="button" class="pet-game-badge" data-game-action="claim_offline" title="点击一键领取离线挂机收益">🧀 +${gameSnapshot.pending_offline_coins}</button>`
+      );
+    }
+    if (gameSnapshot.unopened_chests > 0) {
+      items.push(
+        `<button type="button" class="pet-game-badge is-chest" data-game-action="open_chest" title="点击开启汉堡盲盒">🎁 ×${gameSnapshot.unopened_chests}</button>`
+      );
+    }
+    if (items.length === 0) {
+      gameBadgesEl.hidden = true;
+      gameBadgesEl.innerHTML = "";
+      return;
+    }
+    gameBadgesEl.innerHTML = items.join("");
+    gameBadgesEl.hidden = false;
+  }
+
+  function syncGameVisualLayers() {
+    if (!gameSnapshot) return;
+    const gamePal = gameSnapshot.equipped.palette;
+    if (gamePal && gamePal !== "none") {
+      stage.dataset.palette = gamePal;
+    } else {
+      delete stage.dataset.palette;
+    }
+    stage.classList.toggle("is-sizzle-fever", Boolean(gameSnapshot.is_fever));
+    ensureGameSvgLayers();
+
+    const isFull = currentForm === "full";
+    const layers = isFull ? Math.max(0, Math.min(4, gameSnapshot.daily_stack_layers || 0)) : 0;
+    if (headLiftLayer) {
+      headLiftLayer.setAttribute("transform", layers > 0 ? `translate(0 ${-layers * 22})` : "");
+    }
+    if (dailyStackLayer && lastStackLayers !== layers) {
+      lastStackLayers = layers;
+      dailyStackLayer.innerHTML = layers > 0 ? dailyStackSvgMarkup(layers) : "";
+      dailyStackLayer.setAttribute("opacity", layers > 0 ? "1" : "0");
+    }
+    const hatId = isFull ? gameSnapshot.equipped.hat || "hat_none" : "hat_none";
+    if (hatLayer && lastHatId !== hatId) {
+      lastHatId = hatId;
+      hatLayer.innerHTML = hatSvgMarkup(hatId);
+    }
+    renderGameBadges();
+  }
+
+  function applyGameSnapshot(snap: PetGameSnapshot) {
+    gameSnapshot = snap;
+    syncGameVisualLayers();
+  }
+
+  gameBadgesEl.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+  });
+  gameBadgesEl.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-game-action]");
+    if (!btn) return;
+    markActive();
+    const action = btn.dataset.gameAction;
+    if (action === "claim_offline") {
+      try {
+        const snap = await invoke<PetGameSnapshot>("pet_game_claim_offline");
+        applyGameSnapshot(snap);
+        bot?.hop(0.45);
+        bot?.emote("heart");
+      } catch (err) {
+        console.warn("[hanbao-pet] claim offline failed:", err);
+      }
+    } else if (action === "open_chest") {
+      try {
+        const res = await invoke<ChestOpenResult>("pet_game_open_chest");
+        applyGameSnapshot(res.snapshot);
+        bot?.hop(0.55);
+        bot?.burst?.(14, "confetti");
+        showGameToast("盲盒开启！", res.item_name);
+      } catch (err) {
+        console.warn("[hanbao-pet] open chest failed:", err);
+      }
+    }
+  });
 
   function updatePauseState() {
     bot?.setPaused(!petVisible || isPetSuppressedByDock() || document.hidden);
     renderAmbientBubble();
+    renderGameBadges();
     orbitRing.updateState({
       mode: petIslandMode,
       tunnelModules: orbitTunnelModules,
@@ -589,7 +821,7 @@ async function main() {
         break;
       }
       case "pet_palette_changed":
-        applyPalette(ev.payload.palette);
+        applyPalette(ev.payload.palette, true);
         break;
       case "pet_visibility_changed":
         petVisible = ev.payload.visible;
@@ -746,6 +978,32 @@ async function main() {
   } else if (currentForm !== "full") {
     applyForm(currentForm);
   }
+
+  ensureGameSvgLayers();
+
+  void (async () => {
+    try {
+      const snap = await invoke<PetGameSnapshot>("pet_game_get_state");
+      applyGameSnapshot(snap);
+    } catch {
+      // pet-game feature disabled or unavailable
+    }
+  })();
+
+  void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+    applyGameSnapshot(ev.payload);
+  });
+
+  void listen<PetGameToast>("pet-game:toast", (ev) => {
+    showGameToast(ev.payload.title, ev.payload.detail);
+    if (ev.payload.kind === "level_up" || ev.payload.kind === "recipe_discovered") {
+      bot?.hop(0.5);
+      bot?.burst?.(12, "confetti");
+    } else if (ev.payload.kind === "agent_cheer") {
+      bot?.emote("sparkle");
+      bot?.hop(0.35);
+    }
+  });
 
   let ambientFxTimer: number | null = null;
   function triggerAmbientParticleShow() {

@@ -51,15 +51,26 @@ pub struct ChannelBus {
     seq: AtomicU64,
     channels: Mutex<HashMap<String, Channel<AppEventEnvelope>>>,
     inner_state: Mutex<Option<Arc<AppState>>>,
+    activity_tx: tokio::sync::broadcast::Sender<hanbao_core::ActivityEvent>,
 }
 
 impl ChannelBus {
     pub fn new() -> Self {
+        let (activity_tx, _) = tokio::sync::broadcast::channel(128);
         Self {
             seq: AtomicU64::new(1),
             channels: Mutex::new(HashMap::new()),
             inner_state: Mutex::new(None),
+            activity_tx,
         }
+    }
+
+    pub fn subscribe_activity(&self) -> tokio::sync::broadcast::Receiver<hanbao_core::ActivityEvent> {
+        self.activity_tx.subscribe()
+    }
+
+    pub fn emit_activity(&self, event: hanbao_core::ActivityEvent) {
+        let _ = self.activity_tx.send(event);
     }
 
     pub fn attach_state(&self, state: Arc<AppState>) {
@@ -119,6 +130,10 @@ impl ChannelBus {
 impl ModuleEventSink for ChannelBus {
     fn emit(&self, event: AppEvent) {
         self.broadcast(event);
+    }
+
+    fn emit_activity(&self, event: hanbao_core::ActivityEvent) {
+        let _ = self.activity_tx.send(event);
     }
 }
 
@@ -208,8 +223,10 @@ impl AppState {
         config: AppConfig,
         runtime: AppRuntimeState,
     ) -> Arc<Self> {
-        let pet_visible = runtime.pet_visible;
-        let docked = runtime.docked;
+        #[cfg(feature = "pet-window")]
+        let (pet_visible, docked) = (runtime.pet_visible, runtime.docked);
+        #[cfg(not(feature = "pet-window"))]
+        let (pet_visible, docked) = (false, true);
         let dock_edge = runtime.dock_edge;
         let dock_ratio = runtime.dock_ratio;
         let last_island_page = runtime.last_island_page.clone();
@@ -1248,9 +1265,15 @@ impl AppState {
         let pcy = pt + ph / 2;
 
         let margin = (10.0 * scale).round() as i32;
-        let (mw, mh, mx, my, sector_dir) = if mode == "context" {
-            let lw = 228.0;
-            let lh = if self.is_orbit_mode() { 372.0 } else { 342.0 };
+        let (mw, mh, mx, my, sector_dir) = if mode == "context" || mode == "game" {
+            let (lw, lh) = if mode == "game" {
+                (292.0, 456.0)
+            } else if cfg!(feature = "pet-game") {
+                (276.0, 430.0)
+            } else {
+                let lh = if self.is_orbit_mode() { 372.0 } else { 342.0 };
+                (228.0, lh)
+            };
             let mw = (lw * scale).round() as i32;
             let mh = (lh * scale).round() as i32;
             let gap = (8.0 * scale).round() as i32;

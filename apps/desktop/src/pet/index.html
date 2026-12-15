@@ -553,6 +553,197 @@
       transform-origin: 0 0;
       transform: scale(2.7);
     }
+
+    /* ==================== Pet Game MVP Visuals ==================== */
+    /* Only unlocked specialty game skins override the base burger-motion palette. */
+    #stage[data-palette="lava_truffle"] #bot {
+      --bun1: #18181F !important;
+      --bun2: #0E0E14 !important;
+      --bunshade: #07070B !important;
+      --bunlow: #0A0A0F !important;
+      --let1: #FF5E3A !important;
+      --let2: #D93025 !important;
+      --letshade: #991B1B !important;
+      --blush: #FF8A65 !important;
+      --ink: #FFB84D !important;
+      --eye-ink: #FFB84D !important;
+      --hl: 0.20 !important;
+    }
+
+    #stage[data-palette="matcha"] #bot {
+      --bun1: #E2F3CE !important;
+      --bun2: #BFE09A !important;
+      --bunshade: #98C270 !important;
+      --bunlow: #ABD185 !important;
+      --let1: #3D9956 !important;
+      --let2: #246E3C !important;
+      --letshade: #184D2A !important;
+      --blush: #F29CA8 !important;
+      --ink: #1F5632 !important;
+      --eye-ink: #1F5632 !important;
+      --hl: 0.34 !important;
+    }
+
+    #stage[data-palette="mango_sunset"] #bot {
+      --bun1: #FFE382 !important;
+      --bun2: #FFB830 !important;
+      --bunshade: #E08E16 !important;
+      --bunlow: #EEA322 !important;
+      --let1: #FF6B6B !important;
+      --let2: #E03E52 !important;
+      --letshade: #AD2238 !important;
+      --blush: #FF9472 !important;
+      --ink: #8C2D19 !important;
+      --eye-ink: #8C2D19 !important;
+      --hl: 0.38 !important;
+    }
+
+    #stage[data-palette="cyber"] #bot {
+      --bun1: #1D2247 !important;
+      --bun2: #11142E !important;
+      --bunshade: #090B1C !important;
+      --bunlow: #0D1025 !important;
+      --let1: #00F5D4 !important;
+      --let2: #00BBF9 !important;
+      --letshade: #0081B4 !important;
+      --blush: #FF3CAC !important;
+      --ink: #6FFFE9 !important;
+      --eye-ink: #6FFFE9 !important;
+      --hl: 0.24 !important;
+    }
+
+    #bot [data-layer="head-lift"] {
+      transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .sizzle-fx {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 12;
+      opacity: 0;
+      transition: opacity 260ms ease;
+    }
+
+    #stage.is-sizzle-fever .sizzle-fx {
+      opacity: 1;
+    }
+
+    .sizzle-wisp {
+      position: absolute;
+      bottom: 42%;
+      width: 14px;
+      height: 14px;
+      opacity: 0;
+      will-change: transform, opacity;
+    }
+
+    .sizzle-wisp.is-w1 {
+      left: 22%;
+    }
+    .sizzle-wisp.is-w2 {
+      left: 50%;
+    }
+    .sizzle-wisp.is-w3 {
+      left: 76%;
+    }
+
+    #stage.is-sizzle-fever .sizzle-wisp.is-w1 {
+      animation: sizzleRise 1.6s ease-out infinite;
+    }
+    #stage.is-sizzle-fever .sizzle-wisp.is-w2 {
+      animation: sizzleRise 1.85s ease-out 0.45s infinite;
+    }
+    #stage.is-sizzle-fever .sizzle-wisp.is-w3 {
+      animation: sizzleRise 1.5s ease-out 0.9s infinite;
+    }
+
+    @keyframes sizzleRise {
+      0% {
+        opacity: 0;
+        transform: translate3d(0, 6px, 0) scale(0.7);
+      }
+      30% {
+        opacity: 0.92;
+      }
+      100% {
+        opacity: 0;
+        transform: translate3d(6px, -46px, 0) scale(1.18);
+      }
+    }
+
+    .pet-game-badges {
+      position: fixed;
+      top: 8px;
+      right: 8px;
+      z-index: 24;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      pointer-events: none;
+    }
+
+    .pet-game-badges[hidden] {
+      display: none !important;
+    }
+
+    .pet-game-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(245, 158, 11, 0.72);
+      background: var(--np-island-bg);
+      color: var(--np-ink);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      cursor: pointer;
+      pointer-events: auto;
+      backdrop-filter: blur(8px);
+      transition: transform 140ms ease, border-color 140ms ease;
+    }
+
+    .pet-game-badge:hover {
+      transform: translateY(-1px) scale(1.04);
+      border-color: #f59e0b;
+    }
+
+    .pet-game-badge.is-chest {
+      border-color: var(--np-accent-border);
+    }
+
+    .pet-game-toast {
+      position: fixed;
+      bottom: 8px;
+      left: 50%;
+      transform: translateX(-50%) translateY(6px);
+      z-index: 26;
+      max-width: calc(100% - 16px);
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--np-island-bg);
+      color: var(--np-ink);
+      border: 1px solid var(--np-accent-border);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 200ms ease, transform 200ms ease;
+    }
+
+    .pet-game-toast.is-visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
   </style>
 </head>
 <body>
@@ -566,6 +757,19 @@
       <button id="orbit-tunnel" class="orbit-tunnel" type="button" title="点击展开灵动岛"></button>
     </div>
     <div id="pet-bubble-stack" class="pet-bubble-stack" hidden></div>
+    <div id="pet-game-badges" class="pet-game-badges" hidden></div>
+    <div class="sizzle-fx" aria-hidden="true">
+      <svg class="sizzle-wisp is-w1" viewBox="0 0 24 24">
+        <path d="M12 2L14.2 8.8L21 11L14.2 13.2L12 20L9.8 13.2L3 11L9.8 8.8Z" fill="#FFB347"/>
+      </svg>
+      <svg class="sizzle-wisp is-w2" viewBox="0 0 24 24">
+        <path d="M12 20C9 16 14 13 11 8C9 5 12 3 13 2" fill="none" stroke="#FFF4DE" stroke-width="2.6" stroke-linecap="round"/>
+      </svg>
+      <svg class="sizzle-wisp is-w3" viewBox="0 0 24 24">
+        <path d="M12 3L13.8 9.2L20 11L13.8 12.8L12 19L10.2 12.8L4 11L10.2 9.2Z" fill="#FF7A59"/>
+      </svg>
+    </div>
+    <div id="pet-game-toast" class="pet-game-toast" hidden></div>
     <svg id="bot" role="img" aria-label="汉堡桌宠"></svg>
   </div>
   <script type="module" src="./burger-host.ts"></script>

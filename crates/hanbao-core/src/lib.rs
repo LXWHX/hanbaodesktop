@@ -11,7 +11,8 @@ pub use config::{
     CONFIG_SCHEMA_VERSION, STATE_SCHEMA_VERSION,
 };
 pub use events::{
-    AgentApprovalDto, AgentIntegrationStatusDto, AgentKind, AgentPhase, AgentSessionDto,
+    ActivityEvent, AgentApprovalDto, AgentIntegrationStatusDto, AgentKind, AgentPhase,
+    AgentSessionDto,
     AgentToolEventDto, AiAgentHudPayload, AiQuotaAccountDto, AiQuotaAmountDto,
     AiQuotaAntigravityDto, AiQuotaCreditsDto, AiQuotaDiscoveredDto, AiQuotaKiroPoolDto,
     AiQuotaPayload, AiQuotaRelayAmountDto, AiQuotaRelayDto, AiQuotaSnapshotDto,

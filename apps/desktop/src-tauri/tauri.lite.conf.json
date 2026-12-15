@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Hanbao Lite",
+  "identifier": "com.hanbao.lite",
+  "build": {
+    "beforeDevCommand": "npm run dev:lite",
+    "beforeBuildCommand": "npm run build:vite:lite"
+  },
+  "app": {
+    "windows": []
+  }
+}

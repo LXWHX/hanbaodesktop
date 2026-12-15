@@ -2,6 +2,15 @@ export type PetForm = "full" | "orb" | "dot" | "pip";
 
 export type PetIslandMode = "off" | "hover" | "orbit";
 
+declare global {
+  const __HANBAO_VARIANT__: "full" | "lite";
+}
+
+export interface AppCapabilities {
+  has_pet_window: boolean;
+  has_pet_game: boolean;
+}
+
 export type DockEdge = "top" | "bottom" | "left" | "right";
 
 export type UiTheme = "light" | "console";
@@ -850,3 +859,94 @@ export type AppEvent =
       };
     }
   | { seq: number; type: "update_status_changed"; payload: UpdateStatusDto };
+
+export interface PetGameBuffDto {
+  id: string;
+  label: string;
+  kind: "idle_mult" | "tap_mult";
+  mult: number;
+  expires_at: number;
+}
+
+export interface PetGameCatalogItemDto {
+  id: string;
+  name: string;
+  slot: "palette" | "hat";
+  price: number;
+  unlocked: boolean;
+  equipped: boolean;
+}
+
+export interface PetGameRecipeStatusDto {
+  id: string;
+  name: string;
+  palette: string;
+  hat: string;
+  discovered: boolean;
+  bonus_pct: number;
+}
+
+export interface PetGameDailyReceiptDto {
+  date: string;
+  today_taps: number;
+  daily_stack_layers: number;
+  max_daily_stack: number;
+  next_milestone_taps?: number | null;
+}
+
+export interface PetGameSnapshot {
+  schema_version: number;
+  pet_id: string;
+  nickname: string;
+  level: number;
+  exp: number;
+  exp_to_next: number;
+  cheese_coins: number;
+  mood: string;
+  equipped: {
+    palette: string;
+    hat: string;
+  };
+  unlocked_palettes: string[];
+  unlocked_hats: string[];
+  discovered_recipes: string[];
+  pending_offline_coins: number;
+  pending_offline_secs: number;
+  lifetime_taps: number;
+  today_taps: number;
+  today_chests_earned: number;
+  chest_progress: number;
+  chest_target: number;
+  unopened_chests: number;
+  daily_stack_layers: number;
+  max_daily_stack: number;
+  sizzle_heat: number;
+  is_fever: boolean;
+  fever_remaining_secs: number;
+  idle_coins_per_min: number;
+  level_bonus_pct: number;
+  recipe_bonus_pct: number;
+  active_buff_mult: number;
+  active_buffs: PetGameBuffDto[];
+  palettes: PetGameCatalogItemDto[];
+  hats: PetGameCatalogItemDto[];
+  recipes: PetGameRecipeStatusDto[];
+  daily_receipt: PetGameDailyReceiptDto;
+}
+
+export interface ChestOpenResult {
+  opened: boolean;
+  reward_kind: "palette" | "hat" | "coins" | string;
+  item_id?: string | null;
+  item_slot?: string | null;
+  item_name: string;
+  bonus_coins: number;
+  bonus_exp: number;
+  snapshot: PetGameSnapshot;
+}
+
+export interface PetGameToast {
+  kind: string;
+  title: string;
+  detail: string;
+}

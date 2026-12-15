@@ -1,5 +1,6 @@
 use hanbao_core::{
-    AppEvent, CooldownTracker, ModuleConfig, ModuleManifest, ModuleStatus, PetSignalCoordinator,
+    ActivityEvent, AppEvent, CooldownTracker, ModuleConfig, ModuleManifest, ModuleStatus,
+    PetSignalCoordinator,
 };
 use hanbao_storage::{HistoryDb, Storage};
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ pub enum ModuleError {
 
 pub trait ModuleEventSink: Send + Sync {
     fn emit(&self, event: AppEvent);
+    fn emit_activity(&self, _event: ActivityEvent) {}
 }
 
 pub struct ModuleContext {
@@ -33,6 +35,10 @@ pub struct ModuleContext {
 }
 
 impl ModuleContext {
+    pub fn emit_activity(&self, event: ActivityEvent) {
+        self.sink.emit_activity(event);
+    }
+
     pub fn emit_data(&self, module_id: &str, payload: serde_json::Value) {
         if let Ok(mut cache) = self.data_cache.lock() {
             cache.insert(module_id.to_string(), payload.clone());

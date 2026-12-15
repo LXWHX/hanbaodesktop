@@ -217,6 +217,7 @@ impl HealthReminderModule {
         let mut transient_happy = false;
         let mut transient_munch = false;
         let mut pending_to_save: Option<(bool, bool)> = None;
+        let mut activity_kinds: Vec<&'static str> = Vec::new();
 
         let payload = {
             let mut st = self.state.lock().map_err(|_| "lock poisoned".to_string())?;
@@ -240,6 +241,7 @@ impl HealthReminderModule {
                     }
                     transient_happy = true;
                     transient_munch = true;
+                    activity_kinds.push("water");
                     if was_pending || action == "confirm_water" {
                         pending_to_save = Some((st.water_pending, st.sedentary_pending));
                     }
@@ -275,6 +277,7 @@ impl HealthReminderModule {
                     }
                     transient_happy = true;
                     transient_munch = true;
+                    activity_kinds.push("sedentary");
                     if was_pending || action == "confirm_sedentary" {
                         pending_to_save = Some((st.water_pending, st.sedentary_pending));
                     }
@@ -296,6 +299,7 @@ impl HealthReminderModule {
                             changed = true;
                         }
                         st.water_next_in_secs = st.water_interval_minutes * 60;
+                        activity_kinds.push("water");
                     }
                     if st
                         .active_reminder
@@ -310,6 +314,7 @@ impl HealthReminderModule {
                         }
                         st.sedentary_elapsed_secs = 0;
                         st.sedentary_next_in_secs = st.sedentary_interval_minutes * 60;
+                        activity_kinds.push("sedentary");
                     }
                     st.active_reminder = None;
                     if changed {
@@ -402,6 +407,11 @@ impl HealthReminderModule {
         }
         if transient_munch {
             ctx.trigger_pet_action("munch", None, None);
+        }
+        for kind in activity_kinds {
+            ctx.emit_activity(hanbao_core::ActivityEvent::HealthCheckIn {
+                kind: kind.to_string(),
+            });
         }
         if let Ok(json) = serde_json::to_value(&payload) {
             ctx.emit_data("health-reminder", json);

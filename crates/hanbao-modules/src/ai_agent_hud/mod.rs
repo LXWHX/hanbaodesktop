@@ -746,6 +746,7 @@ impl HudBridgeHandler for BridgeRuntime {
         let cli_pid = caller_pid.and_then(hanbao_platform::find_cli_ancestor_pid);
         let agent = ev.agent;
         let session_id = ev.session_id.clone();
+        let is_completed = ev.phase == AgentPhase::Completed;
         let transient = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.supersede_discovered_placeholders(agent, resolved_win, cli_pid);
@@ -753,6 +754,12 @@ impl HudBridgeHandler for BridgeRuntime {
             guard.apply_normalized_event(ev)
         };
         self.sync_mood_and_emit(transient);
+        if is_completed {
+            self.ctx
+                .emit_activity(hanbao_core::ActivityEvent::AgentTaskCompleted {
+                    agent: agent.as_str().to_string(),
+                });
+        }
     }
 
     fn register_approval(

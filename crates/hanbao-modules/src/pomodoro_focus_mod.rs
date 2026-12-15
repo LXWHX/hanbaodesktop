@@ -300,6 +300,7 @@ impl Module for PomodoroFocusModule {
                 let mut trigger_notify = false;
                 let mut focus_progress: Option<f32> = None;
                 let mut should_sync_progress = false;
+                let mut completed_focus_secs: Option<u64> = None;
                 let focus_mood;
                 let payload = {
                     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -328,6 +329,7 @@ impl Module for PomodoroFocusModule {
                                 st.active_reminder =
                                     Some("番茄专注完成！休息一下吧 🎉".to_string());
                                 trigger_celebrate = true;
+                                completed_focus_secs = Some(planned as u64);
                             } else {
                                 st.phase = PomodoroPhase::Idle;
                                 st.total_secs = st.focus_minutes * 60;
@@ -357,6 +359,11 @@ impl Module for PomodoroFocusModule {
                     ctx.trigger_transient_mood("celebrate");
                 } else if trigger_notify {
                     ctx.trigger_transient_mood("notifying");
+                }
+                if let Some(duration_secs) = completed_focus_secs {
+                    ctx.emit_activity(hanbao_core::ActivityEvent::PomodoroCompleted {
+                        duration_secs,
+                    });
                 }
                 if let Ok(json) = serde_json::to_value(&payload) {
                     ctx.emit_data("pomodoro-focus", json);

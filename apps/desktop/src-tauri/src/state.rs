@@ -178,6 +178,7 @@ pub struct AppState {
     pub capsule_horiz_vis_w: Mutex<f64>,
     pub capsule_vert_vis_h: Mutex<f64>,
     pub pet_menu_open: AtomicBool,
+    pub pet_menu_seq: AtomicU64,
     pub island_anchored_to_pet: AtomicBool,
     pub pet_sleep_dnd: AtomicBool,
     pub last_user_activity_at: Mutex<std::time::Instant>,
@@ -224,9 +225,12 @@ impl AppState {
         runtime: AppRuntimeState,
     ) -> Arc<Self> {
         #[cfg(feature = "pet-window")]
-        let (pet_visible, docked) = (runtime.pet_visible, runtime.docked);
+        let (mut pet_visible, docked) = (runtime.pet_visible, runtime.docked);
         #[cfg(not(feature = "pet-window"))]
-        let (pet_visible, docked) = (false, true);
+        let (mut pet_visible, docked) = (false, true);
+        if !pet_visible && !docked {
+            pet_visible = true;
+        }
         let dock_edge = runtime.dock_edge;
         let dock_ratio = runtime.dock_ratio;
         let last_island_page = runtime.last_island_page.clone();
@@ -265,6 +269,7 @@ impl AppState {
             capsule_horiz_vis_w: Mutex::new(CAPSULE_HORIZ_VIS_W),
             capsule_vert_vis_h: Mutex::new(CAPSULE_VERT_VIS_H),
             pet_menu_open: AtomicBool::new(false),
+            pet_menu_seq: AtomicU64::new(0),
             island_anchored_to_pet: AtomicBool::new(false),
             pet_sleep_dnd: AtomicBool::new(false),
             last_user_activity_at: Mutex::new(std::time::Instant::now()),
@@ -1322,7 +1327,39 @@ impl AppState {
             let _ = win.show();
         }
         let _ = set_pet_topmost_noactivate(menu_hwnd);
+        let seq = self.pet_menu_seq.fetch_add(1, Ordering::SeqCst) + 1;
         self.pet_menu_open.store(true, Ordering::SeqCst);
+
+        let state_c = self.clone();
+        let app_c = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut was_down = is_any_mouse_button_down();
+            while state_c.pet_menu_open.load(Ordering::SeqCst)
+                && state_c.pet_menu_seq.load(Ordering::SeqCst) == seq
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                if !state_c.pet_menu_open.load(Ordering::SeqCst)
+                    || state_c.pet_menu_seq.load(Ordering::SeqCst) != seq
+                {
+                    break;
+                }
+                let down = is_any_mouse_button_down();
+                if down && !was_down {
+                    if let Some((px, py)) = cursor_screen_physical() {
+                        let inside_menu = get_window_physical_rect(menu_hwnd)
+                            .map(|(l, t, w, h)| {
+                                px >= l && px <= l + w && py >= t && py <= t + h
+                            })
+                            .unwrap_or(false);
+                        if !inside_menu {
+                            state_c.close_pet_menu(&app_c);
+                            break;
+                        }
+                    }
+                }
+                was_down = down;
+            }
+        });
 
         let anchor_lx = ((pcx - mx) as f64) / scale;
         let anchor_ly = ((pcy - my) as f64) / scale;
@@ -1336,6 +1373,7 @@ impl AppState {
     }
 
     pub fn close_pet_menu(self: &Arc<Self>, app: &AppHandle) {
+        self.pet_menu_seq.fetch_add(1, Ordering::SeqCst);
         if !self.pet_menu_open.swap(false, Ordering::SeqCst) {
             return;
         }

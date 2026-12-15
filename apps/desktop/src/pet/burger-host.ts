@@ -1,6 +1,10 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createPetRenderer, type PetRenderer } from "@hanbao-pro/pet-renderer";
+import {
+  createPetRenderer,
+  ensureExtraPalettesRegistered,
+  type PetRenderer,
+} from "@hanbao-pro/pet-renderer";
 import { icon } from "../shared/icons";
 import {
   applyBurgerTheme,
@@ -8,6 +12,8 @@ import {
   subscribeUiTheme,
 } from "../shared/theme";
 import { createOrbitRingController } from "./orbit-ring";
+
+ensureExtraPalettesRegistered();
 import type {
   AiAgentHudPayload,
   AppCapabilities,
@@ -34,8 +40,8 @@ let shakePrevSignY = 0;
 let shakeFlipTimes: number[] = [];
 let lastShakeTriggerAt = 0;
 let shookDuringDrag = false;
-let shakeMoodToggle = false;
 let shakeFinishTimer: number | null = null;
+let shakeHappyUntil = 0;
 let currentMood = "idle";
 let notifyBadgeActive = false;
 let prevHasModuleNotif = false;
@@ -122,6 +128,7 @@ function resetShakeState() {
   shakeFlipTimes = [];
   lastShakeTriggerAt = 0;
   shookDuringDrag = false;
+  shakeHappyUntil = 0;
 }
 
 async function main() {
@@ -618,6 +625,7 @@ async function main() {
         bot?.emote("heart");
       } catch (err) {
         console.warn("[hanbao-pet] claim offline failed:", err);
+        showGameToast("操作失败", String(err));
       }
     } else if (action === "open_chest") {
       try {
@@ -625,9 +633,17 @@ async function main() {
         applyGameSnapshot(res.snapshot);
         bot?.hop(0.55);
         bot?.burst?.(14, "confetti");
-        showGameToast("盲盒开启！", res.item_name);
+        if (res.is_duplicate) {
+          showGameToast(
+            "盲盒开启！",
+            `重复获得 ${res.item_name}，返还 +${res.duplicate_refund_coins} 芝士币`
+          );
+        } else {
+          showGameToast("盲盒开启！", res.item_name);
+        }
       } catch (err) {
         console.warn("[hanbao-pet] open chest failed:", err);
+        showGameToast("操作失败", String(err));
       }
     }
   });
@@ -713,14 +729,15 @@ async function main() {
             lastShakeTriggerAt = now;
             shookDuringDrag = true;
             shakeFlipTimes = [];
-            shakeMoodToggle = !shakeMoodToggle;
             if (shakeFinishTimer !== null) {
               window.clearTimeout(shakeFinishTimer);
               shakeFinishTimer = null;
             }
-            if (shakeMoodToggle) {
+            if (Math.random() < 0.5) {
+              shakeHappyUntil = now + 2400;
               bot?.play("celebrate", { hold: 2400, force: true });
             } else {
+              shakeHappyUntil = now + 2100;
               bot?.play("dizzy", { hold: 2100, force: true });
               shakeFinishTimer = window.setTimeout(() => {
                 shakeFinishTimer = null;
@@ -732,7 +749,11 @@ async function main() {
             }
           }
 
-          bot?.setExternalDrag(true, vx, vy);
+          if (now < shakeHappyUntil) {
+            bot?.updateDragMotion?.(vx, vy);
+          } else {
+            bot?.setExternalDrag(true, vx, vy);
+          }
         } else {
           const hadShake = shookDuringDrag;
           resetShakeState();
@@ -756,16 +777,28 @@ async function main() {
         }
         updatePauseState();
         break;
-      case "dock_state_changed":
+      case "dock_state_changed": {
+        const wasSuppressed = isPetSuppressedByDock();
         docked = ev.payload.docked;
         if (isPetSuppressedByDock()) {
+          currentForm = "full";
+          stage.classList.remove("is-snap-preview");
+          bot?.setForm("full", { immediate: true });
           resetDragState();
+          orbitRing.onDockStateChanged(ev.payload);
+          updatePauseState();
         } else {
           stage.classList.remove("is-snap-preview");
+          orbitRing.onDockStateChanged(ev.payload);
+          updatePauseState();
+          if (wasSuppressed) {
+            currentForm = "full";
+            bot?.setForm("full", { immediate: true });
+            syncGameVisualLayers();
+          }
         }
-        orbitRing.onDockStateChanged(ev.payload);
-        updatePauseState();
         break;
+      }
       case "config_updated":
         targetIdleFps = ev.payload.config.pet.idle_fps || 30;
         coexistenceMode = Boolean(ev.payload.config.general.coexistence_mode);
@@ -864,7 +897,19 @@ async function main() {
     notifyBadgeActive = true;
   }
   syncBurgerSizing();
-  applyBurgerTheme(snapshot.config.pet.palette);
+  if (caps.has_pet_game) {
+    gameSnapshot = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
+      () => null
+    );
+  }
+  const initialPalette = resolveEffectivePalette(
+    snapshot.config.pet.palette,
+    gameSnapshot?.equipped.palette
+  );
+  if (gameSnapshot?.equipped.palette && gameSnapshot.equipped.palette !== "none") {
+    stage.dataset.palette = gameSnapshot.equipped.palette;
+  }
+  applyBurgerTheme(initialPalette);
   renderAmbientBubble();
   orbitRing.updateState({
     mode: petIslandMode,
@@ -888,11 +933,11 @@ async function main() {
     svg,
     stageEl: stage,
     state: willBootSpawn ? "spawning" : currentMood,
-    palette: snapshot.config.pet.palette,
+    palette: initialPalette,
     followPointer: true,
     nativeDrag: true,
     paused: !petVisible || isPetSuppressedByDock(),
-    pauseOffscreen: true,
+    pauseOffscreen: false,
   });
 
   if (notifyBadgeActive) {
@@ -906,16 +951,11 @@ async function main() {
     applyForm(currentForm);
   }
 
-  if (caps.has_pet_game) {
-    void (async () => {
-      try {
-        const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state");
-        applyGameSnapshot(snap);
-      } catch {
-        // pet-game unavailable
-      }
-    })();
+  if (gameSnapshot) {
+    applyGameSnapshot(gameSnapshot);
+  }
 
+  if (caps.has_pet_game) {
     void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
       applyGameSnapshot(ev.payload);
     });

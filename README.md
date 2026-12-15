@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/palettes/teal.jpg" width="128" alt="Hanbao Desktop Logo" />
+<img src="apps/desktop/src-tauri/icons/128x128@2x.png" width="128" alt="Hanbao Desktop Logo" />
 
 # 汉堡桌宠 · Hanbao Desktop
 
 **Windows 桌面端「悬浮桌宠 ⇄ 屏幕边缘灵动岛」双形态个人效率助手**
 
-[![Version](https://img.shields.io/badge/version-v1.0.8-0ea5e9?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.9-0ea5e9?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4?style=flat-square)](https://github.com/LXWHX/hanbaodesktop/releases)
 [![Tech](https://img.shields.io/badge/stack-Rust%20%C2%B7%20Tauri%202%20%C2%B7%20TypeScript-f97316?style=flat-square)](#项目架构)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-64748b?style=flat-square)](LICENSE)
@@ -83,16 +83,6 @@
   - **8 套汉堡配色**：`teal` / `butter` / `pink` / `dusk` / `lilac` / `slate` / `black` / `blue`。
   - **6 种灵动岛布局**：`Single` / `Grid` / `Bento` / `Sidebar` / `Stack` / `Tabs`。
   - **5 种面板风格**：`Instrument` / `Glass` / `Minimal` / `Hud` / `Card`，支持开启**极简刘海**、自定义桌宠尺寸（`120–360 px`）与静置帧率（`10 / 20 / 30 / 60 FPS`）。
-
-### 8 套汉堡配色
-
-<div align="center">
-
-| `teal` | `butter` | `pink` | `dusk` | `lilac` | `slate` | `black` | `blue` |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| <img src="docs/assets/palettes/teal.jpg" width="84" alt="teal" /> | <img src="docs/assets/palettes/butter.jpg" width="84" alt="butter" /> | <img src="docs/assets/palettes/pink.jpg" width="84" alt="pink" /> | <img src="docs/assets/palettes/dusk.jpg" width="84" alt="dusk" /> | <img src="docs/assets/palettes/lilac.jpg" width="84" alt="lilac" /> | <img src="docs/assets/palettes/slate.jpg" width="84" alt="slate" /> | <img src="docs/assets/palettes/black.jpg" width="84" alt="black" /> | <img src="docs/assets/palettes/blue.jpg" width="84" alt="blue" /> |
-
-</div>
 
 ---
 

@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ensureExtraPalettesRegistered } from "@hanbao-pro/pet-renderer";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { icon, type IconName } from "../shared/icons";
 import { resolveEffectivePalette } from "../shared/theme";
@@ -13,6 +14,8 @@ import type {
   WirelessBatteryDevice,
   WirelessBatteryPayload,
 } from "../shared/types";
+
+ensureExtraPalettesRegistered();
 
 const root = document.getElementById("tb-root") as HTMLDivElement;
 
@@ -282,12 +285,10 @@ async function bootstrap() {
     has_wardrobe: false,
   }));
   if (caps.has_pet_game) {
-    void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state")
-      .then((snap) => {
-        equippedGamePalette = snap.equipped.palette;
-        render();
-      })
-      .catch(() => {});
+    const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
+      () => null
+    );
+    equippedGamePalette = snap?.equipped.palette ?? null;
     void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
       const next = ev.payload.equipped.palette;
       if (next !== equippedGamePalette) {

@@ -17,12 +17,20 @@ import {
 
 const root = document.getElementById("menu-root") as HTMLElement;
 
+const LS_CONTEXT_TAB = "hanbao.pet_menu.context_tab";
+
 let state: AppSnapshot | null = null;
 let bannerMsg: { text: string; isError: boolean } | null = null;
 let bannerTimer: number | null = null;
 let menuOpen = false;
 let menuMode: "radial" | "context" | "game" = "radial";
-let contextTab: "control" | "game" = "control";
+let contextTab: "control" | "game" = (() => {
+  try {
+    return localStorage.getItem(LS_CONTEXT_TAB) === "game" ? "game" : "control";
+  } catch {
+    return "control";
+  }
+})();
 let anchorX = 180;
 let anchorY = 180;
 let sectorDir = "full";
@@ -378,6 +386,11 @@ function renderContext(animateEntrance = false) {
     btn.addEventListener("click", () => {
       const next = btn.dataset.ctxTab === "game" ? "game" : "control";
       contextTab = next;
+      try {
+        localStorage.setItem(LS_CONTEXT_TAB, next);
+      } catch {
+        // ignore storage errors
+      }
       if (menuMode === "game" && next === "control") {
         menuMode = "context";
       }
@@ -395,6 +408,7 @@ function renderContext(animateEntrance = false) {
         slot.appendChild(bar);
       }
       const extContainer = document.createElement("div");
+      extContainer.className = "ext-game-body";
       slot.appendChild(extContainer);
       ext.renderGamePanel(extContainer);
     }
@@ -496,8 +510,11 @@ function handleEvent(ev: AppEvent) {
               : "radial";
         if (menuMode === "game") {
           contextTab = "game";
-        } else if (menuMode === "context") {
-          contextTab = "control";
+          try {
+            localStorage.setItem(LS_CONTEXT_TAB, "game");
+          } catch {
+            // ignore storage errors
+          }
         }
         anchorX = ev.payload.anchor_x;
         anchorY = ev.payload.anchor_y;
@@ -575,8 +592,6 @@ async function main() {
     has_pet_game: false,
     has_wardrobe: false,
   }));
-  syncActiveBurgerTheme();
-
   if (caps.has_pet_game) {
     await ext.init({
       getAppSnapshot: () => state,
@@ -596,8 +611,8 @@ async function main() {
         void invoke("open_pet_menu", { mode: "game" });
       },
     });
-    syncActiveBurgerTheme();
   }
+  syncActiveBurgerTheme();
 
   render(false, false);
   if (pendingEvents.length > 0) {

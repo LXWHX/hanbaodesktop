@@ -19,11 +19,7 @@ impl Default for ProCapabilities {
             has_pet_game: false,
             has_wardrobe: false,
             has_social: false,
-            distribution: if cfg!(feature = "lite") {
-                "lite"
-            } else {
-                "community"
-            },
+            distribution: "community",
         }
     }
 }

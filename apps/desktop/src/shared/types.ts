@@ -3,7 +3,7 @@ export type PetForm = "full" | "orb" | "dot" | "pip";
 export type PetIslandMode = "off" | "hover" | "orbit";
 
 declare global {
-  const __HANBAO_VARIANT__: "community" | "pro" | "lite";
+  const __HANBAO_VARIANT__: "community" | "pro";
 }
 
 export interface AppCapabilities {
@@ -12,7 +12,7 @@ export interface AppCapabilities {
   has_pet_game: boolean;
   has_wardrobe: boolean;
   has_social: boolean;
-  distribution: "lite" | "community" | "standalone" | "steam";
+  distribution: "community" | "standalone" | "steam";
 }
 
 export type DockEdge = "top" | "bottom" | "left" | "right";
@@ -950,6 +950,9 @@ export interface ChestOpenResult {
   bonus_coins: number;
   bonus_exp: number;
   snapshot: PetGameSnapshot;
+  rarity?: string;
+  is_duplicate?: boolean;
+  duplicate_refund_coins?: number;
 }
 
 export interface PetGameToast {

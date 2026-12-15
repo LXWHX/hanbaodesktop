@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ensureExtraPalettesRegistered } from "@hanbao-pro/pet-renderer";
 import { aiAccentColor, aiProviderIcon, getAiProviderMeta } from "../shared/ai-icons";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { icon, type IconName } from "../shared/icons";
@@ -42,6 +43,8 @@ import {
   type WordCardsPayload,
 } from "../shared/types";
 import { MascotFace, type MascotState } from "./mascot-face";
+
+ensureExtraPalettesRegistered();
 
 const shell = document.getElementById("shell") as HTMLElement;
 let equippedGamePalette: string | null = null;
@@ -7686,10 +7689,6 @@ async function main() {
     void invoke("open_onboarding", { step: 2, section });
   });
 
-  if (__HANBAO_VARIANT__ === "lite") {
-    btnUndock.style.display = "none";
-  }
-
   btnUndock.addEventListener("click", () => {
     pinnedOpen = false;
     updateHeaderButtonIcons();
@@ -7782,7 +7781,7 @@ async function main() {
 
   state = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
   const caps = await invoke<AppCapabilities>("get_app_capabilities").catch(() => ({
-    has_pet_window: __HANBAO_VARIANT__ !== "lite",
+    has_pet_window: true,
     has_pro_pet: false,
     has_pet_game: false,
     has_wardrobe: false,
@@ -7793,14 +7792,11 @@ async function main() {
   const rawLastPage = state.last_island_page || localStorage.getItem(LS_LAST_PAGE_MODULE) || null;
   activePageModuleId = rawLastPage === "input-status" ? null : rawLastPage;
   lastSavedPageModuleId = state.last_island_page ?? null;
-  syncActiveBurgerTheme();
   if (caps.has_pet_game) {
-    void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state")
-      .then((snap) => {
-        equippedGamePalette = snap.equipped.palette;
-        syncActiveBurgerTheme();
-      })
-      .catch(() => {});
+    const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
+      () => null
+    );
+    equippedGamePalette = snap?.equipped.palette ?? null;
     void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
       const next = ev.payload.equipped.palette;
       if (next !== equippedGamePalette) {
@@ -7810,6 +7806,7 @@ async function main() {
       }
     });
   }
+  syncActiveBurgerTheme();
   shell.dataset.edge = state.dock_edge || "top";
   syncCoexistenceChrome();
   startupSnapUntil = performance.now() + 2500;

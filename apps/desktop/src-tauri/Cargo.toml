@@ -1,6 +1,6 @@
 [package]
 name = "hanbao-desktop"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2021"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 
@@ -10,7 +10,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = ["community"]
-lite = []
 community = ["pet-window"]
 pet-window = []
 

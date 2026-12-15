@@ -135,10 +135,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let state_menu = state.clone();
     let state_click = state.clone();
 
-    #[cfg(feature = "pet-window")]
     let tooltip = "汉堡桌宠 (Hanbao Desktop)";
-    #[cfg(not(feature = "pet-window"))]
-    let tooltip = "汉堡灵动岛 (Hanbao Lite)";
 
     TrayIconBuilder::with_id("hanbao-tray")
         .icon(icon)

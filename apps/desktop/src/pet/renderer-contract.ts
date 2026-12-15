@@ -24,6 +24,7 @@ export interface PetRenderer {
   setFollowPointer(enabled: boolean): void;
   setGazeTarget(target: "pointer" | { x: number; y: number } | null): void;
   setExternalDrag(active: boolean, vx?: number, vy?: number): void;
+  updateDragMotion?(vx: number, vy: number): void;
   setProgress(v: number | null): void;
   hop(power?: number): void;
   spinOnce(dir?: number): void;

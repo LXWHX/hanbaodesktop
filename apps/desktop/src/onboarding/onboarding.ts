@@ -8,7 +8,11 @@ import {
   getAiProviderMeta,
 } from "../shared/ai-icons";
 import { DEVICE_COLOR_PRESETS, paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
-import { createPetRenderer, type PetRenderer } from "@hanbao-pro/pet-renderer";
+import {
+  createPetRenderer,
+  ensureExtraPalettesRegistered,
+  type PetRenderer,
+} from "@hanbao-pro/pet-renderer";
 import { bindDraggableChipGrid, renderChipGridHtml } from "../shared/chip-reorder";
 import { icon, type IconName } from "../shared/icons";
 import {
@@ -62,6 +66,8 @@ import {
   type WordCardsPayload,
 } from "../shared/types";
 
+ensureExtraPalettesRegistered();
+
 type SettingsSectionId =
   | "general"
   | "pet"
@@ -86,12 +92,9 @@ interface SidebarItem {
   moduleId?: string;
 }
 
-const IS_LITE_VARIANT =
-  typeof __HANBAO_VARIANT__ !== "undefined" && __HANBAO_VARIANT__ === "lite";
-
 const SYSTEM_NAV: SidebarItem[] = [
   { id: "general", label: "通用与系统", iconName: "sliders" },
-  ...(!IS_LITE_VARIANT ? [{ id: "pet", label: "汉堡吉祥物", iconName: "burger" } as SidebarItem] : []),
+  { id: "pet", label: "汉堡吉祥物", iconName: "burger" },
   { id: "island", label: "边缘灵动岛", iconName: "layout" },
   { id: "modules", label: "模块与常驻", iconName: "cpu" },
 ];
@@ -327,7 +330,7 @@ function destroyPreviewBot() {
 
 async function mountPreviewBot(svg: SVGSVGElement | null) {
   destroyPreviewBot();
-  if (IS_LITE_VARIANT || !svg || !snapshot) return;
+  if (!svg || !snapshot) return;
   const seq = previewMountSeq;
   try {
     const inst = await createPetRenderer({
@@ -505,7 +508,7 @@ function renderWizardView() {
             <svg id="wizard-preview-bot" role="img" aria-label="汉堡预览"></svg>
           </div>
         </div>
-        <div style="display:${IS_LITE_VARIANT ? "none" : "flex"};gap:8px;margin-top:8px">
+        <div style="display:flex;gap:8px;margin-top:8px">
           <button id="btn-reset-pos" class="np-btn" style="flex:1">回到屏幕中央</button>
         </div>
       </div>
@@ -515,7 +518,7 @@ function renderWizardView() {
           <p class="sec-row-desc">桌面悬浮汉堡与灵动岛将实时同步该套主题色。</p>
         </div>
         <div class="palette-grid">${renderPaletteCardsHtml(snapshot.config.pet.palette)}</div>
-        ${IS_LITE_VARIANT ? "" : `<div class="pet-controls">
+        <div class="pet-controls">
           <div class="mini-setting">
             <div style="display:flex;justify-content:space-between;align-items:center">
               <span style="font-weight:600">桌宠尺寸</span>
@@ -534,10 +537,10 @@ function renderWizardView() {
               </select>
             </div>
           </div>
-        </div>`}
+        </div>
       </div>
     </div>
-    ${IS_LITE_VARIANT ? "" : `<div class="practice-list" style="margin-top:12px">
+    <div class="practice-list" style="margin-top:12px">
       ${[
         ["drag", "01", "自由拖动与环状常驻", "不抢当前打字焦点；可在汉堡设置中开启环状常驻与环绕快捷芯片", snapshot.onboarding_progress.dragged],
         ["poke", "02", "单击 / 双击 / 右键快捷菜单", "单击跳起、双击特技，右键汉堡可随时打开快捷菜单、玩具与设置中心", snapshot.onboarding_progress.poked],
@@ -562,16 +565,14 @@ function renderWizardView() {
         `
         )
         .join("")}
-    </div>`}
+    </div>
   `;
   bindAppearanceHandlers(p1);
   p1.querySelector("#btn-try-morph")?.addEventListener("click", () => {
     void invoke("report_pet_interaction", { action: "morph" });
     void invoke("toggle_island");
   });
-  if (!IS_LITE_VARIANT) {
-    void mountPreviewBot(p1.querySelector<SVGSVGElement>("#wizard-preview-bot"));
-  }
+  void mountPreviewBot(p1.querySelector<SVGSVGElement>("#wizard-preview-bot"));
 
   const availableMods = snapshot.modules.filter((m) => !m.manifest.coming_soon && m.manifest.id !== "input-status");
   const enabledCount = availableMods.filter((m) => m.enabled).length;
@@ -619,10 +620,10 @@ function renderWizardView() {
   p3.innerHTML = `
     <div class="sec-label" style="margin-top:0">灵动岛与交互偏好</div>
     <div class="sec-card">
-      ${IS_LITE_VARIANT ? "" : `<div class="sec-row">
+      <div class="sec-row">
         <div><div class="sec-row-title">汉堡与灵动岛同时出现</div><div class="sec-row-desc">开启后桌面汉堡与屏幕边缘灵动岛共存；关闭则拖到边缘变形</div></div>
         ${switchHtml("wiz-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
-      </div>`}
+      </div>
       <div class="sec-row">
         <div><div class="sec-row-title">极简刘海模式</div><div class="sec-row-desc">收起时仅显示精致窄条，鼠标悬停或点击即可展开</div></div>
         ${switchHtml("wiz-minimal", wizMinimal, wizMinimal ? "已开启" : "已关闭")}
@@ -953,13 +954,13 @@ function renderSettingsMain() {
           </div>
           ${switchHtml("set-autostart", g.autostart, g.autostart ? "已开启" : "已关闭")}
         </div>
-        ${IS_LITE_VARIANT ? "" : `<div class="sec-row">
+        <div class="sec-row">
           <div>
             <div class="sec-row-title">汉堡与灵动岛同时出现</div>
             <div class="sec-row-desc">开启：桌面汉堡与边缘灵动岛共存；关闭：拖到屏幕边缘变形为胶囊，向外拖出变回汉堡</div>
           </div>
           ${switchHtml("set-coexist", g.coexistence_mode, g.coexistence_mode ? "同时出现" : "仅出现一个")}
-        </div>`}
+        </div>
         <div class="sec-row">
           <div>
             <div class="sec-row-title">全局展开 / 收起快捷键</div>
@@ -4786,19 +4787,16 @@ async function main() {
 
   snapshot = await invoke<AppSnapshot>("subscribe_events", { onEvent: channel });
   const caps = await invoke<AppCapabilities>("get_app_capabilities").catch(() => ({
-    has_pet_window: !IS_LITE_VARIANT,
+    has_pet_window: true,
     has_pro_pet: false,
     has_pet_game: false,
     has_wardrobe: false,
   }));
-  syncActiveBurgerTheme();
   if (caps.has_pet_game) {
-    void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state")
-      .then((snap) => {
-        equippedGamePalette = snap.equipped.palette;
-        syncActiveBurgerTheme();
-      })
-      .catch(() => {});
+    const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
+      () => null
+    );
+    equippedGamePalette = snap?.equipped.palette ?? null;
     void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
       const next = ev.payload.equipped.palette;
       if (next !== equippedGamePalette) {
@@ -4807,6 +4805,7 @@ async function main() {
       }
     });
   }
+  syncActiveBurgerTheme();
   applyTargetFromParams(initialStep, initialSection);
 
   renderRoot();

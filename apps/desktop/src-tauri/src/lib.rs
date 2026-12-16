@@ -11,7 +11,7 @@ mod updater;
 
 pub use extension::{NoopExtension, ProCapabilities, ProExtension};
 #[cfg(feature = "pet-window")]
-pub use pet_host::start_input_counter_task;
+pub use pet_host::{start_activity_classifier_task, start_input_counter_task};
 pub use state::{AppState, ChannelBus};
 
 use hanbao_core::AppEvent;

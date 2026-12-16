@@ -126,3 +126,28 @@ pub fn start_input_counter_task(
         }
     });
 }
+
+pub fn start_activity_classifier_task(
+    bus: Arc<ChannelBus>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    break;
+                }
+                _ = ticker.tick() => {
+                    let (category, is_quiet_mode) = hanbao_platform::sample_foreground_activity();
+                    bus.emit_activity(ActivityEvent::AppCategoryPulse {
+                        category,
+                        is_quiet_mode,
+                        elapsed_secs: 5,
+                    });
+                }
+            }
+        }
+    });
+}

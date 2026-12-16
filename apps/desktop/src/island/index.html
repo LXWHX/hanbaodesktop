@@ -4174,6 +4174,53 @@
       padding: 18px 16px;
       overflow: hidden;
     }
+
+    .island-resonance-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 8px;
+      margin-top: 2px;
+      border-radius: 5px;
+      border: 1px solid var(--np-rule);
+      background: var(--np-bg-card-soft);
+      font-size: 10px;
+      flex-shrink: 0;
+    }
+    .res-partners {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .res-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      white-space: nowrap;
+      color: var(--np-ink-muted);
+    }
+    .res-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #94a3b8;
+    }
+    .res-dot.is-focus { background: #10b981; }
+    .res-dot.is-spark { background: #f59e0b; }
+    .res-dot.is-media { background: #38bdf8; }
+    .res-dot.is-chill { background: #a78bfa; }
+    .res-name {
+      font-weight: 700;
+      color: var(--np-ink);
+    }
+    .res-coffee-btn {
+      flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
@@ -4240,6 +4287,7 @@
               </div>
               <div id="pager-footer" class="pager-footer"></div>
             </div>
+            <div id="island-resonance-bar" class="island-resonance-bar" style="display:none"></div>
           </div>
         </div>
       </div>

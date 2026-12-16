@@ -968,6 +968,18 @@ pub enum AppEvent {
     UpdateStatusChanged(UpdateStatusDto),
 }
 
+/// Coarse factual foreground application category derived purely from a
+/// local process executable whitelist (never window titles or keystrokes).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppCategory {
+    Focus,
+    Leisure,
+    Media,
+    #[default]
+    Idle,
+}
+
 /// Factual domain activity events emitted by productivity modules for any
 /// downstream subscriber (e.g. pet progression extensions, analytics) with zero
 /// upstream coupling.
@@ -990,5 +1002,10 @@ pub enum ActivityEvent {
         key_count: u32,
         click_count: u32,
         window_secs: u64,
+    },
+    AppCategoryPulse {
+        category: AppCategory,
+        is_quiet_mode: bool,
+        elapsed_secs: u32,
     },
 }

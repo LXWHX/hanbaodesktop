@@ -48,6 +48,49 @@ ensureExtraPalettesRegistered();
 
 const shell = document.getElementById("shell") as HTMLElement;
 let equippedGamePalette: string | null = null;
+let latestGameSnap: PetGameSnapshot | null = null;
+function escResHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+function renderResonanceBar() {
+  if (!resonanceBarEl) return;
+  const partners = latestGameSnap?.resonance_partners;
+  if (!partners || partners.length === 0) {
+    resonanceBarEl.style.display = "none";
+    resonanceBarEl.innerHTML = "";
+    return;
+  }
+  const used = latestGameSnap?.social_inbox?.today_resonance_count ?? 0;
+  const remaining = Math.max(0, 3 - used);
+  const chips = partners
+    .slice(0, 3)
+    .map(
+      (p) =>
+        `<span class="res-chip" title="${escResHtml(p.name)} · ${escResHtml(p.activity_label)}"><span class="res-dot is-${escResHtml(p.mood_dot)}"></span><span class="res-name">${escResHtml(p.name)}</span><span>${escResHtml(p.activity_label)}</span></span>`
+    )
+    .join("");
+  const targetId = partners[0].id;
+  resonanceBarEl.style.display = "flex";
+  resonanceBarEl.innerHTML = `<div class="res-partners">${chips}</div><button type="button" class="np-btn mini res-coffee-btn" data-res-partner="${escResHtml(targetId)}"${remaining <= 0 ? " disabled" : ""}>☕ 递咖啡 (${remaining}/3)</button>`;
+  const btn = resonanceBarEl.querySelector<HTMLButtonElement>("[data-res-partner]");
+  btn?.addEventListener("click", () => {
+    const partnerId = btn.dataset.resPartner;
+    if (!partnerId) return;
+    btn.disabled = true;
+    void invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_trigger_resonance", { partnerId })
+      .then((nextSnap) => {
+        latestGameSnap = nextSnap;
+        renderResonanceBar();
+      })
+      .catch(() => {
+        renderResonanceBar();
+      });
+  });
+}
 function syncActiveBurgerTheme() {
   if (!state) return;
   applyBurgerTheme(resolveEffectivePalette(state.config.pet.palette, equippedGamePalette));
@@ -79,6 +122,7 @@ const pagerPrev = document.getElementById("pager-prev") as HTMLButtonElement;
 const pagerNext = document.getElementById("pager-next") as HTMLButtonElement;
 const pagerCard = document.getElementById("pager-card") as HTMLElement;
 const pagerFooter = document.getElementById("pager-footer") as HTMLElement;
+const resonanceBarEl = document.getElementById("island-resonance-bar") as HTMLElement | null;
 const btnLayoutCycle = document.getElementById("btn-layout-cycle") as HTMLButtonElement | null;
 const btnPin = document.getElementById("btn-pin") as HTMLButtonElement;
 const btnModules = document.getElementById("btn-modules") as HTMLButtonElement;
@@ -7886,8 +7930,12 @@ async function main() {
     const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
       () => null
     );
+    latestGameSnap = snap;
     equippedGamePalette = snap?.equipped.palette ?? null;
+    renderResonanceBar();
     void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+      latestGameSnap = ev.payload;
+      renderResonanceBar();
       const next = ev.payload.equipped.palette;
       if (next !== equippedGamePalette) {
         equippedGamePalette = next;

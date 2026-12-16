@@ -1,3 +1,4 @@
+pub mod activity_classifier;
 pub mod autostart;
 pub mod global_hotkey;
 pub mod input_counter;
@@ -6,6 +7,7 @@ pub mod island_window;
 pub mod pet_window;
 pub mod taskbar_window;
 
+pub use activity_classifier::sample_foreground_activity;
 pub use global_hotkey::{
     install_toggle_island_hotkey, shell_open_path, shell_reveal_path, GlobalHotkeyHandle,
 };

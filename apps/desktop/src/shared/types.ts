@@ -901,8 +901,34 @@ export interface PetGameDailyReceiptDto {
   next_milestone_taps?: number | null;
 }
 
+export interface ResonancePartnerDto {
+  id: string;
+  name: string;
+  activity_label: string;
+  mood_dot: string;
+}
+
+export interface SocialStickyNoteDto {
+  note_id: string;
+  author_name: string;
+  message: string;
+  tip_coins: number;
+  tip_claimed: boolean;
+  created_at: number;
+  pos_x: number;
+  pos_y: number;
+}
+
+export interface SocialInboxDto {
+  resonance_buff_until: number;
+  today_resonance_count: number;
+  sticky_notes: SocialStickyNoteDto[];
+}
+
 export interface PetGameSnapshot {
   schema_version: number;
+  revision?: number;
+  updated_at_ms?: number;
   pet_id: string;
   nickname: string;
   level: number;
@@ -939,6 +965,9 @@ export interface PetGameSnapshot {
   hats: PetGameCatalogItemDto[];
   recipes: PetGameRecipeStatusDto[];
   daily_receipt: PetGameDailyReceiptDto;
+  is_quiet_mode?: boolean;
+  social_inbox?: SocialInboxDto;
+  resonance_partners?: ResonancePartnerDto[];
 }
 
 export interface ChestOpenResult {

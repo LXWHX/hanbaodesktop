@@ -178,6 +178,7 @@ pub struct AppState {
     pub capsule_horiz_vis_w: Mutex<f64>,
     pub capsule_vert_vis_h: Mutex<f64>,
     pub pet_menu_open: AtomicBool,
+    pub pet_menu_pinned: AtomicBool,
     pub pet_menu_seq: AtomicU64,
     pub island_anchored_to_pet: AtomicBool,
     pub pet_sleep_dnd: AtomicBool,
@@ -269,6 +270,7 @@ impl AppState {
             capsule_horiz_vis_w: Mutex::new(CAPSULE_HORIZ_VIS_W),
             capsule_vert_vis_h: Mutex::new(CAPSULE_VERT_VIS_H),
             pet_menu_open: AtomicBool::new(false),
+            pet_menu_pinned: AtomicBool::new(false),
             pet_menu_seq: AtomicU64::new(0),
             island_anchored_to_pet: AtomicBool::new(false),
             pet_sleep_dnd: AtomicBool::new(false),
@@ -1329,6 +1331,7 @@ impl AppState {
         let _ = set_pet_topmost_noactivate(menu_hwnd);
         let seq = self.pet_menu_seq.fetch_add(1, Ordering::SeqCst) + 1;
         self.pet_menu_open.store(true, Ordering::SeqCst);
+        self.pet_menu_pinned.store(false, Ordering::SeqCst);
 
         let state_c = self.clone();
         let app_c = app.clone();
@@ -1344,7 +1347,7 @@ impl AppState {
                     break;
                 }
                 let down = is_any_mouse_button_down();
-                if down && !was_down {
+                if !state_c.pet_menu_pinned.load(Ordering::SeqCst) && down && !was_down {
                     if let Some((px, py)) = cursor_screen_physical() {
                         let inside_menu = get_window_physical_rect(menu_hwnd)
                             .map(|(l, t, w, h)| {
@@ -1372,8 +1375,49 @@ impl AppState {
         });
     }
 
+    pub fn resize_pet_menu(self: &Arc<Self>, logical_w: f64, logical_h: f64, pinned: bool) {
+        self.pet_menu_pinned.store(pinned, Ordering::SeqCst);
+        if !self.pet_menu_open.load(Ordering::SeqCst) {
+            return;
+        }
+        let pet_hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
+        let menu_hwnd = self.pet_menu_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if pet_hwnd == 0 || menu_hwnd == 0 {
+            return;
+        }
+        let work = get_monitor_work_area_at_window_center(pet_hwnd)
+            .unwrap_or_else(|_| self.current_work_area());
+        let scale = work.scale();
+        let (pl, pt, pw, ph) = get_window_physical_rect(pet_hwnd).unwrap_or((
+            work.left + 120,
+            work.top + 120,
+            220,
+            220,
+        ));
+        let pr = pl + pw;
+        let pcy = pt + ph / 2;
+
+        let margin = (10.0 * scale).round() as i32;
+        let gap = (8.0 * scale).round() as i32;
+        let lw = logical_w.clamp(220.0, 680.0);
+        let lh = logical_h.clamp(260.0, 720.0);
+        let mw = (lw * scale).round() as i32;
+        let mh = (lh * scale).round() as i32;
+        let right_fits = pr + gap + mw <= work.right - margin;
+        let mx = if right_fits {
+            pr + gap
+        } else {
+            (pl - gap - mw).max(work.left + margin)
+        };
+        let my = (pcy - mh / 2)
+            .clamp(work.top + margin, (work.bottom - mh - margin).max(work.top + margin));
+        let _ = set_window_physical_bounds_noactivate(menu_hwnd, mx, my, mw, mh);
+        let _ = set_pet_topmost_noactivate(menu_hwnd);
+    }
+
     pub fn close_pet_menu(self: &Arc<Self>, app: &AppHandle) {
         self.pet_menu_seq.fetch_add(1, Ordering::SeqCst);
+        self.pet_menu_pinned.store(false, Ordering::SeqCst);
         if !self.pet_menu_open.swap(false, Ordering::SeqCst) {
             return;
         }

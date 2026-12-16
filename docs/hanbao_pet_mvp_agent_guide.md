@@ -1,97 +1,150 @@
-# Hanbao Desktop 桌宠核心循环 MVP 实施指南（Agent 执行版）
+# Hanbao Desktop 桌宠核心循环 MVP 实施指南（Agent 执行版 · 组合 A 升级版）
 
-> **文档定位**：本文件是 `hanbao-pet-game-design-draft.md` 的升级执行版，承接已完成的双版本架构解耦（`docs/hanbao_decoupling_agent_guide.md`），可直接交给编码 Agent 按 Step 1 → Step 5 落地可玩的**游戏核心循环 MVP**。
-> **核心目标**：以最低美术成本跑通「键鼠敲击 / 挂机 / 离线收益 → 滋滋连击 / 阶梯盲盒 / 今日叠层 → 换色换帽 & 隐藏菜谱研发」的完整正反馈闭环，随后再衔接 `hanbao-skin-asset-pipeline-agent-guide.md` 全面铺开 7 层纸娃娃与 WebP 贴纸流水线。
+> **文档定位**：本文件为 `hanbao-pet-game` 的升级执行规范，全面适配 **Open Core（`hanbaodesktop`）+ Private Overlay（`hanbao-pro`）** 双仓架构，并融入**「无感被动升级 × 轻度主动日常 × 零美术增量变异收集 × 灵动岛轻社交」**（组合 A）设计，可直接交给编码 Agent 按 Step 1 → Step 5 落地。
+> **核心目标**：在不破坏办公/学习免打扰体验的前提下，以最低美术成本跑通「本地桌面行为/键鼠/挂机/离线收益 → 滋滋连击/阶梯盲盒/今日叠层/职业演化 → 7 层兼容词条换装/Shader 异色基因融合/每日悬赏 → 灵动岛好友共鸣与异步便签串门」的完整高耐玩闭环，并与 Schema v3 云同步字段及后续 Phase 5 `hanbao-social` 无缝衔接。
 
 ## 1. 硬约束与架构红线（严禁违反）
 
 在编写任何代码前，编码 Agent 必须遵守以下边界：
 
-1. **依赖方向严格单向**：`crates/hanbao-core`、`crates/hanbao-platform`、`crates/hanbao-storage`、`crates/hanbao-modules` **绝不能**依赖 `hanbao-pet-game`。上游只向 `ChannelBus` 发布纯事实 `ActivityEvent`。
-2. **Feature 门控完整隔离**：所有桌宠游戏逻辑、状态托管与 IPC 命令在 `apps/desktop/src-tauri` 内必须受 `#[cfg(feature = "pet-game")]` 门控；`lite` 变体编译与 `npm run build:vite:lite` 产物必须保持零桌宠代码泄漏。
-3. **存档物理隔离**：游戏状态独立持久化到 `%APPDATA%\hanbao\pet_state.json`，绝不污染 `config.json` 或主业务数据库；写盘必须使用 `tmp + rename` 原子写入。
-4. **技术栈与协议红线**：前端保持纯 Vanilla TypeScript + SVG + CSS，严禁引入 React / Vue 等框架；Rust 与前端严禁引入 AGPL 依赖（仅允许 MIT / Apache-2.0 / BSD / CC0）。
-5. **前端窗口零交叉引用**：`apps/desktop/src/pet/` 与 `apps/desktop/src/pet-menu/` 不得引用 `apps/desktop/src/island/` 内部模块，共享类型统一放在 `apps/desktop/src/shared/types.ts`。
-6. **隐私与外设性能红线**：Windows 全局键鼠计数**严禁使用 `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 全局低级钩子**（会拖慢高回报率外设并触发安全软件误报），且**严禁记录任何按键内容、虚拟键码序列、鼠标坐标或前台窗口文本**，仅在内存中做纯计数聚合。
+1. **双仓与依赖方向严格单向**：
+   - 公开底座仓（`hanbaodesktop`，在 `hanbao-pro` 中经 `vendor/hanbaodesktop` 引用）的 `crates/hanbao-core`、`crates/hanbao-platform`、`crates/hanbao-storage`、`crates/hanbao-modules` **绝不能**依赖 `hanbao-pet-game` 或任何 `hanbao-pro` 私有 crate。上游只向 `ChannelBus` 发布纯事实 `ActivityEvent`。
+   - 完整游戏引擎、词条/融合数值、变异样式与社交扩展均留在私有扩展仓 `hanbao-pro`（通过 Tauri 2 `hanbao-pro` 插件、`ProExtension` trait 与 Vite `HANBAO_PRO_DIR` 别名覆写接入）。
+2. **变体门控完整隔离**：`lite`（纯灵动岛）与 `community`（基础免费宠 `BasicPetRenderer`）变体编译及 `npm run build:vite:lite` 产物必须保持零 `pro` 游戏逻辑泄漏；所有闭源游戏状态、命令与监听采集器仅在 `pro` / `pet-game` 门控下启用。
+3. **存档物理隔离与原子写入**：游戏状态独立持久化到 `%APPDATA%\hanbao\pet_state.json`，绝不污染 `config.json` 或主业务数据库；写盘必须使用 `pet_state.json.tmp` + `rename` 原子写入，并自带 `revision` 与 `updated_at_ms` 字段以支持后续跨渠道轻量云同步。
+4. **技术栈与协议红线**：前端保持纯 Vanilla TypeScript + SVG + CSS（零 React/Vue 框架）；Rust 与前端严禁引入任何 `AGPL` 依赖（仅允许 MIT / Apache-2.0 / BSD / CC0）。
+5. **前端窗口零交叉引用**：`pet/` 与 `pet-menu/` 不得直接 import `island/` 内部模块；灵动岛上的轻社交共鸣胶囊仅通过 `shared/types.ts` 定义的只读快照与事件总线通信。
+6. **隐私、外设与办公免打扰红线**：
+   - Windows 全局键鼠计数**严禁使用 `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 全局低级钩子**（会拖慢高回报率鼠标/键盘并触发安全软件误报），必须使用 Raw Input API 做纯内存计数。
+   - 桌面行为感知**严禁记录或上传按键内容、键码序列、鼠标坐标、剪贴板或前台窗口标题原文**；仅在本地读取前台进程名并通过静态白名单映射为 4 个枚举类别（`Focus` / `Leisure` / `Media` / `Idle`）。
+   - 检测到全屏游戏或音视频会议进程时必须自动进入**静默模式（`is_quiet_mode = true`）**：资源照常结算，但暂停气泡、吐槽举牌与弹窗动画。
 
-## 2. 核心玩法与数值规格
+## 2. 核心玩法与数值规格（双轨闭环）
 
-经济系统围绕两种本地资产运转：**芝士币（`cheese_coins`）**用于解锁配色与帽子，**烘焙经验（`exp`）**用于提升汉堡等级并提高基础挂机速率。所有机制均坚持**零惩罚原则**（无饿死、无生病、无掉级）。
+经济系统坚持**零惩罚原则**（无饿死、无生病、无掉级、离线照样攒保底收益），分为**无感被动层**（办公/学习时零打扰积累）与**主动轻度日常层**（休息/摸鱼 3–5 分钟消耗与正反馈）。
 
-### 2.1 主循环：键鼠计数 + 阶梯盲盒 + 在线/离线挂机（占 70%–80% 产出）
+### 2.1 无感被动层：键鼠 + 桌面行为职业演化 + 挂机（占 70%–80% 产出）
 
 | 机制 | 核心规则与数值公式 | 体验与防刷控制 |
 | :--- | :--- | :--- |
-| **键鼠计数与阶梯盲盒** | 每次有效按键按下或鼠标点击计 `+1`（同时给予 `+0.2` 经验，累计取整）。为解决首小时反馈过慢，每日盲盒门槛采用阶梯制：**第 1 个 100 次、第 2 个 300 次、第 3 个 600 次、第 4 个起固定 1,000 次**。 | 过滤键盘长按连发（Key Repeat）；有效输入速率上限 `15 次/秒`；溢出进度保留至下一箱；跨日重置阶梯，保留未开盲盒。 |
-| **滋滋炙烤连击（Sizzle Fever）** | 维护热度槽 `sizzle_heat`（`0.0..=100.0`）。每次有效输入 `+1.2` 热度；停止输入超过 `3s` 后按 `-3.0/s` 温和回落。热度达到 `100.0` 时触发 **Sizzle Fever（持续 60 秒）**：期间输入计入盲盒进度 **×1.5**，桌宠周围冒出轻量 SVG 蒸汽/小火花。 | 结束时热度柔和回落至 `30.0`，无惩罚、不弹窗；连续写代码或聊天爆发期自然进入高潮节奏。 |
-| **今日份巨无霸叠层（Daily Tower）** | 当日敲击达成 `1,000 / 3,000 / 5,000 / 10,000` 次里程碑时，除发放芝士币（`+15 / +25 / +40 / +80`）外，`daily_stack_layers` 依次从 `0` 增至 `4`（对应叠加：双层肉饼 → 流心煎蛋 → 脆培根 → 黄金洋葱圈）。 | 桌宠本体随叠层实时增高，菜单内可查看「今日份汉堡小票」；跨日重置当天叠层为 `0`，永久记录历史最高层数 `max_daily_stack`。 |
-| **在线挂机收益** | 应用运行期间每 `60 秒` 结算一次（全屏游戏避让隐藏或切回灵动岛时照常计算）。基础速率：`1.0` 芝士币/分、`1.0` 经验/分。 | 综合倍率：`total_idle_mult = (1.0 + level_bonus + recipe_bonus) * active_buff_mult`，其中 `level_bonus = (level - 1) * 0.05`，`recipe_bonus = discovered_recipes.len() * 0.04`，Buff 倍率封顶 `2.5x`。 |
-| **离线收益桶** | 应用启动时计算 `elapsed = now.saturating_sub(last_settled_at).min(8 * 3600)`。当 `elapsed >= 300`（至少离线 5 分钟）时，按在线综合速率的 **55%** 结算进 `pending_offline_coins`（向下取整）。 | 防系统时钟回拨保护（`saturating_sub`）；有可领离线收益时在桌宠旁显示轻气泡，点击一键领取，不弹模态框。 |
+| **键鼠计数与阶梯盲盒** | 每次有效按键按下或鼠标点击计 `+1`（同时给予 `+0.2` 经验，累计取整）。每日盲盒门槛阶梯制：**第 1 个 100 次、第 2 个 300 次、第 3 个 600 次、第 4 个起固定 1,000 次**。 | 过滤键盘长按连发（Key Repeat）；有效输入速率上限 `15 次/秒`；溢出进度保留至下一箱；跨日重置阶梯，保留未开盲盒。 |
+| **滋滋炙烤连击（Sizzle Fever）** | 维护瞬态热度槽 `sizzle_heat`（`0.0..=100.0`）。每次有效输入 `+1.2` 热度；停止输入超 `3s` 后按 `-3.0/s` 回落。满 `100.0` 触发 **Sizzle Fever（60 秒）**：盲盒进度 **×1.5**，桌宠冒出轻量 SVG 蒸汽/小星火。 | 结束时热度柔和回落至 `30.0`，无惩罚、不弹窗；静默模式下只享受倍率加成，不显示特效。 |
+| **本地桌面行为感知与职业演化（新增）** | `hanbao-platform` 每 `5s` 本地轮询前台进程名并映射为 4 类活动，每累计满 `60s` 同类活动产出对应**灵感碎片 +1** 与**职业经验 +1**：<br>- `Focus`（IDE/文档/笔记/终端）→ `focus_gear`（逻辑齿轮）+ 极客主厨经验<br>- `Leisure`（视频/社交/资讯浏览器）→ `slacker_crumb`（摸鱼碎屑）+ 摸鱼观察员经验<br>- `Media`（系统音频/音乐播放）→ `rhythm_note`（律动音符）+ 赛博 DJ 经验<br>- `HighAPM`（Sizzle Fever 或高频键鼠分钟）→ `spark_ember`（热力火花）+ 键鼠狂人经验 | 仅统计本地白名单分类，单类碎片每日产出上限 `180` 个；职业等级每 `120` 经验升 1 级（解锁称号与轻量吐槽举牌文案，静默模式自动抑制举牌）。 |
+| **今日份巨无霸叠层（Daily Tower）** | 当日敲击达成 `1,000 / 3,000 / 5,000 / 10,000` 次里程碑时，发放芝士币（`+15 / +25 / +40 / +80`），`daily_stack_layers` 从 `0` 增至 `4`（双层肉饼 → 流心煎蛋 → 脆培根 → 黄金洋葱圈）。 | 桌宠本体随叠层实时增高，跨日清零当天叠层，永久记录 `max_daily_stack`。 |
+| **在线与离线挂机收益** | 在线每 `60s` 结算一次，基础速率 `1.0` 芝士币/分、`1.0` 经验/分。综合倍率：`total_idle_mult = (1.0 + level_bonus + recipe_bonus + affix_idle_bonus) * active_buff_mult`（Buff 倍率封顶 `2.5x`）。离线超过 `5 分钟` 时按在线综合速率的 **55%** 结算，上限 `8 小时`（可被词条扩展至最高 `12 小时`）。 | `level_bonus = (level - 1) * 0.05`，`recipe_bonus = discovered_recipes.len() * 0.04`；防系统时钟回拨（`saturating_sub`）；上线以轻徽章一键领取。 |
 
-### 2.2 辅助循环：既有 `ActivityEvent` 倍率 Buff（占 20%–30% 产出）
+### 2.2 辅助循环：既有 `ActivityEvent` 与灵动岛联动（占 20%–30% 产出）
 
-直接复用已在 `crates/hanbao-core/src/events.rs` 中导出的 `ActivityEvent`：
+直接复用 `crates/hanbao-core/src/events.rs` 的 `ActivityEvent`，并新增 2 个纯事实事件：
 
-| 事件变体 | 即时奖励 | 限时 Buff 效果 | 节流与日上限 |
+| 事件变体 | 即时奖励 | 限时 Buff / 状态效果 | 节流与日上限 |
 | :--- | :--- | :--- | :--- |
-| `PomodoroCompleted` | `+30` 芝士币、`+20` 经验、盲盒进度 `+150` | 激活 25 分钟 `pomodoro_boost`（挂机倍率 `×1.5`） | 每日最多 12 次 |
-| `WordBatchCompleted` | `+15` 芝士币、`+10` 经验 | 激活 30 分钟 `word_clarity`（敲击计入盲盒倍率 `×1.2`） | 每日最多 10 次 |
+| `PomodoroCompleted` | `+30` 芝士币、`+20` 经验、`+5` 逻辑齿轮、盲盒进度 `+150` | 激活 25 分钟 `pomodoro_boost`（挂机倍率 `×1.5`） | 每日最多 12 次 |
+| `WordBatchCompleted` | `+15` 芝士币、`+10` 经验、`+3` 逻辑齿轮 | 激活 30 分钟 `word_clarity`（盲盒进度 `×1.2`） | 每日最多 10 次 |
 | `HealthCheckIn` | `+10` 芝士币、`+8` 经验 | 激活 20 分钟 `health_vitality`（挂机倍率 `×1.1`） | 每日最多 8 次 |
-| `AgentTaskCompleted` | `+5` 芝士币、`+5` 经验 + 桌宠欢呼 toast | 无独立倍率，刷新「专注/元气」轻状态 | 冷却 5 分钟 |
+| `AgentTaskCompleted` | `+5` 芝士币、`+5` 经验、`+2` 逻辑齿轮 | 刷新元气状态 + 轻欢呼气泡 | 冷却 5 分钟 |
+| `AppCategoryPulse`（新增） | 推进对应类别 60s 累计器 | 驱动职业经验、碎片产出与 `is_quiet_mode` 切换 | 每 `5s` 聚合发射 |
+| `MediaPlaybackPulse`（新增） | 播放中每 60s 产出 `+1` 律动音符 | 桌宠切入轻节拍摇摆态 | 每 `10s` 聚合发射 |
 
-### 2.3 MVP 极简奖励出口与「隐藏菜谱研发」
+### 2.3 主动轻度日常层：词条化 7 层部件、Shader 异色变异、基因融合炉与每日悬赏
 
-MVP 阶段不依赖外部美术流水线，内置最小闭环目录（后续无痛迁移到 `assets/pet-catalog.json`）：
+无需新增大量原画，用**部件实例 + 渲染变体（Shader/CSS Filter）+ 词条池**把耐玩度拉升一个量级，并原生兼容 Phase 1 的 7 层纸娃娃管线（`layer: 0..=6`，MVP 先开放 `palette` 与 `hat` 两个可见槽位，其余 5 层数据结构就位）：
 
-- **5 套 CSS 变量配色（`palette`）**：
-  - `butter`（经典芝士，默认免费解锁）
-  - `charcoal`（竹炭黑金，直购 `80` 币）
-  - `matcha`（宇治抹茶，直购 `80` 币）
-  - `strawberry`（草莓甜心，直购 `80` 币）
-  - `cyber`（赛博霓虹，直购 `100` 币）
-- **4 个帽子槽位选项（`hat`，含无帽子 + 3 个内联占位 SVG）**：
-  - `hat_none`（无头饰，默认解锁）
-  - `hat_chef`（厨师帽，直购 `120` 币）
-  - `hat_crown`（小皇冠，直购 `120` 币）
-  - `hat_headphones`（监听耳机，直购 `120` 币）
+#### 1. 部件品质、零美术成本变体（`variant`）与词条池
+每次开盲盒或融合都会生成一个独立的 `PartInstance`：
+- **基础目录（MVP 最小闭环，后续无缝扩展至 `assets/pet-catalog.json`）**：
+  - `palette`（5 套 CSS 变量配色）：`butter`（默认）、`charcoal`（80 币）、`matcha`（80 币）、`strawberry`（80 币）、`cyber`（100 币）。
+  - `hat`（4 个头饰，含无头饰 + 3 个内联 SVG）：`hat_none`（默认）、`hat_chef`（120 币）、`hat_crown`（120 币）、`hat_headphones`（120 币）。
+- **5 种零原画变体（`variant`）**（纯 CSS/SVG 滤镜实现，零新增位图）：
+  - `normal`（常规，基础权重 `76%`）
+  - `pastel`（马卡龙柔粉，权重 `12%`，`filter: saturate(0.75) brightness(1.08) hue-rotate(15deg)`）
+  - `holo`（全息扫光，权重 `6%`，CSS 渐变高光扫过动画）
+  - `glitch`（赛博故障，权重 `4%`，轻量色散偏移描边）
+  - `gold`（鎏金限定，权重 `2%`，暖金高光 + 极简星点）
+- **4 种品质与轻功能词条（`affixes`）**：
+  - `common`（0 词条）、`rare`（1 词条）、`epic`（1–2 词条）、`legendary`（2 词条）。
+  - 词条池示例：`idle_coins_pct`（+3%–12% 挂机币）、`chest_speed_pct`（+4%–15% 盲盒进度）、`focus_gear_pct`（+10%–25% 专注碎片）、`offline_cap_mins`（+30–120 分钟离线桶上限）、`variant_luck_pct`（+2%–8% 融合异色概率）。
 - **盲盒抽取规则**：
-  - 每次开启消耗 `unopened_chests -= 1`。
-  - 若存在未解锁的配色或帽子，**100% 优先从「未解锁池」中随机抽取 1 件**（MVP 阶段保证零挫败感）。
-  - 若 MVP 池已全解锁，自动折算为 `+35` 芝士币 + `+15` 经验。
-- **5 个隐藏菜谱（`Recipe Discovery`）**：每次更换配色或帽子时自动匹配，首次命中永久收录 `discovered_recipes`，每个菜谱永久提供 **+4% 在线挂机倍率**并触发庆祝提示：
+  - 消耗 `unopened_chests -= 1`。
+  - 若基础图鉴中仍有未拥有的模板，**前 6 次必优先补齐未解锁模板**（保证早期零挫败）；此后允许抽出重复模板的新 `variant` / 更高 `rarity` 实例，作为**基因融合炉**的优质素材。
 
-| 菜谱 ID | 触发组合（`palette` + `hat`） | 展示名称 |
-| :--- | :--- | :--- |
-| `recipe_michelin_classic` | `butter` + `hat_chef` | 《米其林经典堡》 |
-| `recipe_night_coder` | `charcoal` + `hat_headphones` | 《深夜码农堡》 |
-| `recipe_royal_matcha` | `matcha` + `hat_crown` | 《皇家抹茶甜点堡》 |
-| `recipe_berry_princess` | `strawberry` + `hat_crown` | 《草莓甜心公主堡》 |
-| `recipe_cyber_dj` | `cyber` + `hat_headphones` | 《赛博音浪堡》 |
+#### 2. 基因融合炉（Fusion Oven — 核心货币与废件回收池）
+- **配方**：消耗 **3 件未穿戴部件实例** + **30 芝士币** + **10 个任意灵感碎片**。
+- **产出规则**：
+  - 从 3 件投入部件中随机继承 1 个目标模板（优先继承品质最高者），成品品质至少不低于投入件的最低品质，且有 `35%` 概率升阶。
+  - **异色保底（Pity Counter）**：融合自带更高的稀有变体概率（`holo/glitch/gold` 合计 `25%`）；每连续 `10` 次未出稀有变体，第 `10` 次**100% 保底产出 `holo` / `glitch` / `gold` 之一**并清零保底计数。
+  - 重复低品质部件也可直接分解为 `+12` 芝士币 + `+2` 热力火花，彻底杜绝背包冗余与货币溢出。
+
+#### 3. 隐藏菜谱、变异图鉴与每日 3 条悬赏订单
+- **5 个隐藏菜谱（`Recipe Discovery`）**：穿戴对应 `palette + hat` 首次触发，每个永久 `+4%` 在线挂机倍率：
+  - `butter + hat_chef` → 《米其林经典堡》
+  - `charcoal + hat_headphones` → 《深夜码农堡》
+  - `matcha + hat_crown` → 《皇家抹茶甜点堡》
+  - `strawberry + hat_crown` → 《草莓甜心公主堡》
+  - `cyber + hat_headphones` → 《赛博音浪堡》
+- **变异图鉴（`codex_unlocked`）**：记录所有已点亮的 `(template_id, variant)` 组合；每点亮 `5` 个图鉴格子永久 `+2%` 挂机倍率，并在 Phase 4 直接挂钩 Steam 成就。
+- **每日悬赏订单（`daily_bounties`，每天 0 点刷新 3 条）**：例如「今日累计专注 30 分钟」「触发 2 次 Sizzle Fever」「在融合炉合成 1 次部件」「递给伙伴 1 次咖啡」，每完成 1 条奖励 `+40` 芝士币 + `+1` 盲盒或指定碎片。
+
+#### 4. 灵动岛轻社交与异步串门（MVP 本地 NPC 跑通，Phase 5 零重构接真实好友）
+- **共鸣伙伴胶囊（灵动岛折叠区 1–3 槽位）**：展示伙伴的当前状态（如“隔壁拉面堡 · 专注 38m”）。点击「递杯咖啡 / 碰拳」消耗 `10` 芝士币，立即触发 **30 分钟 `resonance_boost`（全产出 `×1.5`）**，每日上限 3 次。
+- **异步串门便签（`sticky_notes`）**：每天上线或完成悬赏时，伙伴会在桌宠角落留下一张轻量可拖动/可一键关闭的小便签（如“今天的代码没有 Bug！”），并顺手留下 `+15` 芝士币的“串门小费”。
+- **无缝演进**：MVP 阶段由内置 3 个本地 NPC 邻居驱动完整状态机与 UI；Phase 5 接入 `hanbao-social` 后，仅替换数据源为真实好友心跳与异步信箱，引擎与前端零返工。
 
 - **升级经验公式**：`exp_to_next(level) = 100 * level`（满额自动升级并保留溢出经验）。
 
-## 3. 持久化 Schema 规范（`%APPDATA%\hanbao\pet_state.json`）
+## 3. 持久化 Schema v3 规范（`%APPDATA%\hanbao\pet_state.json`）
 
-在已有 `crates/hanbao-pet-game/src/schema.rs` 的 `PetSaveState` 上扩展字段，所有新增字段必须标注 `#[serde(default)]` 以确保向下兼容既有骨架存档：
+将 `hanbao-pet-game` 的 `PetSaveState` 升级为 **`schema_version: 3`**，全部新增字段标注 `#[serde(default)]` 并提供 `migrate_to_v3()`，确保既有 v1 / v2 存档无损升级（旧版 `unlocked_palettes / unlocked_hats` 自动转为 `common + normal` 的 `part_instances`）：
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
+  "revision": 1,
+  "updated_at_ms": 1797384000000,
   "pet_id": "uuid-v4",
   "nickname": "小汉堡",
   "level": 1,
   "exp": 0,
   "cheese_coins": 0,
-  "mood": "chill",
-  "equipped": {
-    "palette": "butter",
-    "hat": "hat_none"
+  "fragments": {
+    "focus_gear": 0,
+    "slacker_crumb": 0,
+    "rhythm_note": 0,
+    "spark_ember": 0
   },
-  "unlocked_palettes": ["butter"],
-  "unlocked_hats": ["hat_none"],
+  "mood": "chill",
+  "equipped_slots": {
+    "palette": "inst-butter-default",
+    "hat": "inst-hat-none-default"
+  },
+  "part_instances": [
+    {
+      "instance_id": "inst-butter-default",
+      "template_id": "butter",
+      "layer": 0,
+      "slot": "palette",
+      "rarity": "common",
+      "variant": "normal",
+      "affixes": [],
+      "origin": "starter",
+      "created_at_ms": 1797384000000
+    }
+  ],
+  "codex_unlocked": ["butter:normal", "hat_none:normal"],
   "discovered_recipes": [],
+  "fusion": {
+    "total_fusions": 0,
+    "rare_variant_pity": 0
+  },
+  "career": {
+    "focus_xp": 0,
+    "leisure_xp": 0,
+    "media_xp": 0,
+    "apm_xp": 0,
+    "equipped_title": "新手汉堡学徒"
+  },
   "idle": {
-    "last_settled_at": 1797240900,
+    "last_settled_at": 1797384000,
     "pending_offline_coins": 0,
     "pending_offline_secs": 0
   },
@@ -105,103 +158,121 @@ MVP 阶段不依赖外部美术流水线，内置最小闭环目录（后续无�
     "max_daily_stack": 0
   },
   "active_buffs": [],
+  "daily_bounties": [],
+  "social_inbox": {
+    "resonance_buff_until": 0,
+    "today_resonance_count": 0,
+    "sticky_notes": [],
+    "visiting_pets": []
+  },
   "daily_caps": {
-    "date": "2026-12-14",
+    "date": "2026-12-15",
     "pomodoro_count": 0,
     "word_batch_count": 0,
     "health_count": 0,
     "last_agent_reward_at": 0,
-    "milestones_claimed": []
+    "milestones_claimed": [],
+    "fragment_earned_today": {
+      "focus_gear": 0,
+      "slacker_crumb": 0,
+      "rhythm_note": 0,
+      "spark_ember": 0
+    }
   }
 }
 ```
 
-> **说明**：`sizzle_heat` 和 `fever_until` 属于纯运行时瞬态（重启归零），不需要写入 `pet_state.json`，只在推送给前端的 `PetGameSnapshot` DTO 中携带。
+> **说明**：`sizzle_heat`、`fever_until`、`is_quiet_mode` 与 `current_app_category` 均为纯运行时瞬态，不落盘，仅在推送给前端的 `PetGameSnapshot` DTO 中携带。每次成功落盘时递增 `revision += 1` 并刷新 `updated_at_ms`。
 
 ## 4. 分步工程实施清单（Step 1 – Step 5）
 
-### Step 1：Win32 Raw Input 全局键鼠计数源（`crates/hanbao-platform`）
+### Step 1：Win32 Raw Input 计数源 + 本地进程分类器（`crates/hanbao-platform`）
 
-1. 在 `crates/hanbao-platform/src/` 下新建 `input_counter.rs` 并从 `lib.rs` 导出（非 Windows 平台提供 no-op stub，保证跨平台 `cargo check` 通过）。
-2. 使用 Windows Raw Input API（`RegisterRawInputDevices` 注册键盘 `usUsagePage = 0x01, usUsage = 0x06` 与鼠标 `usUsagePage = 0x01, usUsage = 0x02`，标志位 `RIDEV_INPUTSINK`）挂载在独立后台线程的隐藏消息窗口（`HWND_MESSAGE`）。
-3. **去连发与纯计数逻辑**：
-   - 键盘：仅处理 `WM_INPUT` 内的 `RIM_TYPEKEYBOARD`。维护一个长度为 256 的本地 `bool` 数组按扫描码/虚拟键索引记录当前按下状态；仅在「从未按下 → 按下」跳变时将 `AtomicU32` 键击计数 `+1`，抬起（`RI_KEY_BREAK`）时清零，彻底过滤长按连发且不存储任何键序历史。
-   - 鼠标：仅在 `usButtonFlags` 包含 `RI_MOUSE_LEFT_BUTTON_DOWN`、`RI_MOUSE_RIGHT_BUTTON_DOWN` 或 `RI_MOUSE_MIDDLE_BUTTON_DOWN` 时将 `AtomicU32` 点击计数 `+1`。
-4. 启动独立异步/定时汇总任务：每 `1500ms` 原子交换读取增量，若 `key_presses + mouse_clicks > 0`，通过回调/闭包向 `ChannelBus` 发送 `ActivityEvent::InputActivitySummary`；监听 `CancellationToken` 时优雅销毁消息窗口并退出线程。
-5. 在 `apps/desktop/src-tauri/src/pet_host.rs`（受 `#[cfg(feature = "pet-game")]` 门控）启动该采集器，确保 `lite` 变体完全不启动全局输入监听。
+1. **Raw Input 键鼠计数（`input_counter.rs`）**：
+   - 使用 Windows Raw Input API（`RegisterRawInputDevices`，标志位 `RIDEV_INPUTSINK`）挂载在独立后台线程的隐藏消息窗口（`HWND_MESSAGE`）；非 Windows 平台提供 no-op stub。
+   - 键盘维护长度为 256 的本地 `bool` 数组按扫描码去连发，仅「未按下 → 按下」跳变时 `AtomicU32` `+1`，不记录任何键序；鼠标监听左/中/右键按下事件计数。
+   - 每 `1500ms` 原子交换增量，非零时向 `ChannelBus` 发送 `ActivityEvent::InputActivitySummary`。
+2. **本地进程分类与静默检测（`activity_classifier.rs`）**：
+   - 每 `5s` 通过 Win32 `GetForegroundWindow` + `GetWindowThreadProcessId` + `QueryFullProcessImageNameW` 获取当前前台可执行文件名（**不读取窗口标题**），并检查是否处于全屏独占/会议白名单。
+   - 通过内置静态白名单表映射为 `AppCategory::{Focus, Leisure, Media, Idle}` 以及 `is_quiet_mode: bool`（匹配常见全屏游戏或 Zoom/Teams/腾讯会议/飞书会议等），仅发送枚举脉冲 `ActivityEvent::AppCategoryPulse`。
+3. 两个采集器均由 `hanbao-pro` 插件宿主层在 `pro` 变体启动时拉起，监听 `CancellationToken` 优雅退出；`lite` 与 `community` 变体不启动。
 
-### Step 2：完善 `crates/hanbao-pet-game` 核心引擎与存储
+### Step 2：升级 `hanbao-pet-game` 核心引擎与 Schema v3 存储（私有仓 `hanbao-pro`）
 
-在 `crates/hanbao-pet-game/src/` 下拆分为清晰模块：
+在 `hanbao-pet-game/src/` 下保持清晰模块化拆分：
 
-- `schema.rs`：定义 `PetSaveState`、`PetGameSnapshot`（含瞬态 `sizzle_heat`、`is_fever`、`fever_remaining_secs`、`chest_target`、`exp_to_next`、`idle_coins_per_min`、`daily_receipt`）、`ChestOpenResult`、`PetGameToast`。
-- `catalog.rs`：声明式静态定义 MVP 的 5 套配色、4 个帽子选项、5 个隐藏菜谱及阶梯盲盒/里程碑常量表，提供查询与配方匹配函数 `match_recipe(palette, hat) -> Option<&RecipeDef>`。
-- `engine.rs`：**纯内存状态机**（无 I/O、时间由调用方传入 `now_ts: i64` 以便单元测试）：
-  - `settle_offline(now_ts)`：结算离线收益桶与跨日重置检查。
-  - `on_input_summary(keys, clicks, window_ms, now_ts)`：速率封顶（`15/s`）、推进 `sizzle_heat` 与 Fever 状态、按倍率累加 `chest_progress` 并产出盲盒、触发当日里程碑与 `daily_stack_layers`。
-  - `on_tick(now_ts)`：热度回落、过期 Buff 清理、每 60 秒结算在线挂机币与经验、升级结算。
-  - `on_activity_event(event, now_ts)`：处理番茄钟/背词/健康打卡/Agent 任务奖励与 Buff。
-  - `claim_offline()`、`open_chest(rng_seed)`、`equip_item(slot, item_id)`（含隐藏菜谱检测）、`unlock_item(slot, item_id)`。
-- `storage.rs`：实现 `%APPDATA%\hanbao\pet_state.json` 的读取（损坏时自动备份为 `.bak` 并回退默认存档）与原子写入（先写 `pet_state.json.tmp` 再 `rename`）。
-- `lib.rs`：`PetGameRuntime` 持有 `Arc<Mutex<PetGameEngine>>`（或 `tokio::sync::RwLock`），同时运行：
-  - `broadcast::Receiver<ActivityEvent>` 消费循环；
-  - `1s` 节拍器驱动 `on_tick`（热度衰减、在线挂机结算）与 `30s` 节流存盘；
-  - 对外暴露同步/异步命令方法与 `state-changed` / `toast` 通知回调；收到 `CancellationToken` 取消信号时立即执行一次最终存盘。
+- `schema.rs`：定义 Schema v3 `PetSaveState`、`PartInstance`、`Affix`、`DailyBounty`、`StickyNote`、`PetGameSnapshot`、`ChestOpenResult`、`FusionResult`、`PetGameToast`，以及 `migrate_v1_v2_to_v3()`。
+- `catalog.rs`：声明式定义 5 套配色、4 个帽子、5 种 `variant` 权重表、词条池、5 个隐藏菜谱、4 条职业称号阶梯、每日悬赏模板池与 3 个 MVP 本地 NPC 串门伙伴。
+- `engine.rs`：**纯内存确定性状态机**（无 I/O，时间与 RNG 种子由外部注入便于单测）：
+  - `settle_offline(now_ts)`：结算离线桶（纳入词条扩展上限）、跨日重置阶梯/叠层/日上限并刷新 3 条 `daily_bounties` 与 1 条每日 NPC 串门便签。
+  - `on_input_summary(keys, clicks, window_ms, now_ts)`：15/s 封顶、推进 `sizzle_heat` & Fever、按词条与共鸣倍率推进盲盒与里程碑。
+  - `on_app_category_pulse(category, is_quiet, now_ts)`：更新 `is_quiet_mode`，按 60s 桶累积 4 类碎片与职业 XP，触达升级阈值解锁新称号。
+  - `on_tick(now_ts)`：热度回落、过期 Buff 与共鸣清理、每 60s 结算在线挂机收益、自动升级。
+  - `on_activity_event(event, now_ts)`：处理番茄钟/背词/健康打卡/Agent 任务/媒体播放脉冲。
+  - `open_chest(rng_seed)`：前 6 次优先未解锁模板，之后产出带 `rarity + variant + affixes` 的 `PartInstance` 并更新 `codex_unlocked`。
+  - `fuse_parts(instance_ids: [String; 3], fragment_type, rng_seed)`：校验 3 件未穿戴实例 + 30 币 + 10 碎片，执行升阶与 10 次保底异色判定，记录 `codex_unlocked` 并推进相关悬赏进度。
+  - `salvage_part(instance_id)`：分解未穿戴重复件返还 `+12` 币 + `+2` 热力火花。
+  - `equip_instance(slot, instance_id)` & `unlock_template(slot, template_id)`：换装自动重算词条总加成并检测隐藏菜谱。
+  - `claim_bounty(bounty_id)`、`trigger_resonance(partner_id, now_ts)`、`dismiss_sticky_note(note_id)`。
+- `storage.rs`：加载与兼容迁移 `pet_state.json`（损坏时备份 `.bak` 并回退默认档），原子写入时自动递增 `revision` 并更新 `updated_at_ms`。
+- `lib.rs`：`PetGameRuntime` 消费 `broadcast::Receiver<ActivityEvent>`，以 `1s` 节拍器驱动 `on_tick`、`30s` 节流存盘，并在退出信号时执行最终落盘。
 
-### Step 3：Tauri 宿主层 IPC 契约（`pet_commands.rs` & `lib.rs`）
+### Step 3：Tauri `hanbao-pro` 插件 IPC 契约
 
-全部代码严格包裹在 `#[cfg(feature = "pet-game")]` 内：
+所有命令均注册在 `hanbao-pro` 插件层（仅 `pro` 变体暴露）：
 
-1. 在 `apps/desktop/src-tauri/src/pet_commands.rs` 新增 5 个命令并在 `lib.rs` 注册：
+1. **核心命令（10 个）**：
    - `pet_game_get_state() -> Result<PetGameSnapshot, String>`
    - `pet_game_claim_offline() -> Result<PetGameSnapshot, String>`
    - `pet_game_open_chest() -> Result<ChestOpenResult, String>`
-   - `pet_game_equip_item(slot: String, item_id: String) -> Result<PetGameSnapshot, String>`（`slot` 仅允许 `"palette"` 或 `"hat"`）
-   - `pet_game_unlock_item(slot: String, item_id: String) -> Result<PetGameSnapshot, String>`
-2. 事件推送规范：
-   - `pet-game:state-changed`：常规输入和热度变化按 `1500ms` 节流推送；开箱、领离线桶、换装、升级、进入 Fever、发现新菜谱时立即推送。
-   - `pet-game:toast`：推送轻量瞬时提示事件（如 `chest_ready`、`recipe_discovered`、`milestone_reached`、`level_up`），供桌宠窗口展示 2.5 秒自动消失的小气泡。
+   - `pet_game_equip_instance(slot: String, instance_id: String) -> Result<PetGameSnapshot, String>`
+   - `pet_game_unlock_template(slot: String, template_id: String) -> Result<PetGameSnapshot, String>`
+   - `pet_game_fuse_parts(instance_ids: Vec<String>, fragment_type: String) -> Result<FusionResult, String>`
+   - `pet_game_salvage_part(instance_id: String) -> Result<PetGameSnapshot, String>`
+   - `pet_game_claim_bounty(bounty_id: String) -> Result<PetGameSnapshot, String>`
+   - `pet_game_trigger_resonance(partner_id: String) -> Result<PetGameSnapshot, String>`
+   - `pet_game_dismiss_note(note_id: String) -> Result<PetGameSnapshot, String>`
+2. **事件推送规范**：
+   - `pet-game:state-changed`：常规输入与热度按 `1500ms` 节流推送；开箱、融合、领赏、换装、升级、触发共鸣时立即推送。
+   - `pet-game:toast`：推送轻量 2.5s 自动消失气泡（`chest_ready` / `rare_variant_hit` / `recipe_discovered` / `bounty_done` / `level_up`）；当 `is_quiet_mode === true` 时后端直接抑制非主动操作产生的 toast。
 
-### Step 4：前端最小闭环（`apps/desktop/src/pet/` & `src/pet-menu/`）
+### Step 4：前端覆写层最小闭环（`hanbao-pro` Vite Overlay）
 
-1. **共享类型（`apps/desktop/src/shared/types.ts`）**：补齐 `PetGameSnapshot`、`ChestOpenResult`、`PetGameToast` 与对应 IPC 封装。
-2. **桌宠本体视觉（`apps/desktop/src/pet/`）**：
-   - **CSS 变量换色**：在汉堡根容器挂载 `data-palette="butter|charcoal|matcha|strawberry|cyber"`，通过 CSS 变量统一驱动面包、肉饼、芝士与描边配色，复用现有 `BURGER_MOTION_SRC` 弹跳动画。
-   - **占位帽子槽位**：在汉堡顶层预留 `<g data-layer="hat">`，内联渲染 `hat_chef` / `hat_crown` / `hat_headphones` 三个极简扁平矢量帽（为后续 7 层纸娃娃保持完全一致的挂点语义）。
-   - **今日叠层夹心**：在汉堡中段预留 `<g data-layer="daily-stack">`，按 `daily_stack_layers (0..=4)` 动态渲染额外肉饼/煎蛋/培根/洋葱圈夹层并平滑抬高顶包 `translateY`。
-   - **滋滋连击动效**：`is_fever === true` 时在容器上切换 `.is-sizzle-fever` 类，通过纯 CSS 动画渲染 2–3 缕轻量上升蒸汽/小星火（GPU 合成层 `transform/opacity`，不触发重排）。
-   - **轻交互气泡**：仅在 `pending_offline_coins > 0` 或 `unopened_chests > 0` 时在桌宠右上角显示紧凑小徽章，点击直接调用 `pet_game_claim_offline` 或 `pet_game_open_chest`，避免遮挡视野。
-3. **养成与换装面板（`apps/desktop/src/pet-menu/`）**：
-   - 新增「汉堡养成」轻量标签页（纯 Vanilla TS DOM 更新），包含：
-     - 顶部状态条：等级、经验进度、芝士币、当前挂机速率（含 Buff 与菜谱加成明细）、Sizzle 热度条与盲盒进度条（支持一键开箱）。
-     - 换装区：5 套配色色块 + 4 个帽子按钮（未解锁显示直购价格，已解锁点击即穿）。
-     - 菜谱图鉴与今日小票：展示 5 个隐藏菜谱（未发现显示 `???` 提示，已发现显示名称与 `+4%` 加成）+ 一行「今日份汉堡小票」（今日敲击数、当前叠层数、历史最高层数）。
+1. **共享类型（`shared/types.ts`）**：补齐 Schema v3 的 `PetGameSnapshot`、`PartInstance`、`FusionResult`、`DailyBounty`、`StickyNote` 与 IPC 封装。
+2. **桌宠本体视觉（`pet/`）**：
+   - **配色 + 零美术变体管线**：汉堡根容器挂载 `data-palette="..."` 与 `data-variant="normal|pastel|holo|glitch|gold"`，用纯 CSS 变量 + 合成层滤镜/扫光动画（`transform/opacity/filter`）实现异色、全息、故障、鎏金效果，直接兼容后续 7 层 WebP 图层。
+   - **槽位与叠层**：保留 `<g data-layer="hat">`（3 顶内联矢量帽）与 `<g data-layer="daily-stack">`（`0..=4` 层夹心动态抬高顶包），以及 `.is-sizzle-fever` 蒸汽动效。
+   - **轻交互气泡与串门便签**：仅在非静默态且存在待领离线币/未开盲盒时显示右上角迷你徽章；桌面角落渲染最多 1 张可拖动、一键关闭的伙伴便签（带领取小费按钮）。
+3. **灵动岛轻社交共鸣胶囊（通过 `shared/` 只读快照渲染）**：
+   - 在灵动岛展开态增加 1 行紧凑的「共鸣伙伴」胶囊条（1–3 个伙伴状态点），点击「递咖啡」调用 `pet_game_trigger_resonance` 激活 30 分钟双倍掉落，无需切窗口。
+4. **养成与融合面板（`pet-menu/`，纯 Vanilla TS DOM）**：
+   - **总览与悬赏页**：等级、经验、芝士币、4 种灵感碎片、当前职业称号、Sizzle 热度条、盲盒进度（一键开箱）+ 3 条每日悬赏订单卡片。
+   - **换装与词条页**：按槽位展示已有 `PartInstance`（带品质色框、变体徽章、词条属性明细），支持穿戴、直购未解锁基础模板、或一键分解多余件。
+   - **基因融合炉页**：3 个投料槽 + 碎片选择器 + 醒目的「异色保底进度条（`X / 10`）」+ 融合结果动效卡片。
+   - **图鉴与串门页**：5 个隐藏菜谱进度、`(template × variant)` 变异图鉴矩阵、今日份汉堡小票，以及伙伴串门记录。
 
 ### Step 5：后续阶段边界声明（本轮明确不做）
 
-编码 Agent 完成上述 MVP 后立即停止扩 scope，以下内容留待后续独立里程碑：
-- 完整 7 层纸娃娃换型与透明 WebP 贴纸挂载（按 `hanbao-skin-asset-pipeline-agent-guide.md` 推进）。
-- 异步串门与实时同屏组队（`crates/hanbao-social`）。
+编码 Agent 完成上述 MVP 后立即停止扩 scope，以下内容留待既定后续里程碑：
+- 7 层纸娃娃全量换型与外部 WebP 贴纸资源生产（按 Phase 1 `hanbao-skin-asset-pipeline-agent-guide.md` 推进，直接复用本轮 `PartInstance` 与 `data-variant` 管线）。
+- 真实多端网络联机、好友列表与实时自习室房间（Phase 5 `crates/hanbao-social`，直接接管本轮 `social_inbox` 与共鸣接口）。
 
 ## 5. 验收测试与构建检查清单
 
 编码 Agent 提交前必须全部跑通并汇报结果：
 
 1. **`hanbao-pet-game` 单元测试（`cargo test -p hanbao-pet-game`）**：
-   - 阶梯盲盒阈值验证：`100 → 300 → 600 → 1000`，以及跨日重置阶梯但保留未开盲盒。
-   - 速率封顶与连发保护：单秒超 `15` 次输入被正确截断。
-   - Sizzle Fever 状态机：升温触发 `×1.5` 盲盒进度加成、60 秒到期回落至 `30.0`、停手 3 秒后温和衰减。
-   - 隐藏菜谱发现：穿戴指定 `palette + hat` 首次触发收录与 `+4%` 挂机加成，重复穿戴不重复触发。
-   - 今日叠层里程碑：`1k / 3k / 5k / 10k` 依次增加 `daily_stack_layers` 并发放芝士币，跨日清零且保留 `max_daily_stack`。
-   - 离线收益桶：8 小时上限截断、不足 5 分钟不弹气泡、系统时间回拨（`now < last_settled_at`）返回 0 不 panic。
-   - 盲盒抽卡：未解锁池优先、全解锁后正确折算 `+35` 币。
-   - 持久化原子写：正常读写、旧版 `schema_version: 1` 存档向下兼容、损坏 JSON 自动回退。
-2. **Rust 双版本编译矩阵**：
-   - `cargo check --workspace`（0 错误、0 新增警告）
-   - `cargo check -p hanbao-desktop --no-default-features --features lite`（0 错误、0 新增警告）
-   - `cargo check -p hanbao-desktop --features full`（0 错误、0 新增警告）
-   - `cargo test --workspace --no-fail-fast`（新增测试全绿，不引入回归）
-3. **前端构建与依赖审计**：
-   - `npm run build:vite:lite`：确认输出目录仍不包含 `pet`、`pet-menu` 与游戏状态代码。
-   - `npm run build`：Full 变体构建成功，且 `src/island/` 零引用 `src/pet/` 或 `src/pet-menu/`。
-   - 检查 `crates/hanbao-{core,platform,storage,modules}/Cargo.toml` 均未引入 `hanbao-pet-game` 或 AGPL 依赖。
+   - **Schema 兼容迁移**：旧版 `schema_version: 1` 与 `2` 存档无损迁移至 `v3`，原已解锁配色/帽子自动生成合法 `PartInstance` 并点亮基础图鉴；损坏 JSON 自动备份 `.bak` 回退。
+   - **阶梯盲盒与防刷**：`100 → 300 → 600 → 1000` 阶梯正确推进，跨日重置阶梯但保留未开盲盒；单秒超 `15` 次输入被截断。
+   - **Sizzle Fever & 静默模式**：升温触发 `×1.5` 盲盒进度、60s 到期回落 `30.0`、停手 3s 回落；`is_quiet_mode = true` 时收益正常结算但被动 toast 被抑制。
+   - **本地职业与碎片**：4 类 `AppCategoryPulse` 每累计 60s 正确产出对应碎片与职业 XP，并遵守单类每日 `180` 上限。
+   - **基因融合炉与保底**：扣减 3 件未穿戴部件 + 30 币 + 10 碎片；禁止投入已穿戴部件；连续 9 次未出稀有变体后第 10 次 100% 触发 `holo/glitch/gold` 并重置 `rare_variant_pity`。
+   - **词条汇总、菜谱与每日悬赏**：穿戴带词条实例正确影响挂机倍率/盲盒速度/离线桶上限；5 个隐藏菜谱首次命中 `+4%` 且不重复触发；悬赏达成与领奖状态流转正确。
+   - **共鸣与离线桶**：递咖啡触发 30 分钟 `×1.5`（日限 3 次）；离线桶支持词条扩展上限、不足 5 分钟不提示、时钟回拨不 panic。
+2. **Rust 多变体编译矩阵**：
+   - 公开仓 `cargo check --workspace` 与 `lite` / `community` 变体编译 0 错误、0 新增警告。
+   - 私有仓 `hanbao-pro` `pro` 变体编译与 `cargo test --workspace --no-fail-fast` 全绿。
+3. **前端构建、隐私与依赖审计**：
+   - `npm run build:vite:lite` 产物确认零 `pet`、`pet-menu`、`pro` 游戏代码泄漏；`island/` 零直接引用 `pet/` 或 `pet-menu/`。
+   - 审计 `activity_classifier.rs` 与 `input_counter.rs`：确认零 `WH_KEYBOARD_LL`/`WH_MOUSE_LL` 调用、零窗口标题与键码落盘/外发。
+   - 审计所有 `Cargo.toml` 与 `package.json`：零 `AGPL` 依赖，且 `hanbaodesktop` 公开仓各 crate 零反向依赖 `hanbao-pet-game`。

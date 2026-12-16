@@ -15,6 +15,8 @@ export interface PetMenuExtensionHost {
   showBanner(text: string, isError?: boolean): void;
   syncTheme(): void;
   openGameMode(): void;
+  setPanelLayout?(opts: { expanded: boolean; pinned: boolean }): void;
+  isPanelExpanded?(): boolean;
 }
 
 export interface PetMenuExtension {
@@ -25,6 +27,8 @@ export interface PetMenuExtension {
   getGameTabBadge(): string;
   getHeaderBadge(): string | null;
   renderGamePanel(container: HTMLElement): void;
+  updateGamePanel?(container: HTMLElement): boolean;
+  onMenuClosed?(): void;
   buildExtraRadialNodes(): PetMenuRadialNode[];
   getRadialStateKey(): unknown[];
   onBasePaletteSelected(palette: PaletteId): void;

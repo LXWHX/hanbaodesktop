@@ -1030,6 +1030,124 @@ pub fn word_cards_action(
 }
 
 #[tauri::command]
+pub async fn word_cards_lookup_example(
+    word: String,
+    lang: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let wc_mod = state.word_cards_mod.clone();
+    let res = tokio::task::spawn_blocking(move || wc_mod.lookup_example_blocking(&word, &lang))
+        .await
+        .map_err(|e| format!("lookup task failed: {e}"))?;
+    match res {
+        Ok((example, example_cn)) => Ok(serde_json::json!({
+            "example": example,
+            "example_cn": example_cn,
+        })),
+        Err(_) => Ok(serde_json::json!({
+            "example": "",
+            "example_cn": "",
+        })),
+    }
+}
+
+fn tts_audio_cache(
+) -> &'static std::sync::Mutex<(Vec<String>, std::collections::HashMap<String, String>)> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<(Vec<String>, std::collections::HashMap<String, String>)>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new((Vec::new(), std::collections::HashMap::new()))
+    })
+}
+
+#[tauri::command]
+pub async fn word_cards_tts_audio(
+    text: String,
+    lang: String,
+    accent: String,
+) -> Result<String, String> {
+    let clean = text.trim().to_string();
+    if clean.is_empty() {
+        return Err("empty text".to_string());
+    }
+    let lang_norm = if lang == "ja" { "ja" } else { "en" }.to_string();
+    let accent_norm = if accent == "uk" { "uk" } else { "us" }.to_string();
+    let cache_key = format!("{}:{}:{}", lang_norm, accent_norm, clean);
+
+    if let Ok(guard) = tts_audio_cache().lock() {
+        if let Some(cached) = guard.1.get(&cache_key) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let data_url = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        use base64::Engine as _;
+        let enc = hanbao_modules::winhttp::url_encode_component(&clean);
+        let urls: Vec<String> = if lang_norm == "ja" {
+            vec![
+                format!("https://dict.youdao.com/dictvoice?audio={}&le=jap", enc),
+                format!(
+                    "https://fanyi.baidu.com/gettts?lan=jp&text={}&spd=3&source=web",
+                    enc
+                ),
+            ]
+        } else {
+            let youdao_type = if accent_norm == "uk" { 1 } else { 2 };
+            let baidu_lan = if accent_norm == "uk" { "uk" } else { "en" };
+            vec![
+                format!(
+                    "https://dict.youdao.com/dictvoice?audio={}&type={}",
+                    enc, youdao_type
+                ),
+                format!(
+                    "https://fanyi.baidu.com/gettts?lan={}&text={}&spd=3&source=web",
+                    baidu_lan, enc
+                ),
+            ]
+        };
+
+        let opts = hanbao_modules::winhttp::HttpRequestOptions {
+            timeout_ms: 6000,
+            max_bytes: 2 * 1024 * 1024,
+            follow_redirects: true,
+            bypass_proxy: false,
+        };
+        let headers = [("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")];
+
+        for url in &urls {
+            if let Ok(resp) =
+                hanbao_modules::winhttp::request_bytes("GET", url, &headers, None, &opts)
+            {
+                if resp.status == 200 && resp.body.len() > 256 && !resp.body.starts_with(b"<") {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&resp.body);
+                    return Ok(format!("data:audio/mpeg;base64,{}", b64));
+                }
+            }
+        }
+        Err("online tts unavailable".to_string())
+    })
+    .await
+    .map_err(|e| format!("tts task failed: {e}"))??;
+
+    if let Ok(mut guard) = tts_audio_cache().lock() {
+        if !guard.1.contains_key(&cache_key) {
+            if guard.0.len() >= 128 {
+                let drop_count = guard.0.len() / 2;
+                let drained: Vec<String> = guard.0.drain(..drop_count).collect();
+                for old_key in drained {
+                    guard.1.remove(&old_key);
+                }
+            }
+            guard.0.push(cache_key.clone());
+        }
+        guard.1.insert(cache_key, data_url.clone());
+    }
+
+    Ok(data_url)
+}
+
+#[tauri::command]
 pub fn check_for_updates(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let st = state.inner().clone();
     tauri::async_runtime::spawn(async move {

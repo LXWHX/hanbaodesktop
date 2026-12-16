@@ -21,6 +21,10 @@ export const createPetMenuExtension: CreatePetMenuExtensionFn = (): PetMenuExten
     return null;
   },
   renderGamePanel() {},
+  updateGamePanel() {
+    return false;
+  },
+  onMenuClosed() {},
   buildExtraRadialNodes() {
     return [];
   },

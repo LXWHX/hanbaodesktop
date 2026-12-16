@@ -18,6 +18,7 @@ import {
 const root = document.getElementById("menu-root") as HTMLElement;
 
 const LS_CONTEXT_TAB = "hanbao.pet_menu.context_tab";
+const LS_PANEL_EXPANDED = "hanbao.pet_menu.expanded";
 
 let state: AppSnapshot | null = null;
 let bannerMsg: { text: string; isError: boolean } | null = null;
@@ -31,6 +32,14 @@ let contextTab: "control" | "game" = (() => {
     return "control";
   }
 })();
+let panelExpanded = (() => {
+  try {
+    return localStorage.getItem(LS_PANEL_EXPANDED) === "true";
+  } catch {
+    return false;
+  }
+})();
+let panelPinned = false;
 let anchorX = 180;
 let anchorY = 180;
 let sectorDir = "full";
@@ -46,6 +55,62 @@ function syncActiveBurgerTheme() {
   );
 }
 
+function syncMenuWindowGeometry(activeTab: "control" | "game") {
+  if (!menuOpen || (menuMode !== "context" && menuMode !== "game")) return;
+  if (activeTab === "game" && ext.hasGameTab()) {
+    const w = panelExpanded ? 504 : 296;
+    const h = panelExpanded ? 530 : 464;
+    void invoke("resize_pet_menu", { width: w, height: h, pinned: panelPinned }).catch(() => {});
+  } else {
+    panelPinned = false;
+    const w = ext.hasGameTab() ? 276 : 228;
+    const h = ext.hasGameTab()
+      ? 430
+      : state?.config.pet.pet_island_mode === "orbit"
+        ? 372
+        : 342;
+    void invoke("resize_pet_menu", { width: w, height: h, pinned: false }).catch(() => {});
+  }
+}
+
+function updateBannerInPlace() {
+  const slot = root.querySelector<HTMLElement>("#ext-game-slot");
+  if (!slot) return false;
+  let bar = slot.querySelector<HTMLElement>(".game-msg-bar");
+  if (bannerMsg) {
+    if (!bar) {
+      bar = document.createElement("div");
+      slot.insertBefore(bar, slot.firstChild);
+    }
+    bar.className = `game-msg-bar${bannerMsg.isError ? " is-error" : ""}`;
+    bar.textContent = bannerMsg.text;
+  } else if (bar) {
+    bar.remove();
+  }
+  return true;
+}
+
+function tryUpdateGamePanelInPlace(): boolean {
+  if (!menuOpen || !ext.hasGameTab()) return false;
+  const activeTab: "control" | "game" = menuMode === "game" ? "game" : contextTab;
+  if (activeTab !== "game") return false;
+  const extBody = root.querySelector<HTMLElement>("#ext-game-slot .ext-game-body");
+  if (!extBody || !ext.updateGamePanel) return false;
+  const ok = ext.updateGamePanel(extBody);
+  if (!ok) return false;
+
+  updateBannerInPlace();
+  const tabBtn = root.querySelector<HTMLButtonElement>('[data-ctx-tab="game"]');
+  if (tabBtn) {
+    tabBtn.textContent = `汉堡养成${ext.getGameTabBadge()}`;
+  }
+  const headStatus = root.querySelector<HTMLElement>("[data-ctx-head-status]");
+  if (headStatus) {
+    headStatus.textContent = ext.getHeaderBadge() || (state?.config.pet.palette || "teal").toUpperCase();
+  }
+  return true;
+}
+
 function showBanner(text: string, isError = false) {
   bannerMsg = { text, isError };
   if (bannerTimer !== null) {
@@ -55,10 +120,16 @@ function showBanner(text: string, isError = false) {
     bannerTimer = null;
     bannerMsg = null;
     if (menuOpen && (menuMode === "game" || (menuMode === "context" && contextTab === "game"))) {
-      render(false, false);
+      if (!updateBannerInPlace()) {
+        render(false, false);
+      }
     }
   }, 2600);
-  if (menuOpen) render(false, false);
+  if (menuOpen) {
+    if (!tryUpdateGamePanelInPlace() && !updateBannerInPlace()) {
+      render(false, false);
+    }
+  }
 }
 
 interface RadialNodeDef {
@@ -299,7 +370,14 @@ function renderContext(animateEntrance = false) {
     menuMode === "game" && showGameTab ? "game" : showGameTab ? contextTab : "control";
 
   const panel = document.createElement("div");
-  panel.className = animateEntrance ? "ctx-panel is-entering" : "ctx-panel";
+  const isExpandedGame = activeTab === "game" && panelExpanded;
+  panel.className = [
+    "ctx-panel",
+    animateEntrance ? "is-entering" : "",
+    isExpandedGame ? "is-expanded" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const orbitRotateRow =
     petIslandMode === "orbit"
@@ -373,14 +451,42 @@ function renderContext(animateEntrance = false) {
   `;
 
   const headerBadge = activeTab === "game" ? ext.getHeaderBadge() : null;
+  const gameHeadControls =
+    activeTab === "game"
+      ? `<span class="ctx-head-tools">
+          <button type="button" class="ctx-head-btn${panelPinned ? " is-active" : ""}" data-ctx-pin title="${panelPinned ? "取消钉住（点桌面将关闭）" : "钉住面板（试穿时点桌面不关闭）"}">📌</button>
+          <button type="button" class="ctx-head-btn ctx-head-expand" data-ctx-expand title="${panelExpanded ? "收起为紧凑面板" : "展开宽幅汉堡工坊"}">${panelExpanded ? "‹ 收起" : "展开 ›"}</button>
+        </span>`
+      : "";
   panel.innerHTML = `
     <div class="ctx-head">
-      <span class="ctx-head-accent"><span class="ctx-head-dot"></span>HANBAO // ${activeTab === "game" ? "BAKERY" : "CMD"}</span>
-      <span>${headerBadge || currentPal.toUpperCase()}</span>
+      <span class="ctx-head-accent"><span class="ctx-head-dot"></span>HANBAO // ${activeTab === "game" ? "WORKSHOP" : "CMD"}</span>
+      <span class="ctx-head-right">
+        <span data-ctx-head-status>${headerBadge || currentPal.toUpperCase()}</span>
+        ${gameHeadControls}
+      </span>
     </div>
     ${tabsHtml}
     ${activeTab === "game" ? `<div id="ext-game-slot"></div>` : controlBodyHtml}
   `;
+
+  panel.querySelector<HTMLButtonElement>("[data-ctx-expand]")?.addEventListener("click", () => {
+    panelExpanded = !panelExpanded;
+    try {
+      localStorage.setItem(LS_PANEL_EXPANDED, String(panelExpanded));
+    } catch {
+      // ignore storage errors
+    }
+    syncMenuWindowGeometry(activeTab);
+    render(false, false);
+  });
+
+  panel.querySelector<HTMLButtonElement>("[data-ctx-pin]")?.addEventListener("click", () => {
+    panelPinned = !panelPinned;
+    syncMenuWindowGeometry(activeTab);
+    const btn = panel.querySelector<HTMLButtonElement>("[data-ctx-pin]");
+    if (btn) btn.classList.toggle("is-active", panelPinned);
+  });
 
   panel.querySelectorAll<HTMLButtonElement>("[data-ctx-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -394,6 +500,7 @@ function renderContext(animateEntrance = false) {
       if (menuMode === "game" && next === "control") {
         menuMode = "context";
       }
+      syncMenuWindowGeometry(next);
       render(false, false);
     });
   });
@@ -520,11 +627,23 @@ function handleEvent(ev: AppEvent) {
         anchorY = ev.payload.anchor_y;
         sectorDir = ev.payload.sector_dir || "full";
         activeDrawer = null;
+        panelPinned = false;
         void ext.refresh();
         render(true, false);
+        const effTab: "control" | "game" =
+          menuMode === "game" && ext.hasGameTab()
+            ? "game"
+            : ext.hasGameTab()
+              ? contextTab
+              : "control";
+        if ((menuMode === "context" || menuMode === "game") && effTab === "game" && panelExpanded) {
+          syncMenuWindowGeometry("game");
+        }
       } else {
         menuOpen = false;
+        panelPinned = false;
         activeDrawer = null;
+        ext.onMenuClosed?.();
       }
       break;
     case "pet_palette_changed":
@@ -596,12 +715,17 @@ async function main() {
     await ext.init({
       getAppSnapshot: () => state,
       requestRender: (animateEntrance = false, animateDrawer = false) => {
-        if (
-          menuOpen &&
-          (menuMode === "game" ||
-            (menuMode === "context" && contextTab === "game") ||
-            (menuMode === "radial" && computeRadialKey() !== lastRadialKey))
-        ) {
+        if (!menuOpen) return;
+        if (menuMode === "radial") {
+          if (computeRadialKey() !== lastRadialKey) {
+            render(animateEntrance, animateDrawer);
+          }
+          return;
+        }
+        if (menuMode === "game" || (menuMode === "context" && contextTab === "game")) {
+          if (!animateEntrance && tryUpdateGamePanelInPlace()) {
+            return;
+          }
           render(animateEntrance, animateDrawer);
         }
       },
@@ -610,6 +734,18 @@ async function main() {
       openGameMode: () => {
         void invoke("open_pet_menu", { mode: "game" });
       },
+      setPanelLayout: ({ expanded, pinned }) => {
+        panelExpanded = expanded;
+        panelPinned = pinned;
+        try {
+          localStorage.setItem(LS_PANEL_EXPANDED, String(expanded));
+        } catch {
+          // ignore storage errors
+        }
+        syncMenuWindowGeometry(menuMode === "game" || contextTab === "game" ? "game" : "control");
+        render(false, false);
+      },
+      isPanelExpanded: () => panelExpanded,
     });
   }
   syncActiveBurgerTheme();

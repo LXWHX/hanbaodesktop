@@ -1372,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "hanbao-core"
-version = "1.0.9"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1380,8 +1380,9 @@ dependencies = [
 
 [[package]]
 name = "hanbao-desktop"
-version = "1.0.9"
+version = "1.1.0"
 dependencies = [
+ "base64 0.23.1",
  "hanbao-core",
  "hanbao-modules",
  "hanbao-platform",
@@ -1401,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "hanbao-modules"
-version = "1.0.9"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1421,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "hanbao-platform"
-version = "1.0.9"
+version = "1.1.0"
 dependencies = [
  "hanbao-core",
  "thiserror 2.0.21",
@@ -1431,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "hanbao-storage"
-version = "1.0.9"
+version = "1.1.0"
 dependencies = [
  "hanbao-core",
  "serde",

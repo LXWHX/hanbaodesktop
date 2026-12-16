@@ -674,7 +674,7 @@ export interface WordCardsPayload {
   mistake_count: number;
   streak_days: number;
   spell_hint_count: number;
-  study_queue: "mixed" | "review" | "new";
+  study_queue: "mixed" | "review" | "random" | "new";
   show_in_capsule: boolean;
   capsule_rotate_secs: number;
   available_books: WordBookMetaDto[];

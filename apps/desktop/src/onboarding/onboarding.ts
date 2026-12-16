@@ -4324,11 +4324,12 @@ function renderSettingsMain() {
         <div class="sec-row">
           <div>
             <div class="sec-row-title">学习队列策略</div>
-            <div class="sec-row-desc">控制出词优先级：混合（先清到期复习再学新词）、仅复习或仅学新词</div>
+            <div class="sec-row-desc">控制出词优先级：混合（先清到期复习再学新词）、仅复习、随机抽查或仅学新词</div>
           </div>
           <select id="wc-queue-sel" class="ctrl-select">
             <option value="mixed" ${studyQueue === "mixed" ? "selected" : ""}>混合（复习优先）</option>
             <option value="review" ${studyQueue === "review" ? "selected" : ""}>仅复习到期词</option>
+            <option value="random" ${studyQueue === "random" ? "selected" : ""}>随机抽查（优先已学词）</option>
             <option value="new" ${studyQueue === "new" ? "selected" : ""}>仅学未学新词</option>
           </select>
         </div>

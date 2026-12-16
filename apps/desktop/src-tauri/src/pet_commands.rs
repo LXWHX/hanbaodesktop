@@ -187,6 +187,17 @@ pub fn close_pet_menu(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result
 }
 
 #[tauri::command]
+pub fn resize_pet_menu(
+    width: f64,
+    height: f64,
+    pinned: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.resize_pet_menu(width, height, pinned);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn hover_show_pet_island(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

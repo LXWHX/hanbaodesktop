@@ -53,6 +53,14 @@ pub struct HttpResponse {
     pub retry_after_secs: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
+pub struct HttpBytesResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub location: Option<String>,
+    pub retry_after_secs: Option<u64>,
+}
+
 pub fn url_encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for &b in input.as_bytes() {
@@ -142,13 +150,13 @@ fn parse_http_url(url: &str) -> Result<(bool, &str, u16, &str), String> {
     Ok((https, host, port, path_and_query))
 }
 
-pub fn request(
+pub fn request_bytes(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
     opts: &HttpRequestOptions,
-) -> Result<HttpResponse, String> {
+) -> Result<HttpBytesResponse, String> {
     let (https, host, port, path_and_query) = parse_http_url(url)?;
 
     unsafe {
@@ -290,14 +298,29 @@ pub fn request(
             resp_body.extend_from_slice(&chunk[..read as usize]);
         }
 
-        let text = String::from_utf8_lossy(&resp_body).to_string();
-        Ok(HttpResponse {
+        Ok(HttpBytesResponse {
             status: status as u16,
-            body: text,
+            body: resp_body,
             location,
             retry_after_secs,
         })
     }
+}
+
+pub fn request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    opts: &HttpRequestOptions,
+) -> Result<HttpResponse, String> {
+    let resp = request_bytes(method, url, headers, body, opts)?;
+    Ok(HttpResponse {
+        status: resp.status,
+        body: String::from_utf8_lossy(&resp.body).to_string(),
+        location: resp.location,
+        retry_after_secs: resp.retry_after_secs,
+    })
 }
 
 /// Perform a blocking HTTPS/HTTP GET via Windows WinHTTP (inherits system TLS & proxy).

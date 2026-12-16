@@ -174,6 +174,16 @@ async function main() {
   let bot: PetRenderer | null = null;
   let hoverShowTimer: number | null = null;
   let hoverHideTimer: number | null = null;
+  let lastBubbleHtml = "";
+  let lastGameBadgesHtml = "";
+  let dismissedWaterUntil = 0;
+  let dismissedStandUntil = 0;
+  let dismissedPomoReminderText: string | null = null;
+  let dismissedLowBatteryKey: string | null = null;
+  let lastBubbleActionAt = 0;
+  let lastBubbleActionKey = "";
+  let lastGameBadgeActionAt = 0;
+  let lastGameBadgeActionKey = "";
 
   function escapeHtml(raw: string): string {
     return raw
@@ -202,21 +212,29 @@ async function main() {
   }
 
   function hasActiveModuleNotification(): boolean {
+    const nowMs = Date.now();
     const health = enabledModules.has("health-reminder")
       ? (moduleData["health-reminder"] as HealthReminderPayload | undefined)
       : undefined;
-    if (
-      health &&
-      (Boolean(health.active_reminder) ||
-        (Boolean(health.water_pending) && health.water_remind_enabled !== false) ||
-        (Boolean(health.sedentary_pending) && health.sedentary_remind_enabled !== false))
-    ) {
+    if (!health?.water_pending) dismissedWaterUntil = 0;
+    if (!health?.sedentary_pending) dismissedStandUntil = 0;
+    const waterActive =
+      Boolean(health?.water_pending) &&
+      health?.water_remind_enabled !== false &&
+      nowMs >= dismissedWaterUntil;
+    const standActive =
+      Boolean(health?.sedentary_pending) &&
+      health?.sedentary_remind_enabled !== false &&
+      nowMs >= dismissedStandUntil;
+    if (Boolean(health?.active_reminder) || waterActive || standActive) {
       return true;
     }
     const pomo = enabledModules.has("pomodoro-focus")
       ? (moduleData["pomodoro-focus"] as PomodoroFocusPayload | undefined)
       : undefined;
-    if (pomo?.active_reminder) {
+    if (!pomo?.active_reminder) {
+      dismissedPomoReminderText = null;
+    } else if (pomo.active_reminder !== dismissedPomoReminderText) {
       return true;
     }
     const agentHud = enabledModules.has("ai-agent-hud")
@@ -274,10 +292,27 @@ async function main() {
     }
   }
 
+  function setBubbleStackHtml(nextHtml: string) {
+    if (!nextHtml) {
+      if (!bubbleStackEl.hidden || lastBubbleHtml !== "") {
+        lastBubbleHtml = "";
+        bubbleStackEl.hidden = true;
+        bubbleStackEl.innerHTML = "";
+      }
+      return;
+    }
+    if (nextHtml !== lastBubbleHtml) {
+      lastBubbleHtml = nextHtml;
+      bubbleStackEl.innerHTML = nextHtml;
+    }
+    if (bubbleStackEl.hidden) {
+      bubbleStackEl.hidden = false;
+    }
+  }
+
   function renderAmbientBubble() {
     if (!petVisible || isPetSuppressedByDock() || menuOpen) {
-      bubbleStackEl.hidden = true;
-      bubbleStackEl.innerHTML = "";
+      setBubbleStackHtml("");
       return;
     }
 
@@ -291,8 +326,7 @@ async function main() {
       tool === "request_user_input";
 
     if (!ambientBubbleEnabled || petIslandMode === "orbit") {
-      bubbleStackEl.hidden = true;
-      bubbleStackEl.innerHTML = "";
+      setBubbleStackHtml("");
       return;
     }
 
@@ -392,12 +426,18 @@ async function main() {
     const health = enabledModules.has("health-reminder")
       ? (moduleData["health-reminder"] as HealthReminderPayload | undefined)
       : undefined;
-    if (health?.water_pending && health.water_remind_enabled !== false) {
+    if (!health?.water_pending) dismissedWaterUntil = 0;
+    if (!health?.sedentary_pending) dismissedStandUntil = 0;
+    if (health?.water_pending && health.water_remind_enabled !== false && nowMs >= dismissedWaterUntil) {
       pills.push(
         `<button type="button" class="pet-bubble" data-bubble-action="water" title="点击记录喝水并重新计时"><span class="dot"></span>${icon("droplet", 11)}<span>点我喝水</span></button>`
       );
     }
-    if (health?.sedentary_pending && health.sedentary_remind_enabled !== false) {
+    if (
+      health?.sedentary_pending &&
+      health.sedentary_remind_enabled !== false &&
+      nowMs >= dismissedStandUntil
+    ) {
       pills.push(
         `<button type="button" class="pet-bubble" data-bubble-action="stand" title="点击记录起身活动并重新计时"><span class="dot"></span>${icon("chair", 11)}<span>点我起身</span></button>`
       );
@@ -407,9 +447,12 @@ async function main() {
       const pomo = enabledModules.has("pomodoro-focus")
         ? (moduleData["pomodoro-focus"] as PomodoroFocusPayload | undefined)
         : undefined;
-      if (pomo?.active_reminder) {
+      if (!pomo?.active_reminder) {
+        dismissedPomoReminderText = null;
+      }
+      if (pomo?.active_reminder && pomo.active_reminder !== dismissedPomoReminderText) {
         pills.push(
-          `<button type="button" class="pet-bubble" data-bubble-action="pomo_ack_reminder" title="点击关闭番茄钟提醒"><span class="dot"></span><span>${escapeHtml(pomo.active_reminder.slice(0, 12))}</span></button>`
+          `<button type="button" class="pet-bubble" data-bubble-action="pomo_ack_reminder" data-reminder-text="${escapeHtml(pomo.active_reminder)}" title="点击关闭番茄钟提醒"><span class="dot"></span><span>${escapeHtml(pomo.active_reminder.slice(0, 12))}</span></button>`
         );
       } else if (pomo?.running) {
         const tag = pomo.phase === "focus" ? "🍅" : "☕";
@@ -421,33 +464,32 @@ async function main() {
           ? (moduleData["wireless-battery"] as WirelessBatteryPayload | undefined)
           : undefined;
         const crit = bat?.devices?.find((d) => d.connected && !d.charging && d.percent <= 10);
-        if (crit) {
+        const critKey = crit ? `${crit.id || crit.name}:${crit.percent}` : null;
+        if (!critKey) {
+          dismissedLowBatteryKey = null;
+        } else if (crit && critKey !== dismissedLowBatteryKey) {
           pills.push(
-            `<button type="button" class="pet-bubble is-warn" data-bubble-action="none"><span class="dot"></span><span>⚡ ${crit.percent}%</span></button>`
+            `<button type="button" class="pet-bubble is-warn" data-bubble-action="dismiss_battery" data-battery-key="${escapeHtml(critKey)}" title="点击关闭低电量提醒"><span class="dot"></span><span>⚡ ${crit.percent}%</span></button>`
           );
         }
       }
     }
 
-    if (pills.length === 0) {
-      bubbleStackEl.hidden = true;
-      bubbleStackEl.innerHTML = "";
-      return;
-    }
-
-    bubbleStackEl.innerHTML = pills.join("");
-    bubbleStackEl.hidden = false;
+    setBubbleStackHtml(pills.join(""));
   }
 
-  bubbleStackEl.addEventListener("pointerdown", (e) => {
-    e.stopPropagation();
-  });
-  bubbleStackEl.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-bubble-action]");
-    if (!target) return;
+  function handleBubbleAction(target: HTMLElement) {
     const action = target.dataset.bubbleAction;
+    if (!action) return;
+    const nowMs = Date.now();
+    const dedupKey = `${action}:${target.dataset.sessionId || target.dataset.batteryKey || ""}`;
+    if (dedupKey === lastBubbleActionKey && nowMs - lastBubbleActionAt < 250) {
+      return;
+    }
+    lastBubbleActionKey = dedupKey;
+    lastBubbleActionAt = nowMs;
     markActive();
+
     if (action === "agent_focus_session") {
       const sid = target.dataset.sessionId;
       if (sid) {
@@ -462,6 +504,7 @@ async function main() {
       if (sid && Number.isFinite(ts) && ts > 0) {
         acknowledgedAgentAlerts.set(sid, ts);
         renderAmbientBubble();
+        syncModuleNotificationBadge();
         void invoke("ai_agent_hud_action", {
           action: "ack_alerts",
           payload: { alerts: [{ session_id: sid, updated_at_ms: ts }] },
@@ -472,15 +515,45 @@ async function main() {
         });
       }
     } else if (action === "pomo_ack_reminder") {
+      const pomo = moduleData["pomodoro-focus"] as PomodoroFocusPayload | undefined;
+      dismissedPomoReminderText = target.dataset.reminderText || pomo?.active_reminder || "";
+      renderAmbientBubble();
+      syncModuleNotificationBadge();
       void invoke("pomodoro_action", { action: "ack_reminder" });
     } else if (action === "water") {
+      dismissedWaterUntil = Date.now() + 8000;
+      renderAmbientBubble();
+      syncModuleNotificationBadge();
       void invoke("health_action", { action: "confirm_water" });
     } else if (action === "stand") {
+      dismissedStandUntil = Date.now() + 8000;
+      renderAmbientBubble();
+      syncModuleNotificationBadge();
       void invoke("health_action", { action: "confirm_sedentary" });
+    } else if (action === "dismiss_battery") {
+      dismissedLowBatteryKey = target.dataset.batteryKey || null;
+      renderAmbientBubble();
+      syncModuleNotificationBadge();
     } else if (action === "pomo_toggle") {
       const pomo = moduleData["pomodoro-focus"] as PomodoroFocusPayload | undefined;
       void invoke("pomodoro_action", { action: pomo?.running ? "pause" : "start" });
     }
+  }
+
+  bubbleStackEl.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    if (e.button !== 0) return;
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-bubble-action]");
+    if (!target) return;
+    e.preventDefault();
+    handleBubbleAction(target);
+  });
+  bubbleStackEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (e.detail !== 0) return;
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-bubble-action]");
+    if (!target) return;
+    handleBubbleAction(target);
   });
 
   function applyForm(form: PetForm) {
@@ -560,8 +633,12 @@ async function main() {
 
   function renderGameBadges() {
     if (!caps.has_pet_game || !gameSnapshot || !petVisible || isPetSuppressedByDock() || menuOpen) {
-      gameBadgesEl.hidden = true;
-      gameBadgesEl.innerHTML = "";
+      if (!gameBadgesEl.hidden || lastGameBadgesHtml !== "") {
+        lastGameBadgesHtml = "";
+        gameBadgesEl.hidden = true;
+        gameBadgesEl.innerHTML = "";
+      }
+      stage.classList.remove("has-game-badges");
       return;
     }
     const items: string[] = [];
@@ -575,13 +652,24 @@ async function main() {
         `<button type="button" class="pet-game-badge is-chest" data-game-action="open_chest" title="点击开启汉堡盲盒">🎁 ×${gameSnapshot.unopened_chests}</button>`
       );
     }
-    if (items.length === 0) {
-      gameBadgesEl.hidden = true;
-      gameBadgesEl.innerHTML = "";
+    const nextHtml = items.join("");
+    if (!nextHtml) {
+      if (!gameBadgesEl.hidden || lastGameBadgesHtml !== "") {
+        lastGameBadgesHtml = "";
+        gameBadgesEl.hidden = true;
+        gameBadgesEl.innerHTML = "";
+      }
+      stage.classList.remove("has-game-badges");
       return;
     }
-    gameBadgesEl.innerHTML = items.join("");
-    gameBadgesEl.hidden = false;
+    if (nextHtml !== lastGameBadgesHtml) {
+      lastGameBadgesHtml = nextHtml;
+      gameBadgesEl.innerHTML = nextHtml;
+    }
+    if (gameBadgesEl.hidden) {
+      gameBadgesEl.hidden = false;
+    }
+    stage.classList.add("has-game-badges");
   }
 
   function syncGameVisualLayers() {
@@ -607,16 +695,17 @@ async function main() {
     syncGameVisualLayers();
   }
 
-  gameBadgesEl.addEventListener("pointerdown", (e) => {
-    e.stopPropagation();
-  });
-  gameBadgesEl.addEventListener("click", async (e) => {
-    e.stopPropagation();
+  async function handleGameBadgeAction(btn: HTMLElement) {
     if (!caps.has_pet_game) return;
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-game-action]");
-    if (!btn) return;
-    markActive();
     const action = btn.dataset.gameAction;
+    if (!action) return;
+    const nowMs = Date.now();
+    if (action === lastGameBadgeActionKey && nowMs - lastGameBadgeActionAt < 250) {
+      return;
+    }
+    lastGameBadgeActionKey = action;
+    lastGameBadgeActionAt = nowMs;
+    markActive();
     if (action === "claim_offline") {
       try {
         const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_claim_offline");
@@ -646,6 +735,22 @@ async function main() {
         showGameToast("操作失败", String(err));
       }
     }
+  }
+
+  gameBadgesEl.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    if (e.button !== 0 || !caps.has_pet_game) return;
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-game-action]");
+    if (!btn) return;
+    e.preventDefault();
+    void handleGameBadgeAction(btn);
+  });
+  gameBadgesEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (e.detail !== 0 || !caps.has_pet_game) return;
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-game-action]");
+    if (!btn) return;
+    void handleGameBadgeAction(btn);
   });
 
   function updatePauseState() {

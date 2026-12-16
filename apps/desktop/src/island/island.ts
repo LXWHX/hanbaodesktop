@@ -212,6 +212,9 @@ let wordSpellComposing = false;
 let wordComboCount = 0;
 let wordMascotReaction: "idle" | "happy" | "encourage" | "curious" = "idle";
 let wordMascotTimer: number | null = null;
+let confirmPostponeDueUntil = 0;
+const wordExampleCache = new Map<string, { example: string; example_cn: string }>();
+const wordExamplePending = new Set<string>();
 let livePayMasked = (() => {
   try {
     return localStorage.getItem("hanbao.livePayMasked") === "1";
@@ -5023,6 +5026,7 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     wordCardRevealed = false;
     wordSpellInput = "";
     wordSpellFeedback = "idle";
+    confirmPostponeDueUntil = 0;
   }
 
   const newToday = wc.new_today ?? wc.learned_today;
@@ -5097,6 +5101,7 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
         [
           ["mixed", "混合"],
           ["review", "复习"],
+          ["random", "抽查"],
           ["new", "新词"],
         ] as const
       )
@@ -5165,6 +5170,46 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     return escapeHtml(item.word);
   };
 
+  const exCacheKey = cur ? `${wc.lang}:${cur.word.trim().toLowerCase()}` : "";
+  const cachedEx = exCacheKey ? wordExampleCache.get(exCacheKey) : undefined;
+  const resolvedExample = cur?.example || cachedEx?.example || "";
+  const resolvedExampleCn = cur?.example ? cur.example_cn || "" : cachedEx?.example_cn || "";
+  const exampleLoading = Boolean(exCacheKey && !resolvedExample && wordExamplePending.has(exCacheKey));
+
+  const requestExampleIfNeeded = () => {
+    if (!cur || resolvedExample || !exCacheKey || wordExampleCache.has(exCacheKey) || wordExamplePending.has(exCacheKey)) {
+      return;
+    }
+    const targetWord = cur.word;
+    const targetLang = wc.lang;
+    const targetId = cur.id;
+    wordExamplePending.add(exCacheKey);
+    void invoke<{ example?: string; example_cn?: string }>("word_cards_lookup_example", {
+      word: targetWord,
+      lang: targetLang,
+    })
+      .then((res) => {
+        wordExampleCache.set(exCacheKey, {
+          example: (res?.example ?? "").trim(),
+          example_cn: (res?.example_cn ?? "").trim(),
+        });
+      })
+      .catch(() => {
+        wordExampleCache.set(exCacheKey, { example: "", example_cn: "" });
+      })
+      .finally(() => {
+        wordExamplePending.delete(exCacheKey);
+        if (card.isConnected && wordQuizWordId === targetId) {
+          const latestMod = state?.modules.find((m) => m.manifest.id === "word-cards") ?? mod;
+          renderWordCardsCard(card, latestMod, fullPage);
+        }
+      });
+  };
+
+  if (cur && ((wc.mode === "flashcard" && wordCardRevealed) || (wc.mode === "quiz" && wordQuizCorrectPicked))) {
+    requestExampleIfNeeded();
+  }
+
   let bodyHtml = `<div class="wc-flashbox" style="cursor:default;align-items:center;justify-content:center"><span class="muted">当前词书暂无词条 · 可切换词书或点击右上角「词本」添加</span></div>`;
   let footerHtml = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
@@ -5215,7 +5260,17 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
           </div>
           ${
             wordQuizCorrectPicked
-              ? `<div class="wc-meaning" style="font-size:13px">${escapeHtml(cur.meaning)}</div>`
+              ? `<div class="wc-meaning" style="font-size:13px">${escapeHtml(cur.meaning)}</div>
+                 ${
+                   resolvedExample
+                     ? `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;margin-top:4px;width:100%">
+                          <div class="wc-example">${escapeHtml(resolvedExample)}${resolvedExampleCn ? `<br/>${escapeHtml(resolvedExampleCn)}` : ""}</div>
+                          <button type="button" id="btn-wc-speak-ex" class="wc-tts-btn" style="width:20px;height:20px;min-width:20px" title="朗读例句">${icon("volume", 10)}</button>
+                        </div>`
+                     : exampleLoading
+                       ? `<div class="muted" style="font-size:10px;margin-top:4px">例句加载中…</div>`
+                       : ""
+                 }`
               : ""
           }
         </div>
@@ -5299,12 +5354,14 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
                      ${revealSubKana}
                      <div class="wc-meaning">${escapeHtml(cur.meaning)}</div>
                      ${
-                       cur.example
+                       resolvedExample
                          ? `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px">
-                              <div class="wc-example">${escapeHtml(cur.example)}${cur.example_cn ? `<br/>${escapeHtml(cur.example_cn)}` : ""}</div>
+                              <div class="wc-example">${escapeHtml(resolvedExample)}${resolvedExampleCn ? `<br/>${escapeHtml(resolvedExampleCn)}` : ""}</div>
                               <button type="button" id="btn-wc-speak-ex" class="wc-tts-btn" style="width:20px;height:20px;min-width:20px" title="朗读例句">${icon("volume", 10)}</button>
                             </div>`
-                         : ""
+                         : exampleLoading
+                           ? `<div class="muted" style="font-size:10px;margin-top:4px">例句加载中…</div>`
+                           : ""
                      }
                    </div>`
                 : `<div class="muted" style="font-size:10px;margin-top:4px">点击卡片或按空格翻面 · 1/2/3/4 快速自评</div>`
@@ -5347,7 +5404,14 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
           ${modeSeg}
           ${quizTypeToggle || queueSeg}
         </div>
-        <span class="np-mono muted" style="font-size:9.5px">复习 ${reviewedToday} · 待复 ${wc.due_count} · 连续 ${wc.streak_days}天</span>
+        <div style="display:inline-flex;align-items:center;gap:5px">
+          <span class="np-mono muted" style="font-size:9.5px">复习 ${reviewedToday} · 待复 ${wc.due_count} · 连续 ${wc.streak_days}天</span>
+          ${
+            wc.due_count > 0
+              ? `<button type="button" id="btn-wc-postpone-due" class="np-btn mini" style="padding:1px 5px;font-size:9px;min-height:18px" title="将当前词书到期待复习词延后一天">${Date.now() < confirmPostponeDueUntil ? "确认延后?" : "跳过待复"}</button>`
+              : ""
+          }
+        </div>
       </div>
       <div class="wc-goal-row">
         <span class="np-mono">新学 ${newToday}/${wc.daily_goal}</span>
@@ -5455,10 +5519,36 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     speakWordText(speakWordValue(cur), wc.lang, wc.voice_accent);
   });
 
+  card.querySelector("#btn-wc-postpone-due")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const nowMs = Date.now();
+    if (nowMs < confirmPostponeDueUntil) {
+      confirmPostponeDueUntil = 0;
+      clearPendingQuizTimer();
+      wordActionLockedId = null;
+      wordCardRevealed = false;
+      wordQuizWrongIds.clear();
+      wordQuizCorrectPicked = false;
+      wordSpellInput = "";
+      wordSpellFeedback = "idle";
+      void invoke("word_cards_action", { action: "postpone_due" });
+      return;
+    }
+    confirmPostponeDueUntil = nowMs + 3000;
+    renderWordCardsCard(card, mod, fullPage);
+    window.setTimeout(() => {
+      if (confirmPostponeDueUntil > 0 && Date.now() >= confirmPostponeDueUntil && card.isConnected) {
+        confirmPostponeDueUntil = 0;
+        const latestMod = state?.modules.find((m) => m.manifest.id === "word-cards") ?? mod;
+        renderWordCardsCard(card, latestMod, fullPage);
+      }
+    }, 3100);
+  });
+
   card.querySelector("#btn-wc-speak-ex")?.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (!cur || !cur.example) return;
-    const exText = cur.example.split("/")[0]?.trim() || cur.example;
+    if (!cur || !resolvedExample) return;
+    const exText = resolvedExample.split("/")[0]?.trim() || resolvedExample;
     triggerWordMascot(card, "curious");
     speakWordText(exText, wc.lang, wc.voice_accent);
   });

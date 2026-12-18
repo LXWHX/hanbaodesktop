@@ -27,9 +27,12 @@ const MIME_MAP: Record<string, string> = {
   ".js": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".json": "application/json; charset=utf-8",
+  ".woff2": "font/woff2",
 };
 
 /**
@@ -99,7 +102,11 @@ function proAssetsPlugin(proDir: string): Plugin {
       for (const entry of fs.readdirSync(assetsRoot, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name === "palettes") continue;
         const allowedExts =
-          entry.name === "skins-webp" ? new Set([".webp", ".json"]) : new Set([".js"]);
+          entry.name === "skins-webp"
+            ? new Set([".webp", ".json"])
+            : entry.name === "game-ui"
+              ? new Set([".webp", ".jpg", ".jpeg", ".png", ".woff2"])
+              : new Set([".js"]);
         copyDirFiltered(
           path.join(assetsRoot, entry.name),
           path.join(proAssetsOut, entry.name),

@@ -641,15 +641,17 @@ async function main() {
       stage.classList.remove("has-game-badges");
       return;
     }
+    const coinSvg = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#f6c443"/><circle cx="12" cy="12" r="10" fill="none" stroke="#b9801c" stroke-width="1.6"/><circle cx="12" cy="12" r="7" fill="#ffd96a" stroke="#d99b26" stroke-width="1"/><path d="M8 14.5 15.5 9.5l.5 5z" fill="#ffefb0" stroke="#c48a1e" stroke-width=".9" stroke-linejoin="round"/></svg>`;
+    const chestSvg = `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="9" width="18" height="11" rx="2" fill="#4f7de0"/><path d="M3 11a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5v1H3z" fill="#77a4ff"/><rect x="3" y="11.5" width="18" height="2" fill="#f6c443"/><rect x="10" y="10" width="4" height="6" rx="1" fill="#ffd96a" stroke="#b9801c" stroke-width=".8"/></svg>`;
     const items: string[] = [];
     if (gameSnapshot.pending_offline_coins > 0) {
       items.push(
-        `<button type="button" class="pet-game-badge" data-game-action="claim_offline" title="点击一键领取离线挂机收益">🧀 +${gameSnapshot.pending_offline_coins}</button>`
+        `<button type="button" class="pet-game-badge" data-badge-kind="offline" data-game-action="claim_offline" title="点击一键领取离线挂机收益">${coinSvg}<span>+${gameSnapshot.pending_offline_coins}</span></button>`
       );
     }
     if (gameSnapshot.unopened_chests > 0) {
       items.push(
-        `<button type="button" class="pet-game-badge is-chest" data-game-action="open_chest" title="点击开启 🎁">🎁</button>`
+        `<button type="button" class="pet-game-badge is-chest" data-badge-kind="chest" data-game-action="open_chest" title="点击开启宝箱">${chestSvg}</button>`
       );
     }
     const nextHtml = items.join("");

@@ -58,8 +58,8 @@ function syncActiveBurgerTheme() {
 function syncMenuWindowGeometry(activeTab: "control" | "game") {
   if (!menuOpen || (menuMode !== "context" && menuMode !== "game")) return;
   if (activeTab === "game" && ext.hasGameTab()) {
-    const w = panelExpanded ? 568 : 316;
-    const h = panelExpanded ? 584 : 504;
+    const w = panelExpanded ? 640 : 340;
+    const h = panelExpanded ? 600 : 540;
     void invoke("resize_pet_menu", { width: w, height: h, pinned: panelPinned }).catch(() => {});
   } else {
     panelPinned = false;

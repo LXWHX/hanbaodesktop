@@ -35,14 +35,14 @@ pub const CAPSULE_VERT_W: f64 = 58.0;
 pub const CAPSULE_VERT_H: f64 = 204.0;
 pub const CAPSULE_VERT_MAX_VIS_H: f64 = 820.0;
 pub const ISLAND_OPEN_W: f64 = 800.0;
-pub const ISLAND_OPEN_H: f64 = 422.0;
+pub const ISLAND_OPEN_H: f64 = 482.0;
 pub const CAPSULE_HORIZ_VIS_W: f64 = 284.0;
 pub const CAPSULE_HORIZ_VIS_H: f64 = 32.0;
 pub const CAPSULE_VERT_VIS_W: f64 = 36.0;
 pub const CAPSULE_VERT_VIS_H: f64 = 168.0;
 pub const ISLAND_PANEL_W: f64 = 480.0;
 pub const ISLAND_PANEL_H: f64 = 252.0;
-pub const ISLAND_PANEL_MAX_H: f64 = 368.0;
+pub const ISLAND_PANEL_MAX_H: f64 = 416.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitHitTestConfig {

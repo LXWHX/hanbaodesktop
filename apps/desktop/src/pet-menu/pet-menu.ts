@@ -58,8 +58,8 @@ function syncActiveBurgerTheme() {
 function syncMenuWindowGeometry(activeTab: "control" | "game") {
   if (!menuOpen || (menuMode !== "context" && menuMode !== "game")) return;
   if (activeTab === "game" && ext.hasGameTab()) {
-    const w = panelExpanded ? 504 : 296;
-    const h = panelExpanded ? 530 : 464;
+    const w = panelExpanded ? 568 : 316;
+    const h = panelExpanded ? 584 : 504;
     void invoke("resize_pet_menu", { width: w, height: h, pinned: panelPinned }).catch(() => {});
   } else {
     panelPinned = false;
@@ -636,7 +636,7 @@ function handleEvent(ev: AppEvent) {
             : ext.hasGameTab()
               ? contextTab
               : "control";
-        if ((menuMode === "context" || menuMode === "game") && effTab === "game" && panelExpanded) {
+        if ((menuMode === "context" || menuMode === "game") && effTab === "game") {
           syncMenuWindowGeometry("game");
         }
       } else {

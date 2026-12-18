@@ -62,6 +62,7 @@ function renderResonanceBar() {
   if (!partners || partners.length === 0) {
     resonanceBarEl.style.display = "none";
     resonanceBarEl.innerHTML = "";
+    syncOpenPanelSize();
     return;
   }
   const used = latestGameSnap?.social_inbox?.today_resonance_count ?? 0;
@@ -90,6 +91,7 @@ function renderResonanceBar() {
         renderResonanceBar();
       });
   });
+  syncOpenPanelSize();
 }
 function syncActiveBurgerTheme() {
   if (!state) return;
@@ -6167,7 +6169,12 @@ let sentWindowVertH = CAPSULE_VERT.h;
 let pendingWindowShrink = false;
 let startupSnapUntil = 0;
 const PANEL_SIZE = { w: 480, h: 252 };
-const CANVAS_OPEN = { w: 800, h: 422 };
+const CANVAS_OPEN = { w: 800, h: 482 };
+const RESONANCE_BAR_H = 44;
+
+function hasResonanceBar(): boolean {
+  return Boolean(latestGameSnap?.resonance_partners?.length);
+}
 const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   sysinfo: 368,
   weather: 320,
@@ -6556,6 +6563,7 @@ function syncDynamicCapsuleSize(immediate = false) {
 function currentPanelSize(): { w: number; h: number } {
   const layout = currentLayoutMode();
   const bottomGripH = currentEdge() === "bottom" && !petAnchored ? 16 : 0;
+  const resonanceH = hasResonanceBar() ? RESONANCE_BAR_H : 0;
   let moduleH = PANEL_SIZE.h;
   const focusId = layout === "bento" ? bentoHeroId : activePageModuleId;
   if (focusId) {
@@ -6570,28 +6578,34 @@ function currentPanelSize(): { w: number; h: number } {
 
   switch (layout) {
     case "grid":
-      return { w: 500, h: Math.min(CANVAS_OPEN.h - 12, 332 + bottomGripH) };
+      return { w: 500, h: Math.min(CANVAS_OPEN.h - 12, 332 + bottomGripH + resonanceH) };
     case "bento":
       return {
         w: 516,
         h: Math.min(
           CANVAS_OPEN.h - 12,
-          (bentoHeroId === "ai-quota" && aiDetailExpanded ? 392 : 368) + bottomGripH
+          (bentoHeroId === "ai-quota" && aiDetailExpanded ? 392 : 368) + bottomGripH + resonanceH
         ),
       };
     case "sidebar":
       return {
         w: 524,
-        h: Math.min(CANVAS_OPEN.h - 12, Math.min(372 + bottomGripH, Math.max(276, moduleH) + bottomGripH)),
+        h: Math.min(
+          CANVAS_OPEN.h - 12,
+          Math.min(372 + bottomGripH + resonanceH, Math.max(276, moduleH) + bottomGripH + resonanceH)
+        ),
       };
     case "stack":
-      return { w: 472, h: Math.min(CANVAS_OPEN.h - 12, 356 + bottomGripH) };
+      return { w: 472, h: Math.min(CANVAS_OPEN.h - 12, 356 + bottomGripH + resonanceH) };
     case "tabs":
-      return { w: focusId === "word-cards" ? 560 : 492, h: Math.min(CANVAS_OPEN.h - 12, moduleH + 18 + bottomGripH) };
+      return {
+        w: focusId === "word-cards" ? 560 : 492,
+        h: Math.min(CANVAS_OPEN.h - 12, moduleH + 18 + bottomGripH + resonanceH),
+      };
     default:
       return {
         w: focusId === "word-cards" ? 560 : PANEL_SIZE.w,
-        h: Math.min(CANVAS_OPEN.h - 12, moduleH + bottomGripH),
+        h: Math.min(CANVAS_OPEN.h - 12, moduleH + bottomGripH + resonanceH),
       };
   }
 }

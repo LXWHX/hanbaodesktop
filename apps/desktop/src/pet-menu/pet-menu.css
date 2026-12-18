@@ -470,6 +470,21 @@ html, body {
   font-size: 11px;
 }
 
+.game-panel.is-wardrobe-host {
+  overflow: hidden;
+  padding: 6px 8px 8px;
+  gap: 6px;
+}
+
+.game-panel::-webkit-scrollbar {
+  width: 4px;
+}
+
+.game-panel::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--np-scroll-thumb);
+}
+
 .game-stats-card {
   display: flex;
   flex-direction: column;
@@ -558,6 +573,10 @@ html, body {
   gap: 5px;
 }
 
+.game-actions-row:empty {
+  display: none;
+}
+
 .game-action-btn {
   flex: 1;
   border: 1px solid var(--np-accent-border);
@@ -571,9 +590,14 @@ html, body {
   cursor: pointer;
 }
 
-.game-action-btn:hover {
+.game-action-btn:hover:not(:disabled) {
   background: var(--np-accent);
   color: var(--np-ink-on-accent);
+}
+
+.game-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .game-action-btn.is-offline {

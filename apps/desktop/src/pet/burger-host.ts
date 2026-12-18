@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import {
   createPetRenderer,
   ensureExtraPalettesRegistered,
@@ -649,7 +649,7 @@ async function main() {
     }
     if (gameSnapshot.unopened_chests > 0) {
       items.push(
-        `<button type="button" class="pet-game-badge is-chest" data-game-action="open_chest" title="点击开启汉堡盲盒">🎁 ×${gameSnapshot.unopened_chests}</button>`
+        `<button type="button" class="pet-game-badge is-chest" data-game-action="open_chest" title="点击开启 🎁">🎁</button>`
       );
     }
     const nextHtml = items.join("");
@@ -722,14 +722,7 @@ async function main() {
         applyGameSnapshot(res.snapshot);
         bot?.hop(0.55);
         bot?.burst?.(14, "confetti");
-        if (res.is_duplicate) {
-          showGameToast(
-            "盲盒开启！",
-            `重复获得 ${res.item_name}，返还 +${res.duplicate_refund_coins} 芝士币`
-          );
-        } else {
-          showGameToast("盲盒开启！", res.item_name);
-        }
+        void emit("pet-game:chest-opened", res).catch(() => {});
       } catch (err) {
         console.warn("[hanbao-pet] open chest failed:", err);
         showGameToast("操作失败", String(err));

@@ -58,14 +58,14 @@ function syncActiveBurgerTheme() {
 function syncMenuWindowGeometry(activeTab: "control" | "game") {
   if (!menuOpen || (menuMode !== "context" && menuMode !== "game")) return;
   if (activeTab === "game" && ext.hasGameTab()) {
-    const w = panelExpanded ? 640 : 340;
-    const h = panelExpanded ? 600 : 540;
+    const w = panelExpanded ? 680 : 360;
+    const h = panelExpanded ? 640 : 580;
     void invoke("resize_pet_menu", { width: w, height: h, pinned: panelPinned }).catch(() => {});
   } else {
     panelPinned = false;
     const w = ext.hasGameTab() ? 276 : 228;
     const h = ext.hasGameTab()
-      ? 430
+      ? 440
       : state?.config.pet.pet_island_mode === "orbit"
         ? 372
         : 342;

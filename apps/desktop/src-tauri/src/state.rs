@@ -1274,13 +1274,13 @@ impl AppState {
         let margin = (10.0 * scale).round() as i32;
         let (mw, mh, mx, my, sector_dir) = if mode == "context" || mode == "game" {
             let (lw, lh) = if mode == "game" {
-                (292.0, 456.0)
+                (360.0, 580.0)
             } else if app
                 .try_state::<crate::extension::ProCapabilities>()
                 .map(|c| c.has_pet_game)
                 .unwrap_or(false)
             {
-                (276.0, 430.0)
+                (276.0, 440.0)
             } else {
                 let lh = if self.is_orbit_mode() { 372.0 } else { 342.0 };
                 (228.0, lh)

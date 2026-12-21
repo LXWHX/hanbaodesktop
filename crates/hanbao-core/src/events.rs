@@ -334,6 +334,8 @@ pub struct HealthReminderPayload {
     pub in_lunch_quiet: bool,
     #[serde(default)]
     pub stand_up_count_today: u32,
+    #[serde(default)]
+    pub remind_sound_enabled: bool,
     pub updated_at_ms: u64,
 }
 
@@ -454,6 +456,8 @@ pub struct AiQuotaAccountDto {
 pub struct AiQuotaPayload {
     pub selected_id: String,
     pub accounts: Vec<AiQuotaAccountDto>,
+    #[serde(default)]
+    pub balance_decimals: Option<u8>,
     pub updated_at_ms: u64,
 }
 

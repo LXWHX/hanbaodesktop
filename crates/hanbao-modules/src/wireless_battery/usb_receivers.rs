@@ -147,6 +147,11 @@ const BUILTIN_RECEIVERS: &[UsbReceiverInfo] = &[
     UsbReceiverInfo { vid: 0x374A, pid: 0xA329, name: "瓦尔基里 VK M5 PRO 2.4G 接收器", kind: "mouse", shared: false },
     UsbReceiverInfo { vid: 0x3537, pid: 0x1098, name: "盖世小鸡 启明星2 2.4G 接收器", kind: "gamepad", shared: false },
     UsbReceiverInfo { vid: 0x388D, pid: 0x0001, name: "洛斐小顺 Flow 2 2.4G 接收器", kind: "keyboard", shared: false },
+    UsbReceiverInfo { vid: 0x7768, pid: 0x6426, name: "黑爵 AJ159 NL 星闪接收器", kind: "mouse", shared: false },
+    UsbReceiverInfo { vid: 0x0B05, pid: 0x1DBF, name: "ROG Gladius IV Ace 鼠标接收器", kind: "mouse", shared: false },
+    UsbReceiverInfo { vid: 0x36B0, pid: 0x3002, name: "36B0:3002 2.4G 键盘接收器", kind: "keyboard", shared: true },
+    UsbReceiverInfo { vid: 0x1532, pid: 0x00B3, name: "雷蛇 HyperPolling 鼠标接收器", kind: "mouse", shared: true },
+    UsbReceiverInfo { vid: 0x1532, pid: 0x00C1, name: "雷蛇 Viper V3 Pro 2.4G 接收器", kind: "mouse", shared: false },
 ];
 
 fn is_generic_receiver_product(name: &str) -> bool {

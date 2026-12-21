@@ -292,6 +292,13 @@ pub fn shelf_remove_item(id: i64, state: State<'_, Arc<AppState>>) -> Result<(),
 }
 
 #[tauri::command]
+pub fn shelf_reorder(ids: Vec<i64>, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state
+        .clipboard_mod
+        .reorder_shelf(&state.module_ctx, ids)
+}
+
+#[tauri::command]
 pub fn shelf_open_item(path: String) -> Result<(), String> {
     shell_open_path(&path)
 }
@@ -401,6 +408,7 @@ pub fn health_action(
     lunch_rest_enabled: Option<bool>,
     lunch_start_min: Option<u32>,
     lunch_end_min: Option<u32>,
+    remind_sound_enabled: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     state.health_mod.apply_action(
@@ -418,7 +426,12 @@ pub fn health_action(
         lunch_start_min,
         lunch_end_min,
     )?;
-    if action == "set_settings" || action == "set_durations" {
+    if let Some(snd) = remind_sound_enabled {
+        state
+            .health_mod
+            .set_remind_sound_enabled(&state.module_ctx, snd)?;
+    }
+    if action == "set_settings" || action == "set_durations" || remind_sound_enabled.is_some() {
         let settings = state.health_mod.export_settings_json();
         let snapshot_cfg = if let Ok(mut reg) = state.registry.lock() {
             let _ = reg.update_settings("health-reminder", settings);
@@ -586,6 +599,34 @@ pub fn update_general_settings(
         if let Some(v) = patch.get("update_feed_url").and_then(|x| x.as_str()) {
             g.update_feed_url = v.trim().to_string();
         }
+        if let Some(v) = patch.get("click_to_expand").and_then(|x| x.as_bool()) {
+            g.click_to_expand = v;
+        }
+        if let Some(v) = patch.get("minimal_hover_wide").and_then(|x| x.as_bool()) {
+            g.minimal_hover_wide = v;
+            passthrough_changed = true;
+        }
+        if let Some(v) = patch.get("follow_mouse_display").and_then(|x| x.as_bool()) {
+            g.follow_mouse_display = v;
+        }
+        if let Some(v) = patch.get("clock_timezone").and_then(|x| x.as_str()) {
+            g.clock_timezone = v.trim().to_string();
+        }
+        if let Some(arr) = patch.get("perf_ring_metrics").and_then(|x| x.as_array()) {
+            g.perf_ring_metrics = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+        }
+        if let Some(v) = patch.get("edge_glow_enabled").and_then(|x| x.as_bool()) {
+            g.edge_glow_enabled = v;
+        }
+        if let Some(v) = patch
+            .get("notification_duration_secs")
+            .and_then(|x| x.as_u64())
+        {
+            g.notification_duration_secs = (v as u8).clamp(4, 12);
+        }
         if let Some(layout_val) = patch.get("island_layout") {
             if let Ok(parsed) = serde_json::from_value::<IslandLayoutMode>(layout_val.clone()) {
                 g.island_layout = parsed;
@@ -631,11 +672,12 @@ pub fn mcp_get_client_config(format: String) -> String {
 
 #[tauri::command]
 pub fn list_running_apps() -> Result<Vec<AvoidAppEntry>, String> {
-    Ok(hanbao_platform::list_running_window_apps()
+    Ok(hanbao_platform::list_running_window_apps_with_pfn()
         .into_iter()
-        .map(|(process_name, display_name)| AvoidAppEntry {
+        .map(|(process_name, display_name, package_family_name)| AvoidAppEntry {
             process_name,
             display_name,
+            package_family_name,
         })
         .collect())
 }
@@ -921,6 +963,16 @@ pub fn ai_quota_reorder_accounts(
     state
         .ai_quota_mod
         .reorder_accounts(&state.module_ctx, &ids)
+}
+
+#[tauri::command]
+pub fn ai_quota_set_balance_decimals(
+    decimals: Option<u8>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state
+        .ai_quota_mod
+        .set_balance_decimals(&state.module_ctx, decimals)
 }
 
 #[tauri::command]

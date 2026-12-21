@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ensureExtraPalettesRegistered } from "@hanbao-pro/pet-renderer";
 import { aiAccentColor, aiProviderIcon, getAiProviderMeta } from "../shared/ai-icons";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
+import { playGentleChime } from "../shared/chime";
 import { icon, type IconName } from "../shared/icons";
 import { DEFAULT_PERF_CUSTOM_METRICS, renderPerfBarHtml } from "../shared/perf-resident";
 import { renderJapaneseWordHtml, romajiToHiragana } from "../shared/romaji";
@@ -109,6 +110,7 @@ const capChips = document.getElementById("cap-chips") as HTMLElement;
 const capHealthBadges = document.getElementById("cap-health-badges") as HTMLElement;
 const capInputLights = document.getElementById("cap-input-lights") as HTMLElement;
 const capHudNotice = document.getElementById("cap-hud-notice") as HTMLElement;
+const panelHealthBadges = document.getElementById("panel-health-badges") as HTMLElement | null;
 const healthSideBubble = document.getElementById("health-side-bubble") as HTMLElement;
 const capMascotSvg = document.getElementById("cap-mascot") as unknown as SVGSVGElement;
 const headerMascotSvg = document.getElementById("header-mascot") as unknown as SVGSVGElement;
@@ -136,6 +138,7 @@ const headerMascot = new MascotFace(headerMascotSvg);
 let state: AppSnapshot | null = null;
 let hoverExpandTimer: number | null = null;
 let pendingHoverModuleId: string | null = null;
+let lastCapsulePointerDownModId: string | null = null;
 let leaveCollapseTimer: number | null = null;
 let pinnedOpen = false;
 let lastRenderedModuleIds = "";
@@ -211,7 +214,24 @@ let lastInteractionAt = Date.now();
 let autoAvoiding = false;
 let petAnchored = false;
 let lastHealthBadgeKey = "";
+let prevHealthWaterPending = false;
+let prevHealthSedentaryPending = false;
+let healthStateSeeded = false;
+let edgeGlowTimer: number | null = null;
 let lastChipsHtmlKey = "";
+
+function triggerEdgeGlow(color = "#38bdf8") {
+  if (!state || state.config.general.edge_glow_enabled === false) return;
+  morphEl.style.setProperty("--edge-glow-color", color);
+  morphEl.classList.remove("is-edge-glow");
+  void morphEl.offsetWidth;
+  morphEl.classList.add("is-edge-glow");
+  if (edgeGlowTimer !== null) window.clearTimeout(edgeGlowTimer);
+  edgeGlowTimer = window.setTimeout(() => {
+    edgeGlowTimer = null;
+    morphEl.classList.remove("is-edge-glow");
+  }, 1250);
+}
 let capsLockOn = false;
 let activeInputHud: {
   kind: "caps_lock" | "input_language";
@@ -667,6 +687,23 @@ function syncSideBubbleGeom(reveal: number, opening: boolean) {
 
 function syncHealthBadges() {
   const badges = getPendingHealthBadges();
+  const h = state?.module_data["health-reminder"] as HealthReminderPayload | undefined;
+  const nowWater = badges.includes("water");
+  const nowSedentary = badges.includes("sedentary");
+  const islandVisible = Boolean(state && (state.docked || state.config.general.coexistence_mode));
+  if (healthStateSeeded) {
+    if (!prevHealthWaterPending && nowWater) {
+      if (islandVisible && h?.remind_sound_enabled) playGentleChime("water");
+      triggerEdgeGlow("#38bdf8");
+    } else if (!prevHealthSedentaryPending && nowSedentary) {
+      if (islandVisible && h?.remind_sound_enabled) playGentleChime("sedentary");
+      triggerEdgeGlow("#22c55e");
+    }
+  }
+  prevHealthWaterPending = nowWater;
+  prevHealthSedentaryPending = nowSedentary;
+  if (state) healthStateSeeded = true;
+
   const key = badges.join(",");
   const badgeChanged = key !== lastHealthBadgeKey;
   if (badgeChanged) {
@@ -675,6 +712,7 @@ function syncHealthBadges() {
       capHealthBadges.innerHTML = "";
       healthSideBubble.innerHTML = "";
       healthSideBubble.dataset.count = "0";
+      if (panelHealthBadges) panelHealthBadges.innerHTML = "";
     } else {
       capHealthBadges.innerHTML = badges
         .map((kind) => {
@@ -685,6 +723,28 @@ function syncHealthBadges() {
           return `<button type="button" class="cap-health-btn" data-health-kind="${kind}" title="${tip}">${healthBadgeSvg(kind, 14)}<span class="health-dot" aria-hidden="true"></span></button>`;
         })
         .join("");
+
+      if (panelHealthBadges) {
+        panelHealthBadges.innerHTML = badges
+          .map((kind) => {
+            const label = kind === "water" ? "待喝水" : "待活动";
+            const cls = kind === "sedentary" ? " is-sedentary" : "";
+            const tip =
+              kind === "water"
+                ? "点击记录喝水并重新计时"
+                : "点击记录起身活动并重新计时";
+            return `<button type="button" class="panel-health-pill${cls}" data-health-kind="${kind}" title="${tip}">${healthBadgeSvg(kind, 12)}<span>${label}</span></button>`;
+          })
+          .join("");
+        panelHealthBadges.querySelectorAll<HTMLButtonElement>("[data-health-kind]").forEach((btn) => {
+          btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const kind = btn.dataset.healthKind as HealthReminderKind;
+            if (kind) confirmHealthBadge(kind);
+          });
+        });
+      }
 
       healthSideBubble.dataset.count = String(badges.length);
       healthSideBubble.innerHTML = badges
@@ -1018,10 +1078,11 @@ function showInputHudNotice(payload: {
   if (inputHudTimer !== null) {
     window.clearTimeout(inputHudTimer);
   }
+  const hudDurMs = Math.max(1600, Math.min(4500, (state.config.general.notification_duration_secs ?? 8) * 300));
   inputHudTimer = window.setTimeout(() => {
     inputHudTimer = null;
     clearInputHudNotice();
-  }, 1600);
+  }, hudDurMs);
 }
 
 function syncMascotState() {
@@ -1076,11 +1137,44 @@ function syncMascotState() {
 function updateCapsuleClockAndChips() {
   const now = new Date();
   const gen = state?.config.general;
-  const rawH = now.getHours();
+  let rawH = now.getHours();
+  let monthNum = now.getMonth() + 1;
+  let dayNum = now.getDate();
+  let mm = String(now.getMinutes()).padStart(2, "0");
+  let ss = String(now.getSeconds()).padStart(2, "0");
+  const tz = gen?.clock_timezone?.trim();
+  if (tz) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        hour12: false,
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }).formatToParts(now);
+      const get = (type: string) => parts.find((p) => p.type === type)?.value;
+      const hStr = get("hour");
+      const mStr = get("minute");
+      const sStr = get("second");
+      const moStr = get("month");
+      const dStr = get("day");
+      if (hStr != null && mStr != null && sStr != null) {
+        rawH = Number(hStr) % 24;
+        mm = mStr.padStart(2, "0");
+        ss = sStr.padStart(2, "0");
+      }
+      if (moStr != null && dStr != null) {
+        monthNum = Number(moStr);
+        dayNum = Number(dStr);
+      }
+    } catch {
+      // Invalid IANA timezone string: fall back cleanly to local clock.
+    }
+  }
   const hNum = gen?.clock_12h ? rawH % 12 || 12 : rawH;
   const hh = String(hNum).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  const ss = String(now.getSeconds()).padStart(2, "0");
   const edge = (shell.dataset.edge || "top") as DockEdge;
   const isSide = edge === "left" || edge === "right";
   if (isSide) {
@@ -1089,7 +1183,7 @@ function updateCapsuleClockAndChips() {
     const ampm = gen?.clock_12h ? (rawH >= 12 ? "PM " : "AM ") : "";
     const secPart = gen?.clock_seconds ? `:${ss}` : "";
     const datePart = gen?.show_date_in_capsule
-      ? `${now.getMonth() + 1}/${now.getDate()} `
+      ? `${monthNum}/${dayNum} `
       : "";
     capClock.textContent = `${datePart}${ampm}${hh}:${mm}${secPart}`;
   }
@@ -1298,6 +1392,7 @@ function updateCapsuleClockAndChips() {
             const html = renderPerfBarHtml(perfStyle, s, {
               customMetrics,
               metricOrder,
+              ringMetrics: gen?.perf_ring_metrics,
               isSide,
             });
             if (html) {
@@ -1321,7 +1416,7 @@ function updateCapsuleClockAndChips() {
         if (pinned.length > 0) {
           const itemsHtml = pinned
             .slice(0, isSide ? 2 : 3)
-            .map((acc) => buildAiCapsuleItemHtml(acc, isSide))
+            .map((acc) => buildAiCapsuleItemHtml(acc, isSide, aq?.balance_decimals))
             .join("");
           chips.push({
             moduleId: mod.manifest.id,
@@ -3398,7 +3493,8 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
                     : ""
                 : "";
               return `
-            <div class="shelf-card" data-shelf-open="${escapeHtml(s.path)}" title="${escapeHtml(s.path)}">
+            <div class="shelf-card" data-shelf-id="${s.id}" data-shelf-open="${escapeHtml(s.path)}" title="${escapeHtml(s.path)}">
+              <span class="shelf-drag-handle" data-shelf-drag-handle="${s.id}" title="按住拖动排序（Esc 取消）">${icon("grip", 9)}</span>
               <span style="color:var(--np-accent)">${icon(s.is_dir ? "folder" : "file", 15)}</span>
               <div class="shelf-card-name">${escapeHtml(s.name)}</div>
               <div class="muted" style="font-size:8px">${s.is_dir ? "文件夹" : formatBytes(s.size_bytes)}</div>
@@ -3566,11 +3662,110 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
 
   card.querySelectorAll<HTMLElement>("[data-shelf-open]").forEach((tile) => {
     tile.addEventListener("click", (e) => {
-      if ((e.target as HTMLElement).closest("button")) return;
+      if ((e.target as HTMLElement).closest("button, .shelf-drag-handle")) return;
       const path = tile.dataset.shelfOpen;
       if (path) void invoke("shelf_open_item", { path });
     });
   });
+
+  // Pointer drag-to-reorder on shelf card handles
+  const shelfGrid = card.querySelector<HTMLElement>(".shelf-grid-compact");
+  if (shelfGrid) {
+    shelfGrid.querySelectorAll<HTMLElement>("[data-shelf-drag-handle]").forEach((handle) => {
+      handle.addEventListener("pointerdown", (startEv) => {
+        if (startEv.button !== 0) return;
+        startEv.preventDefault();
+        startEv.stopPropagation();
+        const srcCard = handle.closest<HTMLElement>(".shelf-card[data-shelf-id]");
+        if (!srcCard) return;
+        const srcId = Number(srcCard.dataset.shelfId);
+        if (!Number.isFinite(srcId)) return;
+
+        let targetCard: HTMLElement | null = null;
+        let autoScrollRaf = 0;
+        let lastClientX = startEv.clientX;
+        let lastClientY = startEv.clientY;
+        srcCard.classList.add("is-dragging");
+
+        const clearTarget = () => {
+          if (targetCard) {
+            targetCard.classList.remove("is-drop-target");
+            targetCard = null;
+          }
+        };
+
+        const runEdgeScroll = () => {
+          const r = shelfGrid.getBoundingClientRect();
+          const edge = 24;
+          if (lastClientY < r.top + edge) shelfGrid.scrollTop -= 6;
+          else if (lastClientY > r.bottom - edge) shelfGrid.scrollTop += 6;
+          if (lastClientX < r.left + edge) shelfGrid.scrollLeft -= 6;
+          else if (lastClientX > r.right - edge) shelfGrid.scrollLeft += 6;
+          autoScrollRaf = requestAnimationFrame(runEdgeScroll);
+        };
+        autoScrollRaf = requestAnimationFrame(runEdgeScroll);
+
+        const cleanup = () => {
+          cancelAnimationFrame(autoScrollRaf);
+          srcCard.classList.remove("is-dragging");
+          clearTarget();
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onCancel);
+          window.removeEventListener("keydown", onKey);
+        };
+
+        const onMove = (mv: PointerEvent) => {
+          lastClientX = mv.clientX;
+          lastClientY = mv.clientY;
+          const el = document.elementFromPoint(mv.clientX, mv.clientY);
+          const candidate = el?.closest<HTMLElement>(".shelf-card[data-shelf-id]") ?? null;
+          if (candidate === targetCard) return;
+          clearTarget();
+          if (candidate && candidate !== srcCard && shelfGrid.contains(candidate)) {
+            targetCard = candidate;
+            targetCard.classList.add("is-drop-target");
+          }
+        };
+
+        const onCancel = () => {
+          cleanup();
+        };
+
+        const onKey = (ke: KeyboardEvent) => {
+          if (ke.key === "Escape") {
+            cleanup();
+          }
+        };
+
+        const onUp = (up: PointerEvent) => {
+          const gridRect = shelfGrid.getBoundingClientRect();
+          const insideGrid =
+            up.clientX >= gridRect.left - 16 &&
+            up.clientX <= gridRect.right + 16 &&
+            up.clientY >= gridRect.top - 16 &&
+            up.clientY <= gridRect.bottom + 16;
+          const destCard = targetCard;
+          cleanup();
+          if (!insideGrid || !destCard) return;
+          const cardsArr = Array.from(shelfGrid.querySelectorAll<HTMLElement>(".shelf-card[data-shelf-id]"));
+          const ids = cardsArr.map((el) => Number(el.dataset.shelfId)).filter((n) => Number.isFinite(n));
+          const fromIdx = ids.indexOf(srcId);
+          const toId = Number(destCard.dataset.shelfId);
+          const toIdx = ids.indexOf(toId);
+          if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+          ids.splice(fromIdx, 1);
+          ids.splice(toIdx, 0, srcId);
+          void invoke("shelf_reorder", { ids });
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+        window.addEventListener("keydown", onKey);
+      });
+    });
+  }
 
   card.querySelectorAll<HTMLButtonElement>("[data-shelf-reveal]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -3726,8 +3921,11 @@ function formatAiResetTime(tsSec?: number | null): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm} 重置`;
 }
 
-function formatAiShortNum(n: number): string {
+function formatAiShortNum(n: number, decimals?: number | null): string {
   if (!Number.isFinite(n)) return "--";
+  if (typeof decimals === "number" && decimals >= 0 && decimals <= 4) {
+    return n.toFixed(decimals);
+  }
   if (Math.abs(n) >= 10000) return `${(n / 1000).toFixed(1)}k`;
   if (Math.abs(n) >= 1000) return `${(n / 1000).toFixed(2)}k`;
   if (Math.abs(n) >= 100) return n.toFixed(0);
@@ -3857,23 +4055,26 @@ function buildAiConcentricRingSvg(
   </div>`;
 }
 
-function buildAiSummaryValue(acc: AiQuotaAccountDto): { text: string; isBalance: boolean } {
+function buildAiSummaryValue(
+  acc: AiQuotaAccountDto,
+  decimals?: number | null
+): { text: string; isBalance: boolean } {
   const meta = getAiProviderMeta(acc.provider);
   const snap = acc.snapshot;
   if (!snap) return { text: acc.refreshing ? "…" : "--", isBalance: meta.isBalance };
   if (snap.wallet?.balances?.length) {
     const b = snap.wallet.balances[0];
-    return { text: `${currencySymbol(b.currency)}${formatAiShortNum(b.total)}`, isBalance: true };
+    return { text: `${currencySymbol(b.currency)}${formatAiShortNum(b.total, decimals)}`, isBalance: true };
   }
   if (snap.credits) {
-    return { text: formatAiShortNum(snap.credits.remaining), isBalance: true };
+    return { text: formatAiShortNum(snap.credits.remaining, decimals), isBalance: true };
   }
   if (snap.relay?.amounts?.length) {
     const a = snap.relay.amounts[0];
     if (a.unlimited) return { text: "∞", isBalance: true };
     if (a.remaining !== null && a.remaining !== undefined) {
       const sym = currencySymbol(a.unit);
-      return { text: `${sym}${formatAiShortNum(a.remaining)}`, isBalance: true };
+      return { text: `${sym}${formatAiShortNum(a.remaining, decimals)}`, isBalance: true };
     }
   }
   if (snap.windows?.length) {
@@ -3886,12 +4087,16 @@ function buildAiSummaryValue(acc: AiQuotaAccountDto): { text: string; isBalance:
   return { text: "--", isBalance: meta.isBalance };
 }
 
-function buildAiCapsuleItemHtml(acc: AiQuotaAccountDto, isSide: boolean): string {
+function buildAiCapsuleItemHtml(
+  acc: AiQuotaAccountDto,
+  isSide: boolean,
+  decimals?: number | null
+): string {
   const meta = getAiProviderMeta(acc.provider);
   const col = aiAccentColor(acc.provider, acc.accent);
   const stale = acc.status === "error" || acc.status === "needs_auth" || Boolean(acc.snapshot?.stale);
   const dot = stale ? `<span class="cap-ai-stale-dot"></span>` : "";
-  const sum = buildAiSummaryValue(acc);
+  const sum = buildAiSummaryValue(acc, decimals);
   const tip = `${meta.name} · ${acc.alias}\n${sum.text}${acc.error ? `\n${acc.error}` : ""}`;
 
   if (sum.isBalance || (!acc.snapshot?.windows?.length && meta.isBalance)) {
@@ -3939,7 +4144,7 @@ function renderAiQuotaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
     }
     const meta = getAiProviderMeta(activeAcc.provider);
     const col = aiAccentColor(activeAcc.provider, activeAcc.accent);
-    const sum = buildAiSummaryValue(activeAcc);
+    const sum = buildAiSummaryValue(activeAcc, payload?.balance_decimals);
     const wins = pickRingWindows(activeAcc);
     const winHtml =
       wins.length > 0
@@ -4064,11 +4269,12 @@ function renderAiQuotaCard(card: HTMLElement, mod: ModuleStatus, fullPage: boole
   } else if (snap.relay && snap.windows.length === 0) {
     const amts = snap.relay.amounts ?? [];
     const primary = amts[0];
+    const balDec = payload?.balance_decimals;
     const heroText = primary
       ? primary.unlimited
         ? "无限配额"
         : primary.remaining !== null && primary.remaining !== undefined
-          ? `${currencySymbol(primary.unit)}${formatAiShortNum(primary.remaining)} ${currencySymbol(primary.unit) ? "" : primary.unit}`
+          ? `${currencySymbol(primary.unit)}${formatAiShortNum(primary.remaining, balDec)} ${currencySymbol(primary.unit) ? "" : primary.unit}`
           : "--"
       : "--";
     bodyHtml = `
@@ -7296,6 +7502,7 @@ function handleEvent(ev: AppEvent) {
             agentAutoCollapseTimer = null;
           }
           if ((unseenApproval || unseenWaiting) && (morphPhase === "collapsed" || morphPhase === "swell")) {
+            triggerEdgeGlow("#f59e0b");
             activePageModuleId = "ai-agent-hud";
             bentoHeroId = "ai-agent-hud";
             rememberActivePage("ai-agent-hud");
@@ -7597,6 +7804,9 @@ async function main() {
         cancelHoverExpandIntent();
         return;
       }
+      if (state?.config.general.click_to_expand) {
+        return;
+      }
       pendingHoverModuleId = detectCapsuleHoverModule(e.target);
       if (morphPhase === "collapsed" && hoverExpandTimer === null) {
         startStage1Swell();
@@ -7628,6 +7838,9 @@ async function main() {
     if (isPointerInHealthBadgeZone(e)) {
       pendingHoverModuleId = null;
       cancelHoverExpandIntent();
+      return;
+    }
+    if (state?.config.general.click_to_expand) {
       return;
     }
     pendingHoverModuleId = detectCapsuleHoverModule(e.target);
@@ -7680,6 +7893,7 @@ async function main() {
 
   capHealthBadges.addEventListener("mouseleave", (e) => {
     if (
+      !state?.config.general.click_to_expand &&
       morphPhase === "collapsed" &&
       hoverExpandTimer === null &&
       e.relatedTarget instanceof Node &&
@@ -7772,10 +7986,29 @@ async function main() {
     }
   });
 
+  capsule.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (e.button !== 0) {
+        lastCapsulePointerDownModId = null;
+        return;
+      }
+      lastCapsulePointerDownModId = detectCapsuleHoverModule(e.target);
+    },
+    { capture: true }
+  );
+
   capsule.addEventListener("click", (e) => {
-    if (performance.now() < suppressCapsuleClickUntil) return;
+    if (performance.now() < suppressCapsuleClickUntil) {
+      lastCapsulePointerDownModId = null;
+      return;
+    }
     clearTimers();
-    const clickedModId = detectCapsuleHoverModule(e.target);
+    const clickedModId =
+      detectCapsuleHoverModule(e.target) ??
+      detectCapsuleHoverModule(document.elementFromPoint(e.clientX, e.clientY)) ??
+      lastCapsulePointerDownModId;
+    lastCapsulePointerDownModId = null;
     if (clickedModId === "ai-agent-hud") {
       acknowledgeCurrentAgentAlerts(
         state?.module_data["ai-agent-hud"] as AiAgentHudPayload | undefined

@@ -15,7 +15,7 @@ use hanbao_platform::{
     evaluate_edge_snap_zone_physical, get_foreground_window_info, get_monitor_work_area,
     get_monitor_work_area_at_point, get_monitor_work_area_at_window_center,
     get_window_physical_rect, hide_window_raw, is_any_mouse_button_down, is_browser_process,
-    is_point_in_minimal_island_bar, is_primary_mouse_down, is_vk_down, monitor_rect_at_point,
+    is_point_in_minimal_island_bar_ex, is_primary_mouse_down, is_vk_down, monitor_rect_at_point,
     move_pet_window_noactivate, move_pet_window_physical_noactivate, passthrough_key_vk,
     position_taskbar_widget_left_of_chevron, rects_overlap, set_island_click_through,
     set_island_input_focus, set_pet_click_through, set_pet_logical_size_noactivate,
@@ -192,6 +192,7 @@ pub struct AppState {
     pub drag_active: AtomicBool,
     pub in_snap_zone: Mutex<Option<(DockEdge, f64)>>,
     pub dock_monitor_anchor: Mutex<Option<(i32, i32)>>,
+    pub follow_mouse_pending: Mutex<Option<((i32, i32, i32, i32), std::time::Instant)>>,
     pub auto_avoiding: AtomicBool,
     pub fullscreen_hidden: AtomicBool,
     pub pet_auto_hidden: AtomicBool,
@@ -284,6 +285,7 @@ impl AppState {
             drag_active: AtomicBool::new(false),
             in_snap_zone: Mutex::new(None),
             dock_monitor_anchor: Mutex::new(None),
+            follow_mouse_pending: Mutex::new(None),
             auto_avoiding: AtomicBool::new(false),
             fullscreen_hidden: AtomicBool::new(false),
             pet_auto_hidden: AtomicBool::new(false),
@@ -803,9 +805,18 @@ impl AppState {
                         should_avoid = (avoid_fullscreen && info.is_fullscreen && same_monitor)
                             || (overlaps && avoid_browsers && is_browser_process(&info.process_name))
                             || (overlaps
-                                && avoid_apps
-                                    .iter()
-                                    .any(|a| a.process_name.eq_ignore_ascii_case(&info.process_name)));
+                                && avoid_apps.iter().any(|a| {
+                                    a.process_name.eq_ignore_ascii_case(&info.process_name)
+                                        || match (
+                                            a.package_family_name.as_deref(),
+                                            info.package_family_name.as_deref(),
+                                        ) {
+                                            (Some(ap), Some(ip)) if !ap.is_empty() => {
+                                                ap.eq_ignore_ascii_case(ip)
+                                            }
+                                            _ => false,
+                                        }
+                                }));
                     }
                 }
 
@@ -828,6 +839,15 @@ impl AppState {
                                     || (pet_overlaps
                                         && avoid_apps.iter().any(|a| {
                                             a.process_name.eq_ignore_ascii_case(&info.process_name)
+                                                || match (
+                                                    a.package_family_name.as_deref(),
+                                                    info.package_family_name.as_deref(),
+                                                ) {
+                                                    (Some(ap), Some(ip)) if !ap.is_empty() => {
+                                                        ap.eq_ignore_ascii_case(ip)
+                                                    }
+                                                    _ => false,
+                                                }
                                         })));
                             should_hide_pet = pet_game_hide || pet_avoid_hide;
                         }
@@ -947,7 +967,7 @@ impl AppState {
             self.passthrough_active.store(false, Ordering::SeqCst);
             return;
         }
-        let (enabled, key_name, minimal_capsule) = self
+        let (enabled, key_name, minimal_capsule, minimal_hover_wide) = self
             .config
             .lock()
             .map(|c| {
@@ -955,9 +975,10 @@ impl AppState {
                     c.general.mouse_passthrough_enabled,
                     c.general.mouse_passthrough_key.clone(),
                     c.general.minimal_capsule,
+                    c.general.minimal_hover_wide,
                 )
             })
-            .unwrap_or((false, "Alt".to_string(), false));
+            .unwrap_or((false, "Alt".to_string(), false, false));
         let docked = self.docked.lock().map(|b| *b).unwrap_or(false);
         let coexist = self.is_coexistence_mode();
         let pet_anchored = self.island_anchored_to_pet.load(Ordering::SeqCst);
@@ -980,7 +1001,17 @@ impl AppState {
             ) {
                 (Some((px, py)), Ok((rx, ry, rw, rh))) => {
                     let scale = (window_dpi(island_hwnd) as f64) / 96.0;
-                    !is_point_in_minimal_island_bar(edge, rx, ry, rw, rh, scale, px, py)
+                    !is_point_in_minimal_island_bar_ex(
+                        edge,
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        scale,
+                        px,
+                        py,
+                        minimal_hover_wide,
+                    )
                 }
                 _ => false,
             }
@@ -1000,6 +1031,76 @@ impl AppState {
         if next_active != prev_active {
             self.passthrough_active.store(next_active, Ordering::SeqCst);
             let _ = set_island_click_through(island_hwnd, next_active);
+        }
+    }
+
+    pub fn sync_follow_mouse_display(&self, px: i32, py: i32) {
+        let enabled = self
+            .config
+            .lock()
+            .map(|c| c.general.follow_mouse_display)
+            .unwrap_or(false);
+        if !enabled {
+            if let Ok(mut pending) = self.follow_mouse_pending.lock() {
+                *pending = None;
+            }
+            return;
+        }
+        let docked = self.docked.lock().map(|b| *b).unwrap_or(false);
+        let coexist = self.is_coexistence_mode();
+        let open = self.island_open.lock().map(|b| *b).unwrap_or(false);
+        let dragging = self.drag_active.load(Ordering::SeqCst);
+        let hidden = self.fullscreen_hidden.load(Ordering::SeqCst);
+        let pet_anchored = self.island_anchored_to_pet.load(Ordering::SeqCst);
+        if !(docked || coexist) || open || dragging || hidden || pet_anchored {
+            if let Ok(mut pending) = self.follow_mouse_pending.lock() {
+                *pending = None;
+            }
+            return;
+        }
+        let Ok(target_work) = get_monitor_work_area_at_point(px, py) else {
+            return;
+        };
+        let target_key = (
+            target_work.left,
+            target_work.top,
+            target_work.right,
+            target_work.bottom,
+        );
+        let current_work = self.docked_work_area();
+        let current_key = (
+            current_work.left,
+            current_work.top,
+            current_work.right,
+            current_work.bottom,
+        );
+        if target_key == current_key {
+            if let Ok(mut pending) = self.follow_mouse_pending.lock() {
+                *pending = None;
+            }
+            return;
+        }
+        let should_switch = if let Ok(mut pending) = self.follow_mouse_pending.lock() {
+            match *pending {
+                Some((k, since)) if k == target_key => {
+                    if since.elapsed() >= std::time::Duration::from_millis(350) {
+                        *pending = None;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => {
+                    *pending = Some((target_key, std::time::Instant::now()));
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if should_switch {
+            self.set_dock_monitor(target_work);
+            let _ = self.position_island_for_state(false);
         }
     }
 

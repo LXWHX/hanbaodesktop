@@ -171,6 +171,17 @@ impl ClipboardShelfModule {
         Ok(())
     }
 
+    pub fn reorder_shelf(&self, ctx: &ModuleContext, ordered_ids: Vec<i64>) -> Result<(), String> {
+        let db = ctx
+            .history_db
+            .as_ref()
+            .ok_or_else(|| "history database unavailable".to_string())?;
+        db.reorder_shelf_items(&ordered_ids)
+            .map_err(|e| e.to_string())?;
+        self.emit_snapshot(ctx);
+        Ok(())
+    }
+
     pub fn remove_shelf_item(&self, ctx: &ModuleContext, id: i64) -> Result<(), String> {
         let db = ctx
             .history_db

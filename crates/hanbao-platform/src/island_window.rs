@@ -4,8 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::{debug, warn};
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{s, w, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR,
     DWMWA_COLOR_NONE, DWMWA_EXCLUDED_FROM_PEEK, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -18,6 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, GetExitCodeProcess, OpenProcess,
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -379,6 +382,21 @@ pub fn is_point_in_minimal_island_bar(
     px: i32,
     py: i32,
 ) -> bool {
+    is_point_in_minimal_island_bar_ex(edge, rx, ry, rw, rh, scale, px, py, false)
+}
+
+/// Extended minimal-notch bar hit-test supporting a wider hover trigger region (`wide = true`).
+pub fn is_point_in_minimal_island_bar_ex(
+    edge: DockEdge,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    scale: f64,
+    px: i32,
+    py: i32,
+    wide: bool,
+) -> bool {
     if rw <= 0 || rh <= 0 || px < rx || px >= rx + rw || py < ry || py >= ry + rh {
         return false;
     }
@@ -390,30 +408,30 @@ pub fn is_point_in_minimal_island_bar(
 
     const BAR_LEN_HORIZ: f64 = 124.0;
     const BAR_LEN_VERT: f64 = 100.0;
-    const ALONG_PAD: f64 = 8.0;
-    const THICK_HIT: f64 = 19.0; // 6px edge gap + 7px bar + 6px inward hover margin
+    let along_pad: f64 = if wide { 24.0 } else { 8.0 };
+    let thick_hit: f64 = if wide { 30.0 } else { 19.0 };
 
     match edge {
         DockEdge::Top => {
-            let x0 = (log_w - BAR_LEN_HORIZ) * 0.5 - ALONG_PAD;
-            let x1 = (log_w + BAR_LEN_HORIZ) * 0.5 + ALONG_PAD;
-            lx >= x0 && lx <= x1 && ly >= 0.0 && ly <= THICK_HIT
+            let x0 = (log_w - BAR_LEN_HORIZ) * 0.5 - along_pad;
+            let x1 = (log_w + BAR_LEN_HORIZ) * 0.5 + along_pad;
+            lx >= x0 && lx <= x1 && ly >= 0.0 && ly <= thick_hit
         }
         DockEdge::Bottom => {
-            let x0 = (log_w - BAR_LEN_HORIZ) * 0.5 - ALONG_PAD;
-            let x1 = (log_w + BAR_LEN_HORIZ) * 0.5 + ALONG_PAD;
-            let y0 = (log_h - THICK_HIT).max(0.0);
+            let x0 = (log_w - BAR_LEN_HORIZ) * 0.5 - along_pad;
+            let x1 = (log_w + BAR_LEN_HORIZ) * 0.5 + along_pad;
+            let y0 = (log_h - thick_hit).max(0.0);
             lx >= x0 && lx <= x1 && ly >= y0 && ly <= log_h
         }
         DockEdge::Left => {
-            let y0 = (log_h - BAR_LEN_VERT) * 0.5 - ALONG_PAD;
-            let y1 = (log_h + BAR_LEN_VERT) * 0.5 + ALONG_PAD;
-            lx >= 0.0 && lx <= THICK_HIT && ly >= y0 && ly <= y1
+            let y0 = (log_h - BAR_LEN_VERT) * 0.5 - along_pad;
+            let y1 = (log_h + BAR_LEN_VERT) * 0.5 + along_pad;
+            lx >= 0.0 && lx <= thick_hit && ly >= y0 && ly <= y1
         }
         DockEdge::Right => {
-            let y0 = (log_h - BAR_LEN_VERT) * 0.5 - ALONG_PAD;
-            let y1 = (log_h + BAR_LEN_VERT) * 0.5 + ALONG_PAD;
-            let x0 = (log_w - THICK_HIT).max(0.0);
+            let y0 = (log_h - BAR_LEN_VERT) * 0.5 - along_pad;
+            let y1 = (log_h + BAR_LEN_VERT) * 0.5 + along_pad;
+            let x0 = (log_w - thick_hit).max(0.0);
             lx >= x0 && lx <= log_w && ly >= y0 && ly <= y1
         }
     }
@@ -490,6 +508,7 @@ pub struct ForegroundWindowInfo {
     pub hwnd: isize,
     pub pid: u32,
     pub process_name: String,
+    pub package_family_name: Option<String>,
     pub rect: (i32, i32, i32, i32),
     pub monitor_rect: (i32, i32, i32, i32),
     pub is_fullscreen: bool,
@@ -650,6 +669,44 @@ fn is_shell_window_class(hwnd: HWND) -> bool {
     matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
 }
 
+pub fn query_process_package_family_name(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    type GetPackageFamilyNameFn = unsafe extern "system" fn(HANDLE, *mut u32, *mut u16) -> u32;
+    static FN_PTR: OnceLock<Option<GetPackageFamilyNameFn>> = OnceLock::new();
+    let get_pfn = *FN_PTR.get_or_init(|| unsafe {
+        let module = GetModuleHandleW(w!("kernel32.dll")).ok()?;
+        let proc = GetProcAddress(module, s!("GetPackageFamilyName"))?;
+        Some(std::mem::transmute::<_, GetPackageFamilyNameFn>(proc))
+    });
+    let get_pfn = get_pfn?;
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut len: u32 = 0;
+        let rc = get_pfn(handle, &mut len, std::ptr::null_mut());
+        // ERROR_INSUFFICIENT_BUFFER (122) means the process has a package identity.
+        if rc != 122 || len == 0 || len > 512 {
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize];
+        let rc2 = get_pfn(handle, &mut len, buf.as_mut_ptr());
+        let _ = CloseHandle(handle);
+        if rc2 != 0 || len == 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+}
+
 pub fn process_name_from_pid(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
@@ -755,6 +812,7 @@ pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
             hwnd: hwnd.0 as isize,
             pid,
             process_name,
+            package_family_name: query_process_package_family_name(pid),
             rect,
             monitor_rect,
             is_fullscreen,
@@ -764,10 +822,17 @@ pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
 }
 
 pub fn list_running_window_apps() -> Vec<(String, String)> {
+    list_running_window_apps_with_pfn()
+        .into_iter()
+        .map(|(p, d, _)| (p, d))
+        .collect()
+}
+
+pub fn list_running_window_apps_with_pfn() -> Vec<(String, String, Option<String>)> {
     struct EnumCtx {
         self_pid: u32,
         seen: HashSet<String>,
-        items: Vec<(String, String)>,
+        items: Vec<(String, String, Option<String>)>,
     }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -811,7 +876,8 @@ pub fn list_running_window_apps() -> Vec<(String, String)> {
             .filter(|s| !s.is_empty())
             .unwrap_or(&title)
             .to_string();
-        ctx.items.push((proc_name, stem));
+        let pfn = query_process_package_family_name(pid);
+        ctx.items.push((proc_name, stem, pfn));
         BOOL(1)
     }
 
@@ -1621,5 +1687,24 @@ mod tests {
             (1000, "explorer.exe".to_string()),
         ];
         assert_eq!(select_cli_ancestor_from_chain(&ide_chain), Some(8001));
+    }
+
+    #[test]
+    fn minimal_island_bar_wide_expands_hit_region() {
+        // Window 300x100 at (0, 0), scale 1.0, Top edge.
+        // Center bar is [88..212]. Narrow padding is 8 (80..220), thick is 19.
+        // Wide padding is 24 (64..236), thick is 30.
+        assert!(!is_point_in_minimal_island_bar_ex(
+            DockEdge::Top, 0, 0, 300, 100, 1.0, 150, 24, false
+        ));
+        assert!(is_point_in_minimal_island_bar_ex(
+            DockEdge::Top, 0, 0, 300, 100, 1.0, 150, 24, true
+        ));
+        assert!(!is_point_in_minimal_island_bar_ex(
+            DockEdge::Top, 0, 0, 300, 100, 1.0, 70, 10, false
+        ));
+        assert!(is_point_in_minimal_island_bar_ex(
+            DockEdge::Top, 0, 0, 300, 100, 1.0, 70, 10, true
+        ));
     }
 }

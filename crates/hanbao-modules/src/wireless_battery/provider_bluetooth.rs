@@ -259,6 +259,33 @@ fn is_generic_pnp_name(name: &str) -> bool {
         || lower.starts_with("bluetooth low energy gatt")
 }
 
+pub fn is_ignored_phone_link_endpoint(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.contains("phone link")
+        || lower.contains("your phone")
+        || lower.contains("手机互联")
+        || lower.contains("phone connection")
+    {
+        return true;
+    }
+    let is_oneplus = lower.contains("oneplus") || lower.contains("一加");
+    if is_oneplus {
+        let is_accessory = lower.contains("buds")
+            || lower.contains("ear")
+            || lower.contains("headset")
+            || lower.contains("band")
+            || lower.contains("watch")
+            || lower.contains("耳机")
+            || lower.contains("手环")
+            || lower.contains("手表");
+        return !is_accessory;
+    }
+    false
+}
+
 pub fn probe_bluetooth_and_pnp(abort: &AtomicBool) -> Vec<RawBatterySample> {
     let pnp = collect_pnp_batteries();
     let mut pnp_by_addr: HashMap<String, usize> = HashMap::new();
@@ -297,7 +324,7 @@ pub fn probe_bluetooth_and_pnp(abort: &AtomicBool) -> Vec<RawBatterySample> {
         }
         let Ok(selector) = selector_res else { continue };
         let filter = HSTRING::from(format!(
-            "({}) AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True",
+            "({}) AND System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True AND System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True",
             selector
         ));
         let Some(infos) = wait_async(DeviceInformation::FindAllAsyncAqsFilter(&filter), abort)
@@ -312,7 +339,7 @@ pub fn probe_bluetooth_and_pnp(abort: &AtomicBool) -> Vec<RawBatterySample> {
             let Ok(info) = infos.GetAt(idx) else { continue };
             let Ok(id_hs) = info.Id() else { continue };
             let name = info.Name().ok().map(|s| s.to_string()).unwrap_or_default();
-            if name.trim().is_empty() {
+            if name.trim().is_empty() || is_ignored_phone_link_endpoint(&name) {
                 continue;
             }
 
@@ -449,4 +476,19 @@ pub fn probe_bluetooth_and_pnp(abort: &AtomicBool) -> Vec<RawBatterySample> {
     }
 
     samples
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_ignored_phone_link_endpoint;
+
+    #[test]
+    fn filters_phone_link_and_oneplus_phone_but_keeps_accessories() {
+        assert!(is_ignored_phone_link_endpoint("Phone Link"));
+        assert!(is_ignored_phone_link_endpoint("一加 13"));
+        assert!(is_ignored_phone_link_endpoint("OnePlus 12"));
+        assert!(!is_ignored_phone_link_endpoint("OnePlus Buds Pro 3"));
+        assert!(!is_ignored_phone_link_endpoint("一加 Watch 2"));
+        assert!(!is_ignored_phone_link_endpoint("AirPods Pro"));
+    }
 }

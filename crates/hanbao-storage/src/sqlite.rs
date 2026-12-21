@@ -436,7 +436,8 @@ impl HistoryDb {
                 name TEXT NOT NULL,
                 is_dir INTEGER NOT NULL,
                 size_bytes INTEGER NOT NULL,
-                added_at_ms INTEGER NOT NULL
+                added_at_ms INTEGER NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_shelf_added
                 ON shelf_items(added_at_ms DESC);
@@ -454,6 +455,10 @@ impl HistoryDb {
                 ON focus_sessions(ended_at_ms DESC);
             ",
         )?;
+        // Safe migration for existing databases created before sort_order existed.
+        let _ = conn.exec_batch(
+            "ALTER TABLE shelf_items ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;",
+        );
         Ok(Self {
             path,
             conn: Arc::new(Mutex::new(conn)),
@@ -766,7 +771,7 @@ impl HistoryDb {
     pub fn list_shelf_items(&self, limit: usize) -> Result<Vec<ShelfRecord>, SqliteError> {
         let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
         let stmt = conn.prepare(
-            "SELECT id, path, name, is_dir, size_bytes, added_at_ms FROM shelf_items ORDER BY added_at_ms DESC LIMIT ?1",
+            "SELECT id, path, name, is_dir, size_bytes, added_at_ms FROM shelf_items ORDER BY sort_order ASC, added_at_ms DESC LIMIT ?1",
         )?;
         stmt.bind_i64(1, limit.clamp(1, 200) as i64)?;
         let mut items = Vec::new();
@@ -781,6 +786,30 @@ impl HistoryDb {
             });
         }
         Ok(items)
+    }
+
+    pub fn reorder_shelf_items(&self, ordered_ids: &[i64]) -> Result<(), SqliteError> {
+        let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
+        conn.exec_batch("BEGIN IMMEDIATE TRANSACTION;")?;
+        let res = (|| -> Result<(), SqliteError> {
+            for (idx, id) in ordered_ids.iter().enumerate() {
+                let stmt = conn.prepare("UPDATE shelf_items SET sort_order = ?1 WHERE id = ?2")?;
+                stmt.bind_i64(1, (idx + 1) as i64)?;
+                stmt.bind_i64(2, *id)?;
+                stmt.step()?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                let _ = conn.exec_batch("COMMIT;");
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.exec_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
     }
 
     pub fn remove_shelf_item(&self, id: i64) -> Result<(), SqliteError> {
@@ -912,6 +941,18 @@ mod tests {
         let shelf = db.list_shelf_items(10).unwrap();
         assert_eq!(shelf.len(), 1);
         assert_eq!(shelf[0].name, "demo.txt");
+
+        db.upsert_shelf_item("C:\\temp\\b.txt", "b.txt", false, 128, 4000)
+            .unwrap();
+        db.upsert_shelf_item("C:\\temp\\c.txt", "c.txt", false, 256, 5000)
+            .unwrap();
+        let before = db.list_shelf_items(10).unwrap();
+        assert_eq!(before.len(), 3);
+        let target_order = vec![before[2].id, before[0].id, before[1].id];
+        db.reorder_shelf_items(&target_order).unwrap();
+        let after = db.list_shelf_items(10).unwrap();
+        let after_ids: Vec<i64> = after.iter().map(|r| r.id).collect();
+        assert_eq!(after_ids, target_order);
 
         db.record_focus_session("focus", 1500, 1500, true, 1000, 1_501_000)
             .unwrap();

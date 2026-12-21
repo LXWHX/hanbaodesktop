@@ -19,8 +19,8 @@
    - `apps/desktop/vite.config.ts` 中的 `burgerMotionPlugin` 在 `vite dev` 阶段直接映射 `/burger-motion/src`，在 `vite build` 阶段将其复制到 `dist/burger-motion/src`。
    - `apps/desktop/src/shared/burger-loader.ts` 中的 `BURGER_SCRIPT_ORDER` 定义了严格的 20 个脚本加载顺序。禁止把 `burger-motion` 源码拷贝进本仓库提交。
 2. **开源协议合规（GPL 隔离）**：
-   - `xiaotang-daozai` 与 `HaloBattery` 为 **MIT**（见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)）。
-   - `参考功能/` 中的 `BatteryHub` 为 **GPLv3**（强传染性），**严禁直接复制其源码或照搬实现**；硬件电量与系统能力须使用 Windows 原生 API（PnP/BLE/GATT）或 MIT 兼容设计。新增外部参考必须在 `THIRD_PARTY_NOTICES.txt` 补齐声明。
+   - `xiaotang-daozai` 为 **MIT**；`HaloBattery` 仅在 `<= v1.18.x` 为 **MIT**（此前移植的 MIT 代码仍合规，见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)），自 `v2.0.0` 起已变更为 **GPLv3**。
+   - `BatteryHub`（GPLv3）与 `HaloBattery`（`>= v2.0.0`，GPLv3）已从 `参考功能/` 中移除，**严禁直接复制其源码或照搬实现**；后续硬件电量与系统能力须使用 Windows 原生 API（PnP/BLE/GATT）或 MIT 兼容设计。新增外部参考必须在 `THIRD_PARTY_NOTICES.txt` 补齐声明。
 3. **无多余 C/外部重依赖**：
    - SQLite 通过 `crates/hanbao-storage/src/sqlite.rs` 动态加载 Windows 系统自带的 `winsqlite3.dll`，不要引入 `rusqlite` / `libsqlite3-sys`。
    - 网络请求使用 `crates/hanbao-modules/src/winhttp.rs`（WinHTTP），不要引入 `reqwest` / OpenSSL。

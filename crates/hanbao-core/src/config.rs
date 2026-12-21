@@ -439,6 +439,10 @@ fn default_passthrough_key() -> String {
     "Alt".to_string()
 }
 
+fn default_notification_duration_secs() -> u8 {
+    8
+}
+
 fn default_page_order() -> Vec<String> {
     vec![
         "sysinfo".to_string(),
@@ -457,6 +461,8 @@ fn default_page_order() -> Vec<String> {
 pub struct AvoidAppEntry {
     pub process_name: String,
     pub display_name: String,
+    #[serde(default)]
+    pub package_family_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -543,6 +549,20 @@ pub struct GeneralConfig {
     pub mcp_enabled: bool,
     #[serde(default)]
     pub update_feed_url: String,
+    #[serde(default)]
+    pub click_to_expand: bool,
+    #[serde(default)]
+    pub minimal_hover_wide: bool,
+    #[serde(default)]
+    pub follow_mouse_display: bool,
+    #[serde(default)]
+    pub clock_timezone: String,
+    #[serde(default)]
+    pub perf_ring_metrics: Vec<String>,
+    #[serde(default = "default_true")]
+    pub edge_glow_enabled: bool,
+    #[serde(default = "default_notification_duration_secs")]
+    pub notification_duration_secs: u8,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -639,6 +659,13 @@ impl Default for GeneralConfig {
             input_language_hud: true,
             mcp_enabled: false,
             update_feed_url: String::new(),
+            click_to_expand: false,
+            minimal_hover_wide: false,
+            follow_mouse_display: false,
+            clock_timezone: String::new(),
+            perf_ring_metrics: Vec::new(),
+            edge_glow_enabled: true,
+            notification_duration_secs: default_notification_duration_secs(),
         }
     }
 }
@@ -965,5 +992,20 @@ mod tests {
         assert!(!cfg.pet.orbit_ring_order.contains(&"word-cards".to_string()));
         assert_eq!(cfg.pet.orbit_tunnel_order[0], "clock");
         assert_eq!(cfg.pet.orbit_ring_order[0], "weather");
+    }
+
+    #[test]
+    fn legacy_general_config_gets_new_defaults() {
+        let cfg: AppConfig = serde_json::from_str(r#"{"general":{}}"#).unwrap();
+        assert!(!cfg.general.click_to_expand);
+        assert!(!cfg.general.minimal_hover_wide);
+        assert!(!cfg.general.follow_mouse_display);
+        assert_eq!(cfg.general.clock_timezone, "");
+        assert!(cfg.general.perf_ring_metrics.is_empty());
+        assert!(cfg.general.edge_glow_enabled);
+        assert_eq!(cfg.general.notification_duration_secs, 8);
+        let entry: AvoidAppEntry =
+            serde_json::from_str(r#"{"process_name":"app.exe","display_name":"App"}"#).unwrap();
+        assert_eq!(entry.package_family_name, None);
     }
 }

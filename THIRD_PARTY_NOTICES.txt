@@ -37,11 +37,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-2. HaloBattery (https://github.com/HeyOkay/HaloBattery)
+2. HaloBattery (<= v1.18.x, prior to v2.0.0 GPLv3 re-licensing)
+   (https://github.com/HeyOkay/HaloBattery)
    Used as design reference for wireless device battery monitoring architecture,
    provider modeling, and ported MIT HID battery protocol providers (MCHOSE,
    CompX/Pulsar/Lamzu/Hitscan/Scyrox, and ATK/VXE/VGN).
-   License: MIT License
+   License: MIT License (<= v1.18.x; v2.0.0+ is GPLv3 and excluded)
 
 MIT License
 

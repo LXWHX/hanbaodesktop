@@ -5,6 +5,7 @@ import {
   ensureExtraPalettesRegistered,
   type PetRenderer,
 } from "@hanbao-pro/pet-renderer";
+import { playGentleChime } from "../shared/chime";
 import { icon } from "../shared/icons";
 import {
   applyBurgerTheme,
@@ -88,6 +89,10 @@ let enabledModules = new Set<string>();
 const AGENT_TERMINAL_REMINDER_MS = 90_000;
 const acknowledgedAgentAlerts = new Map<string, number>();
 let agentReminderExpiryTimer: number | null = null;
+let prevPetWaterPending = false;
+let prevPetSedentaryPending = false;
+let petHealthStateSeeded = false;
+let petNotificationDurationMs = 8_000;
 
 function isPetSuppressedByDock(): boolean {
   return docked && !coexistenceMode;
@@ -218,6 +223,15 @@ async function main() {
       : undefined;
     if (!health?.water_pending) dismissedWaterUntil = 0;
     if (!health?.sedentary_pending) dismissedStandUntil = 0;
+    const nowWaterRaw = Boolean(health?.water_pending && health?.water_remind_enabled !== false);
+    const nowStandRaw = Boolean(health?.sedentary_pending && health?.sedentary_remind_enabled !== false);
+    if (petHealthStateSeeded && !docked && !coexistenceMode && health?.remind_sound_enabled) {
+      if (!prevPetWaterPending && nowWaterRaw) playGentleChime("water");
+      else if (!prevPetSedentaryPending && nowStandRaw) playGentleChime("sedentary");
+    }
+    prevPetWaterPending = nowWaterRaw;
+    prevPetSedentaryPending = nowStandRaw;
+    petHealthStateSeeded = true;
     const waterActive =
       Boolean(health?.water_pending) &&
       health?.water_remind_enabled !== false &&
@@ -403,7 +417,8 @@ async function main() {
           : recentCompletedSessions.slice(0, 1).map((s) => ({ sess: s, isError: false }));
 
       terminalCandidates.forEach(({ sess, isError }) => {
-        const remaining = Math.max(0, AGENT_TERMINAL_REMINDER_MS - (nowMs - sess.updated_at_ms));
+        const windowMs = Math.min(AGENT_TERMINAL_REMINDER_MS, petNotificationDurationMs);
+        const remaining = Math.max(0, windowMs - (nowMs - sess.updated_at_ms));
         if (earliestExpiryMs === null || remaining < earliestExpiryMs) {
           earliestExpiryMs = remaining;
         }
@@ -428,11 +443,6 @@ async function main() {
       : undefined;
     if (!health?.water_pending) dismissedWaterUntil = 0;
     if (!health?.sedentary_pending) dismissedStandUntil = 0;
-    if (health?.water_pending && health.water_remind_enabled !== false && nowMs >= dismissedWaterUntil) {
-      pills.push(
-        `<button type="button" class="pet-bubble" data-bubble-action="water" title="点击记录喝水并重新计时"><span class="dot"></span>${icon("droplet", 11)}<span>点我喝水</span></button>`
-      );
-    }
     if (
       health?.sedentary_pending &&
       health.sedentary_remind_enabled !== false &&
@@ -902,6 +912,10 @@ async function main() {
       case "config_updated":
         targetIdleFps = ev.payload.config.pet.idle_fps || 30;
         coexistenceMode = Boolean(ev.payload.config.general.coexistence_mode);
+        petNotificationDurationMs = Math.max(
+          4_000,
+          Math.min(12_000, (ev.payload.config.general.notification_duration_secs ?? 8) * 1000)
+        );
         petIslandMode = resolvePetIslandMode(ev.payload.config.pet);
         orbitTunnelModules = ev.payload.config.pet.orbit_tunnel_modules ?? [
           "clock",
@@ -981,6 +995,10 @@ async function main() {
   petVisible = snapshot.pet_visible;
   docked = snapshot.docked;
   coexistenceMode = Boolean(snapshot.config.general.coexistence_mode);
+  petNotificationDurationMs = Math.max(
+    4_000,
+    Math.min(12_000, (snapshot.config.general.notification_duration_secs ?? 8) * 1000)
+  );
   petIslandMode = resolvePetIslandMode(snapshot.config.pet);
   orbitTunnelModules = snapshot.config.pet.orbit_tunnel_modules ?? [
     "clock",

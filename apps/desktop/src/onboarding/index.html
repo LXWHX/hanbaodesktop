@@ -290,6 +290,7 @@
       justify-content: space-between;
       gap: 8px;
       width: 100%;
+      flex-shrink: 0;
       padding: 7px 10px;
       border: 1px solid transparent;
       border-radius: 6px;
@@ -1594,6 +1595,57 @@
       background: var(--np-accent);
       transition: width 160ms var(--ease-out);
     }
+    .sidebar-search-wrap {
+      padding: 10px 8px 4px;
+      flex-shrink: 0;
+    }
+    .sidebar-search-wrap .np-input {
+      width: 100%;
+      font-size: 11.5px;
+      padding: 5px 8px;
+    }
+    .search-result-meta {
+      font-size: 10px;
+      color: var(--np-ink-muted);
+      margin-top: 1px;
+    }
+    @keyframes npSearchHitFlash {
+      0%, 100% { box-shadow: 0 0 0 0 transparent; }
+      25%, 65% {
+        box-shadow: 0 0 0 2px var(--np-accent), 0 0 14px color-mix(in srgb, var(--np-accent) 30%, transparent);
+      }
+    }
+    .is-search-hit {
+      animation: npSearchHitFlash 1.5s ease-out 1;
+      border-radius: 6px;
+    }
+    .perf-ring-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--np-rule);
+    }
+    .perf-ring-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--np-rule);
+      background: var(--np-bg-well);
+      color: var(--np-ink-muted);
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .perf-ring-toggle.is-active {
+      border-color: var(--np-accent);
+      color: var(--np-ink-strong);
+      background: color-mix(in srgb, var(--np-accent) 16%, transparent);
+      font-weight: 700;
+    }
   </style>
 </head>
 <body>
@@ -1661,6 +1713,9 @@
       <!-- Daozai-style Left Sidebar Settings Shell -->
       <div id="settings-shell" class="settings-shell" style="display:none">
         <aside class="sidebar">
+          <div class="sidebar-search-wrap">
+            <input id="sidebar-search-inp" class="np-input" type="search" placeholder="搜索设置项…" />
+          </div>
           <div id="sidebar-scroll" class="sidebar-scroll"></div>
           <div id="sidebar-footer" class="sidebar-footer"></div>
         </aside>

@@ -26,6 +26,7 @@ struct QuotaConfigFile {
     selected_id: String,
     colors: HashMap<String, String>,
     relay_icons: HashMap<String, String>,
+    balance_decimals: Option<u8>,
     accounts: Vec<StoredAccount>,
 }
 
@@ -537,6 +538,20 @@ impl AiQuotaModule {
         Ok(())
     }
 
+    pub fn set_balance_decimals(
+        &self,
+        ctx: &ModuleContext,
+        decimals: Option<u8>,
+    ) -> Result<(), String> {
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.config.balance_decimals = decimals.map(|d| d.min(4));
+            guard.save_config();
+        }
+        self.emit_current(ctx);
+        Ok(())
+    }
+
     pub fn reorder_accounts(&self, ctx: &ModuleContext, ids: &[String]) -> Result<(), String> {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -708,6 +723,7 @@ impl InnerState {
         AiQuotaPayload {
             selected_id,
             accounts,
+            balance_decimals: self.config.balance_decimals.map(|d| d.min(4)),
             updated_at_ms: now_ms(),
         }
     }

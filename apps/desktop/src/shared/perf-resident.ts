@@ -323,6 +323,7 @@ export function renderPerfBarHtml(
   opts: {
     customMetrics?: string[];
     metricOrder?: string[];
+    ringMetrics?: string[];
     isSide: boolean;
     preview?: boolean;
   }
@@ -333,6 +334,20 @@ export function renderPerfBarHtml(
   const isSide = opts.isSide;
   const customMetrics = opts.customMetrics ?? DEFAULT_PERF_CUSTOM_METRICS;
   const metricOrder = opts.metricOrder ?? DEFAULT_PERF_METRIC_ORDER;
+  const ringSet = new Set(opts.ringMetrics ?? []);
+
+  const metricPct = (id: PerfMetricId): number | null | undefined => {
+    if (id === "cpu") return data.cpu_percent;
+    if (id === "gpu") return data.gpu_percent;
+    if (id === "ram") return data.memory_percent;
+    if (id === "vram") {
+      if (data.gpu_vram_used_mb != null && data.gpu_vram_total_mb && data.gpu_vram_total_mb > 0) {
+        return (data.gpu_vram_used_mb / data.gpu_vram_total_mb) * 100;
+      }
+      return null;
+    }
+    return undefined;
+  };
 
   switch (style) {
     case "custom": {
@@ -345,6 +360,13 @@ export function renderPerfBarHtml(
         .map(([first, second]) => {
           if (second) {
             return buildRatePairHtml(first, second, data, isSide);
+          }
+          if (ringSet.has(first.id)) {
+            const pct = metricPct(first.id);
+            if (pct !== undefined) {
+              const letter = first.id === "vram" ? "V" : first.shortLabel.charAt(0);
+              return buildMiniGaugeHtml(letter, pct, first.color, isSide);
+            }
           }
           const lbl = escapeHtml(first.shortLabel);
           const val = escapeHtml(formatMetricValue(first.id, data, isSide));

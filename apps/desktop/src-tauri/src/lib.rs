@@ -63,6 +63,7 @@ macro_rules! invoke_with_base {
             commands::clipboard_clear_recent,
             commands::shelf_add_paths,
             commands::shelf_remove_item,
+            commands::shelf_reorder,
             commands::shelf_open_item,
             commands::shelf_reveal_item,
             commands::shelf_clear_all,
@@ -90,6 +91,7 @@ macro_rules! invoke_with_base {
             commands::ai_quota_update_account,
             commands::ai_quota_remove_account,
             commands::ai_quota_reorder_accounts,
+            commands::ai_quota_set_balance_decimals,
             commands::ai_quota_select_account,
             commands::ai_agent_hud_action,
             commands::mcp_get_client_config,
@@ -345,6 +347,7 @@ pub fn run_with_extension_and_context<E: ProExtension>(
                         continue;
                     };
                     state_gaze.sync_mouse_passthrough();
+                    state_gaze.sync_follow_mouse_display(px, py);
                     if (px, py) == last_cursor {
                         continue;
                     }

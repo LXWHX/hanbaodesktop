@@ -185,6 +185,7 @@ export interface ModuleConfig {
 export interface AvoidAppEntry {
   process_name: string;
   display_name: string;
+  package_family_name?: string | null;
 }
 
 export interface GeneralConfig {
@@ -222,6 +223,13 @@ export interface GeneralConfig {
   input_language_hud?: boolean;
   mcp_enabled?: boolean;
   update_feed_url?: string;
+  click_to_expand?: boolean;
+  minimal_hover_wide?: boolean;
+  follow_mouse_display?: boolean;
+  clock_timezone?: string;
+  perf_ring_metrics?: PerfMetricId[];
+  edge_glow_enabled?: boolean;
+  notification_duration_secs?: number;
 }
 
 export interface AppConfig {
@@ -455,6 +463,7 @@ export interface HealthReminderPayload {
   in_remind_window: boolean;
   in_lunch_quiet: boolean;
   stand_up_count_today?: number;
+  remind_sound_enabled?: boolean;
   updated_at_ms: number;
 }
 
@@ -547,6 +556,7 @@ export interface AiQuotaAccountDto {
 export interface AiQuotaPayload {
   selected_id: string;
   accounts: AiQuotaAccountDto[];
+  balance_decimals?: number | null;
   updated_at_ms: number;
 }
 

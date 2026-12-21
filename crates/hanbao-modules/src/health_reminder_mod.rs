@@ -99,6 +99,7 @@ struct HealthState {
     sedentary_pending: bool,
     active_reminder: Option<String>,
     stand_up_count_today: u32,
+    remind_sound_enabled: bool,
 }
 
 impl Default for HealthState {
@@ -125,6 +126,7 @@ impl Default for HealthState {
             sedentary_pending: false,
             active_reminder: None,
             stand_up_count_today: 0,
+            remind_sound_enabled: false,
         }
     }
 }
@@ -179,6 +181,7 @@ impl HealthState {
             in_remind_window,
             in_lunch_quiet,
             stand_up_count_today: self.stand_up_count_today,
+            remind_sound_enabled: self.remind_sound_enabled,
             updated_at_ms: now_ms(),
         }
     }
@@ -420,6 +423,22 @@ impl HealthReminderModule {
         Ok(())
     }
 
+    pub fn set_remind_sound_enabled(
+        &self,
+        ctx: &ModuleContext,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let payload = {
+            let mut st = self.state.lock().map_err(|_| "lock poisoned".to_string())?;
+            st.remind_sound_enabled = enabled;
+            st.build_payload()
+        };
+        if let Ok(json) = serde_json::to_value(&payload) {
+            ctx.emit_data("health-reminder", json);
+        }
+        Ok(())
+    }
+
     pub fn export_settings_json(&self) -> serde_json::Value {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         serde_json::json!({
@@ -434,6 +453,7 @@ impl HealthReminderModule {
             "lunch_rest_enabled": st.lunch_rest_enabled,
             "lunch_start_min": st.lunch_start_min,
             "lunch_end_min": st.lunch_end_min,
+            "remind_sound_enabled": st.remind_sound_enabled,
         })
     }
 }
@@ -501,6 +521,9 @@ impl Module for HealthReminderModule {
             }
             if let Some(le) = settings.get("lunch_end_min").and_then(|v| v.as_u64()) {
                 st.lunch_end_min = (le as u32).min(1439);
+            }
+            if let Some(snd) = settings.get("remind_sound_enabled").and_then(|v| v.as_bool()) {
+                st.remind_sound_enabled = snd;
             }
 
             let (wp, sp) = load_health_pending(ctx.storage.as_ref());

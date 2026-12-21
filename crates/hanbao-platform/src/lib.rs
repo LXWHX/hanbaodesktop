@@ -20,9 +20,10 @@ pub use island_window::{
     configure_island_window, discover_running_cli_agents, find_cli_ancestor_pid,
     find_window_for_caller_pid, focus_agent_window, game_window_hint, get_foreground_window_info,
     install_foreground_hook, is_any_mouse_button_down, is_browser_process,
-    is_point_in_minimal_island_bar, is_process_alive, is_vk_down, is_window_alive,
-    list_running_window_apps, monitor_rect_at_point, passthrough_key_vk, process_name_from_pid,
-    rects_overlap, set_island_click_through, set_island_input_focus,
+    is_point_in_minimal_island_bar, is_point_in_minimal_island_bar_ex, is_process_alive,
+    is_vk_down, is_window_alive, list_running_window_apps, list_running_window_apps_with_pfn,
+    monitor_rect_at_point, passthrough_key_vk, process_name_from_pid,
+    query_process_package_family_name, rects_overlap, set_island_click_through, set_island_input_focus,
     show_island_window_noactivate, sync_island_webview_size, uninstall_foreground_hook,
     DiscoveredCliAgent, ForegroundHookHandle, ForegroundWindowInfo,
 };

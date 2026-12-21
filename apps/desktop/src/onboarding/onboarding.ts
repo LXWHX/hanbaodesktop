@@ -160,6 +160,36 @@ let currentStep = 1;
 let tutorialReplay = false;
 let activeSection: SettingsSectionId = "general";
 let suppressSidebarClickUntil = 0;
+let sidebarSearchQuery = "";
+let pendingSearchHighlightSel: string | null = null;
+
+interface SettingsSearchEntry {
+  section: SettingsSectionId;
+  label: string;
+  sectionLabel: string;
+  keywords: string;
+  selector: string;
+}
+
+const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
+  { section: "island", label: "极简胶囊模式", sectionLabel: "灵动岛", keywords: "minimal 细线 隐身 胶囊", selector: "#set-minimal" },
+  { section: "island", label: "展开方式（悬停 / 点击）", sectionLabel: "灵动岛", keywords: "click hover 展开 点击 悬停", selector: "[data-expand-mode]" },
+  { section: "island", label: "极简细线宽感应区", sectionLabel: "灵动岛", keywords: "wide 感应 悬停 细线", selector: "#set-minimal-wide" },
+  { section: "island", label: "多屏跟随鼠标", sectionLabel: "灵动岛", keywords: "follow mouse display 显示器 多屏", selector: "#set-follow-mouse" },
+  { section: "island", label: "时钟时区", sectionLabel: "灵动岛", keywords: "timezone clock 时区 时间", selector: "#sel-clock-tz" },
+  { section: "island", label: "消息边缘亮光", sectionLabel: "灵动岛", keywords: "glow light 边缘 亮光 提醒", selector: "#set-edge-glow" },
+  { section: "island", label: "通知停留时长", sectionLabel: "灵动岛", keywords: "duration toast 停留 秒 通知", selector: "[data-notif-dur]" },
+  { section: "island", label: "滑入 / 点击打开对应模组", sectionLabel: "灵动岛", keywords: "hover click open module 滑入 点击打开对应模组", selector: "#set-hover-open-mod" },
+  { section: "island", label: "OLED 像素偏移", sectionLabel: "灵动岛", keywords: "oled burn 残影 偏移", selector: "#set-oled-shift" },
+  { section: "island", label: "鼠标按键穿透", sectionLabel: "灵动岛", keywords: "passthrough 穿透 Alt", selector: "#set-passthrough-key" },
+  { section: "island", label: "自动避让应用", sectionLabel: "灵动岛", keywords: "avoid store package 避让 全屏", selector: "#avoid-search-inp" },
+  { section: "sysinfo", label: "性能常驻样式与圆环", sectionLabel: "系统性能", keywords: "cpu gpu ram vram ring 圆环 自由搭配", selector: "[data-perf-style='custom']" },
+  { section: "wireless-battery", label: "无线设备电量", sectionLabel: "无线设备", keywords: "battery bluetooth usb 蓝牙 接收器", selector: "#sec-toast" },
+  { section: "health-reminder", label: "健康提醒与提示音", sectionLabel: "健康提醒", keywords: "water sedentary sound 喝水 久坐 声音 提示音", selector: "#tog-health-sound" },
+  { section: "clipboard-shelf", label: "剪贴板与暂存架", sectionLabel: "剪贴板", keywords: "clipboard shelf 排序 暂存", selector: "[data-clip-layout]" },
+  { section: "ai-quota", label: "AI 额度与余额小数位", sectionLabel: "AI 额度", keywords: "ai quota decimal balance 小数 精度 排序", selector: "#sel-ai-decimals" },
+  { section: "about", label: "关于与版本更新", sectionLabel: "关于", keywords: "about update 版本 更新", selector: "#sec-toast" },
+];
 let snapshot: AppSnapshot | null = null;
 let previewBot: PetRenderer | null = null;
 let equippedGamePalette: string | null = null;
@@ -204,6 +234,7 @@ const btnSkip = document.getElementById("btn-skip") as HTMLButtonElement;
 const settingsShell = document.getElementById("settings-shell") as HTMLElement;
 const sidebarScroll = document.getElementById("sidebar-scroll") as HTMLElement;
 const sidebarFooter = document.getElementById("sidebar-footer") as HTMLElement;
+const sidebarSearchInp = document.getElementById("sidebar-search-inp") as HTMLInputElement | null;
 const settingsMain = document.getElementById("settings-main") as HTMLElement;
 
 function escapeHtml(raw: string): string {
@@ -760,6 +791,56 @@ function renderSidebar() {
       .join("");
     return `<div class="sidebar-group-label">${title}</div>${rows}`;
   };
+
+  const q = sidebarSearchQuery.trim().toLowerCase();
+  if (q) {
+    const matches = SETTINGS_SEARCH_INDEX.filter((item) =>
+      `${item.label} ${item.sectionLabel} ${item.keywords}`.toLowerCase().includes(q)
+    );
+    sidebarScroll.innerHTML =
+      matches.length === 0
+        ? `<div class="muted" style="padding:12px 10px;font-size:11.5px">未找到匹配设置项</div>`
+        : `<div class="sidebar-group-label">搜索结果 (${matches.length})</div>` +
+          matches
+            .map(
+              (m, idx) => `
+              <button class="nav-row" data-search-hit="${idx}">
+                <span class="nav-row-left" style="flex-direction:column;align-items:flex-start;gap:0">
+                  <span class="nav-row-label">${escapeHtml(m.label)}</span>
+                  <span class="search-result-meta">${escapeHtml(m.sectionLabel)}</span>
+                </span>
+              </button>`
+            )
+            .join("");
+    sidebarScroll.querySelectorAll<HTMLButtonElement>("[data-search-hit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const hit = matches[Number(btn.dataset.searchHit)];
+        if (!hit) return;
+        sidebarSearchQuery = "";
+        if (sidebarSearchInp) sidebarSearchInp.value = "";
+        activeSection = hit.section;
+        pendingSearchHighlightSel = hit.selector;
+        renderSidebar();
+        renderSettingsMain();
+        if (pendingSearchHighlightSel) {
+          const sel = pendingSearchHighlightSel;
+          pendingSearchHighlightSel = null;
+          requestAnimationFrame(() => {
+            const target = settingsMain.querySelector<HTMLElement>(sel);
+            const container = target?.closest<HTMLElement>(".sec-row, .sec-card, .perf-style-card") ?? target;
+            if (container) {
+              container.scrollIntoView({ behavior: "smooth", block: "center" });
+              container.classList.remove("is-search-hit");
+              void container.offsetWidth;
+              container.classList.add("is-search-hit");
+              window.setTimeout(() => container.classList.remove("is-search-hit"), 1600);
+            }
+          });
+        }
+      });
+    });
+    return;
+  }
 
   sidebarScroll.innerHTML =
     renderGroup("汉堡与岛", SYSTEM_NAV) +
@@ -1620,10 +1701,88 @@ function renderSettingsMain() {
         </div>
         <div class="sec-row">
           <div>
-            <div class="sec-row-title">滑入打开对应模组</div>
-            <div class="sec-row-desc">鼠标滑入灵动岛胶囊的某个小组件区域时直接展开对应模组；滑入汉堡头像或空白处则打开上次页面</div>
+            <div class="sec-row-title">${g.click_to_expand ? "点击打开对应模组" : "滑入打开对应模组"}</div>
+            <div class="sec-row-desc">${
+              g.click_to_expand
+                ? "点击灵动岛胶囊的某个小组件区域时直接展开对应模组；点击汉堡头像或空白处则打开上次页面"
+                : "鼠标滑入灵动岛胶囊的某个小组件区域时直接展开对应模组；滑入汉堡头像或空白处则打开上次页面"
+            }</div>
           </div>
           ${switchHtml("set-hover-open-mod", hoverOpenModule, hoverOpenModule ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">展开方式</div>
+            <div class="sec-row-desc">选择鼠标悬停自动展开，或仅点击胶囊/细线时展开（防误触）</div>
+          </div>
+          <div class="theme-seg">
+            <button class="theme-seg-btn${!g.click_to_expand ? " is-active" : ""}" data-expand-mode="hover">悬停展开</button>
+            <button class="theme-seg-btn${g.click_to_expand ? " is-active" : ""}" data-expand-mode="click">点击展开</button>
+          </div>
+        </div>
+        ${
+          minimalOn
+            ? `<div class="sec-row">
+                <div>
+                  <div class="sec-row-title">极简细线宽感应区</div>
+                  <div class="sec-row-desc">扩大极简细线的鼠标唤醒范围，减少悬停边缘时的触发延迟</div>
+                </div>
+                ${switchHtml("set-minimal-wide", Boolean(g.minimal_hover_wide), g.minimal_hover_wide ? "宽范围" : "标准")}
+              </div>`
+            : ""
+        }
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">多屏跟随鼠标</div>
+            <div class="sec-row-desc">灵动岛收起时，鼠标停留在其他显示器超过 0.35 秒后自动切换停靠屏</div>
+          </div>
+          ${switchHtml("set-follow-mouse", Boolean(g.follow_mouse_display), g.follow_mouse_display ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">时钟时区</div>
+            <div class="sec-row-desc">仅影响灵动岛胶囊时钟显示；健康与番茄钟提醒仍按系统本地时间触发</div>
+          </div>
+          <select id="sel-clock-tz" class="np-input" style="width:170px;padding:4px 6px;font-size:11.5px">
+            ${[
+              ["", "系统本地时间"],
+              ["Asia/Shanghai", "北京 / 上海 (UTC+8)"],
+              ["Asia/Tokyo", "东京 (UTC+9)"],
+              ["Asia/Seoul", "首尔 (UTC+9)"],
+              ["Asia/Singapore", "新加坡 (UTC+8)"],
+              ["Europe/London", "伦敦 (GMT/BST)"],
+              ["Europe/Berlin", "柏林 (CET/CEST)"],
+              ["America/New_York", "纽约 (ET)"],
+              ["America/Los_Angeles", "洛杉矶 (PT)"],
+              ["UTC", "协调世界时 (UTC)"],
+            ]
+              .map(
+                ([val, label]) =>
+                  `<option value="${val}"${(g.clock_timezone ?? "") === val ? " selected" : ""}>${label}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">消息边缘亮光</div>
+            <div class="sec-row-desc">收到新健康提醒或 AI 待确认消息时，灵动岛轮廓闪烁一次提示色</div>
+          </div>
+          ${switchHtml("set-edge-glow", g.edge_glow_enabled !== false, g.edge_glow_enabled !== false ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">通知停留时长</div>
+            <div class="sec-row-desc">调整桌面端/灵动岛短提醒与提示动画的自动收起时长</div>
+          </div>
+          <div class="theme-seg">
+            ${[4, 8, 12]
+              .map(
+                (sec) =>
+                  `<button class="theme-seg-btn${(g.notification_duration_secs ?? 8) === sec ? " is-active" : ""}" data-notif-dur="${sec}">${sec}s</button>`
+              )
+              .join("")}
+          </div>
         </div>
         ${
           minimalOn
@@ -1917,6 +2076,38 @@ function renderSettingsMain() {
     settingsMain.querySelector("#set-hover-open-mod")?.addEventListener("click", () => {
       updateGeneralPatch({ hover_open_module: !hoverOpenModule });
       renderSettingsMain();
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-expand-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const isClick = btn.dataset.expandMode === "click";
+        updateGeneralPatch({ click_to_expand: isClick });
+        renderSettingsMain();
+      });
+    });
+    settingsMain.querySelector("#set-minimal-wide")?.addEventListener("click", () => {
+      updateGeneralPatch({ minimal_hover_wide: !g.minimal_hover_wide });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-follow-mouse")?.addEventListener("click", () => {
+      updateGeneralPatch({ follow_mouse_display: !g.follow_mouse_display });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector<HTMLSelectElement>("#sel-clock-tz")?.addEventListener("change", (e) => {
+      const tz = (e.target as HTMLSelectElement).value;
+      updateGeneralPatch({ clock_timezone: tz });
+      showToast(tz ? `已切换时钟时区：${tz}` : "已恢复系统本地时间");
+    });
+    settingsMain.querySelector("#set-edge-glow")?.addEventListener("click", () => {
+      updateGeneralPatch({ edge_glow_enabled: g.edge_glow_enabled === false });
+      renderSettingsMain();
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-notif-dur]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const secs = Number(btn.dataset.notifDur);
+        if (!Number.isFinite(secs)) return;
+        updateGeneralPatch({ notification_duration_secs: secs });
+        renderSettingsMain();
+      });
     });
     settingsMain.querySelector("#set-cap-mascot")?.addEventListener("click", () => {
       updateGeneralPatch({ show_mascot_in_capsule: !mascotOn });
@@ -2300,6 +2491,16 @@ function renderSettingsMain() {
                 }</span>
                 <button id="btn-perf-reset-order" class="np-btn mini" type="button" ${isDefaultOrder ? "disabled" : ""}>恢复默认顺序</button>
               </div>
+              <div class="perf-ring-row">
+                <span class="np-chip-hint" style="margin-right:2px">圆环显示：</span>
+                ${(["cpu", "gpu", "ram", "vram"] as PerfMetricId[])
+                  .map((rid) => {
+                    const rm = metricMetaMap.get(rid)!;
+                    const active = (g.perf_ring_metrics ?? []).includes(rid);
+                    return `<button type="button" class="perf-ring-toggle${active ? " is-active" : ""}" data-perf-ring-id="${rid}">${active ? "◉" : "○"} ${escapeHtml(rm.label)}</button>`;
+                  })
+                  .join("")}
+              </div>
             </div>`
           : "";
       return `<button class="perf-style-card${selected ? " is-selected" : ""}" type="button" data-perf-style="${st.id}">
@@ -2433,6 +2634,17 @@ function renderSettingsMain() {
         perf_custom_metrics: orderedNext,
       });
       renderSettingsMain();
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-perf-ring-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rid = btn.dataset.perfRingId as PerfMetricId;
+        if (!rid) return;
+        const cur = new Set(g.perf_ring_metrics ?? []);
+        if (cur.has(rid)) cur.delete(rid);
+        else cur.add(rid);
+        updateGeneralPatch({ perf_ring_metrics: Array.from(cur) });
+        renderSettingsMain();
+      });
     });
     return;
   }
@@ -2922,6 +3134,7 @@ function renderSettingsMain() {
     const rStart = data?.remind_start_hour ?? Number(s.remind_start_hour ?? 9);
     const rEnd = data?.remind_end_hour ?? Number(s.remind_end_hour ?? 22);
     let lunchRest = data?.lunch_rest_enabled ?? Boolean(s.lunch_rest_enabled);
+    let remindSound = data?.remind_sound_enabled ?? Boolean(s.remind_sound_enabled);
     const lStartMin = data?.lunch_start_min ?? Number(s.lunch_start_min ?? 12 * 60);
     const lEndMin = data?.lunch_end_min ?? Number(s.lunch_end_min ?? 14 * 60);
     const fmtHhmm = (m: number) =>
@@ -2997,6 +3210,10 @@ function renderSettingsMain() {
                    : ""
                }
                <div class="sec-row">
+                 <div><div class="sec-row-title">提醒提示音</div><div class="sec-row-desc">喝水或久坐到期时播放一段轻柔双音提示（灵动岛与桌宠共存时仅播放一次）</div></div>
+                 ${switchHtml("tog-health-sound", remindSound, remindSound ? "开启" : "关闭")}
+               </div>
+               <div class="sec-row">
                  <div class="sec-row-desc">提醒时段和午休对喝水、久坐都生效；专注计时进行中不打扰，结束后再提醒。今日饮水 ${data?.water_ml_today ?? 0} / ${wGoal} ml · 今日起身 ${data?.stand_up_count_today ?? 0} 次</div>
                  <button id="btn-save-health" class="np-btn is-primary">保存并应用</button>
                </div>
@@ -3039,6 +3256,7 @@ function renderSettingsMain() {
         lunchRestEnabled: lunchRest,
         lunchStartMin,
         lunchEndMin,
+        remindSoundEnabled: remindSound,
       })
         .then(() => {
           showToast("健康提醒参数已保存");
@@ -3059,6 +3277,10 @@ function renderSettingsMain() {
     });
     settingsMain.querySelector("#tog-lunch-rest")?.addEventListener("click", () => {
       lunchRest = !lunchRest;
+      saveAllHealth(true);
+    });
+    settingsMain.querySelector("#tog-health-sound")?.addEventListener("click", () => {
+      remindSound = !remindSound;
       saveAllHealth(true);
     });
     [
@@ -3491,7 +3713,24 @@ function renderSettingsMain() {
           <button type="button" id="btn-ai-discover" class="np-btn" ${aiBusy ? "disabled" : ""}>${aiBusy ? "识别中…" : "一键识别本机账号"}</button>
           <button type="button" id="btn-ai-claude-quick" class="np-btn">安装 Claude Code 状态栏</button>
         </div>
-        <button type="button" id="btn-ai-refresh-all" class="np-btn">${icon("refresh", 12)} 刷新全部额度</button>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select id="sel-ai-decimals" class="np-input" style="width:110px;padding:4px 6px;font-size:11.5px" title="常驻区与详情余额的小数位数">
+            ${[
+              ["", "精度：自动"],
+              ["0", "0 位小数"],
+              ["1", "1 位小数"],
+              ["2", "2 位小数"],
+              ["3", "3 位小数"],
+              ["4", "4 位小数"],
+            ]
+              .map(([v, lbl]) => {
+                const cur = payload?.balance_decimals == null ? "" : String(payload.balance_decimals);
+                return `<option value="${v}"${cur === v ? " selected" : ""}>${lbl}</option>`;
+              })
+              .join("")}
+          </select>
+          <button type="button" id="btn-ai-refresh-all" class="np-btn">${icon("refresh", 12)} 刷新全部额度</button>
+        </div>
       </div>
       ${renderAddForm()}
       ${discoveredHtml}
@@ -3533,6 +3772,13 @@ function renderSettingsMain() {
       } catch (e) {
         showToast(`安装失败: ${String(e)}`);
       }
+    });
+    settingsMain.querySelector<HTMLSelectElement>("#sel-ai-decimals")?.addEventListener("change", (e) => {
+      const raw = (e.target as HTMLSelectElement).value;
+      const decimals = raw === "" ? null : Number(raw);
+      void invoke("ai_quota_set_balance_decimals", { decimals })
+        .then(() => showToast(decimals === null ? "已恢复自动精度" : `余额精度已设为 ${decimals} 位小数`))
+        .catch((err) => showToast(`保存失败: ${String(err)}`));
     });
     settingsMain.querySelector("#btn-ai-claude-hook")?.addEventListener("click", async () => {
       try {
@@ -4762,6 +5008,10 @@ function bindStaticListeners() {
   btnReplayTutorial.addEventListener("click", startTutorialReplay);
   btnCloseTop.addEventListener("click", () => {
     void invoke("hide_onboarding");
+  });
+  sidebarSearchInp?.addEventListener("input", () => {
+    sidebarSearchQuery = sidebarSearchInp.value;
+    renderSidebar();
   });
 }
 

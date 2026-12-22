@@ -960,6 +960,12 @@ pub enum AppEvent {
     PetDragDropHover {
         hovering: bool,
     },
+    PetLiveBehavior {
+        keys: u32,
+        clicks: u32,
+        audio_active: bool,
+        audio_level: f32,
+    },
     TaskbarThemeChanged {
         dark: bool,
     },
@@ -1011,5 +1017,11 @@ pub enum ActivityEvent {
         category: AppCategory,
         is_quiet_mode: bool,
         elapsed_secs: u32,
+    },
+    BehaviorWindowSummary {
+        keys: u32,
+        clicks: u32,
+        audio_active_secs: u32,
+        silent_secs: u32,
     },
 }

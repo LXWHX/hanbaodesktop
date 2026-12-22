@@ -726,6 +726,151 @@
       opacity: 1;
       transform: translateX(-50%) translateY(0);
     }
+
+    .pet-live-fx {
+      position: fixed;
+      inset: 0;
+      z-index: 18;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .live-fx-item {
+      position: absolute;
+      left: var(--fx-x, 50%);
+      top: var(--fx-y, 50%);
+      width: var(--fx-size, 14px);
+      height: var(--fx-size, 14px);
+      pointer-events: none;
+      will-change: transform, opacity;
+      transform: translate(-50%, -50%);
+    }
+
+    .live-fx-item > svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .live-fx-item.is-key,
+    .live-fx-item.is-key-spark {
+      filter: drop-shadow(0 2px 5px rgba(245, 158, 11, 0.45));
+      animation: liveFxPopFloat 700ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .live-fx-item.is-click-ring {
+      border-radius: 50%;
+      border: 2px solid var(--np-accent, #38bdf8);
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.38);
+      animation: liveFxRingExpand 600ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    .live-fx-item.is-click-star {
+      color: var(--np-accent, #38bdf8);
+      filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.5));
+      animation: liveFxPopFloat 660ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .live-fx-item.is-note {
+      color: var(--fx-color, #a78bfa);
+      filter: drop-shadow(0 2px 6px rgba(167, 139, 250, 0.45));
+      animation: liveFxNoteDrift 1320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    .live-fx-item.is-mist {
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(186, 230, 253, 0.52) 0%, rgba(148, 163, 184, 0.16) 55%, rgba(148, 163, 184, 0) 100%);
+      animation: liveFxMistRise 2350ms ease-out forwards;
+    }
+
+    @keyframes liveFxPopFloat {
+      0% {
+        opacity: 0;
+        transform: translate(-50%, -50%) scale(0.45) rotate(0deg);
+      }
+      18% {
+        opacity: 1;
+        transform: translate(calc(-50% + var(--fx-dx, 0px) * 0.32), calc(-50% + var(--fx-dy, -30px) * 0.32)) scale(1.1) rotate(calc(var(--fx-rot, 0deg) * 0.4));
+      }
+      100% {
+        opacity: 0;
+        transform: translate(calc(-50% + var(--fx-dx, 0px)), calc(-50% + var(--fx-dy, -30px))) scale(0.72) rotate(var(--fx-rot, 0deg));
+      }
+    }
+
+    @keyframes liveFxRingExpand {
+      0% {
+        opacity: 0.92;
+        transform: translate(-50%, -50%) scale(0.28);
+      }
+      100% {
+        opacity: 0;
+        transform: translate(-50%, -50%) scale(1.45);
+      }
+    }
+
+    @keyframes liveFxNoteDrift {
+      0% {
+        opacity: 0;
+        transform: translate(-50%, -50%) scale(0.6) rotate(0deg);
+      }
+      16% {
+        opacity: 0.95;
+        transform: translate(calc(-50% + var(--fx-dx, 14px) * 0.25), calc(-50% + var(--fx-dy, -52px) * 0.22)) scale(1.05) rotate(calc(var(--fx-rot, 10deg) * -0.5));
+      }
+      55% {
+        opacity: 0.85;
+        transform: translate(calc(-50% + var(--fx-dx, 14px) * 0.72), calc(-50% + var(--fx-dy, -52px) * 0.6)) scale(1) rotate(var(--fx-rot, 10deg));
+      }
+      100% {
+        opacity: 0;
+        transform: translate(calc(-50% + var(--fx-dx, 14px)), calc(-50% + var(--fx-dy, -52px))) scale(0.84) rotate(calc(var(--fx-rot, 10deg) * -0.4));
+      }
+    }
+
+    @keyframes liveFxMistRise {
+      0% {
+        opacity: 0;
+        transform: translate(-50%, -50%) scale(0.65);
+      }
+      30% {
+        opacity: 0.6;
+        transform: translate(calc(-50% + var(--fx-dx, 0px) * 0.4), calc(-50% + var(--fx-dy, -32px) * 0.35)) scale(1.05);
+      }
+      100% {
+        opacity: 0;
+        transform: translate(calc(-50% + var(--fx-dx, 0px)), calc(-50% + var(--fx-dy, -32px))) scale(1.45);
+      }
+    }
+
+    .pet-stage.is-audio-grooving #bot {
+      transform-origin: 50% 78%;
+      animation: liveAudioGroove 960ms ease-in-out infinite;
+    }
+
+    @keyframes liveAudioGroove {
+      0%, 100% {
+        transform: rotate(-1.6deg) scaleY(1);
+      }
+      25% {
+        transform: rotate(0deg) scaleY(var(--audio-beat, 1.028));
+      }
+      50% {
+        transform: rotate(1.6deg) scaleY(1);
+      }
+      75% {
+        transform: rotate(0deg) scaleY(var(--audio-beat, 1.028));
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pet-stage.is-audio-grooving #bot {
+        animation: none !important;
+      }
+      .live-fx-item {
+        display: none !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -752,6 +897,7 @@
       </svg>
     </div>
     <div id="pet-game-toast" class="pet-game-toast" hidden></div>
+    <div id="pet-live-fx" class="pet-live-fx" aria-hidden="true"></div>
     <svg id="bot" role="img" aria-label="汉堡桌宠"></svg>
   </div>
   <script type="module" src="./burger-host.ts"></script>

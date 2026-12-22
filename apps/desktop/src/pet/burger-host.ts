@@ -13,6 +13,7 @@ import {
   subscribeUiTheme,
 } from "../shared/theme";
 import { createOrbitRingController } from "./orbit-ring";
+import { createLiveBehaviorFxController } from "./live-behavior-fx";
 
 ensureExtraPalettesRegistered();
 import type {
@@ -151,7 +152,12 @@ async function main() {
   const bubbleStackEl = document.getElementById("pet-bubble-stack") as HTMLElement;
   const gameBadgesEl = document.getElementById("pet-game-badges") as HTMLElement;
   const gameToastEl = document.getElementById("pet-game-toast") as HTMLElement;
+  const liveFxEl = document.getElementById("pet-live-fx") as HTMLElement;
   const orbitLayerEl = document.getElementById("orbit-layer") as HTMLElement;
+  const liveBehaviorFx = createLiveBehaviorFxController({
+    layerEl: liveFxEl,
+    stageEl: stage,
+  });
   const orbitTrackSvgEl = document.getElementById("orbit-track-svg") as unknown as SVGSVGElement;
   const orbitUnitsEl = document.getElementById("orbit-units") as HTMLElement;
   const orbitTunnelEl = document.getElementById("orbit-tunnel") as HTMLButtonElement;
@@ -704,6 +710,9 @@ async function main() {
 
   function applyGameSnapshot(snap: PetGameSnapshot) {
     gameSnapshot = snap;
+    if (snap.is_quiet_mode) {
+      liveBehaviorFx.clear();
+    }
     syncGameVisualLayers();
   }
 
@@ -759,7 +768,11 @@ async function main() {
   });
 
   function updatePauseState() {
-    bot?.setPaused(!petVisible || isPetSuppressedByDock() || document.hidden);
+    const suppressed = !petVisible || isPetSuppressedByDock() || document.hidden;
+    if (suppressed) {
+      liveBehaviorFx.clear();
+    }
+    bot?.setPaused(suppressed);
     renderAmbientBubble();
     renderGameBadges();
     orbitRing.updateState({
@@ -821,6 +834,7 @@ async function main() {
         orbitRing.setDragging(isDragging);
         markActive();
         if (ev.payload.active) {
+          liveBehaviorFx.clear();
           const vx = ev.payload.vx;
           const vy = ev.payload.vy;
           const signX = Math.abs(vx) >= 0.22 ? Math.sign(vx) : 0;
@@ -883,6 +897,7 @@ async function main() {
       case "pet_visibility_changed":
         petVisible = ev.payload.visible;
         if (!petVisible) {
+          liveBehaviorFx.clear();
           resetDragState();
         }
         updatePauseState();
@@ -891,6 +906,7 @@ async function main() {
         const wasSuppressed = isPetSuppressedByDock();
         docked = ev.payload.docked;
         if (isPetSuppressedByDock()) {
+          liveBehaviorFx.clear();
           currentForm = "full";
           stage.classList.remove("is-snap-preview");
           bot?.setForm("full", { immediate: true });
@@ -951,6 +967,21 @@ async function main() {
       case "pet_drag_drop_hover":
         stage.classList.toggle("is-drop-target", ev.payload.hovering);
         break;
+      case "pet_live_behavior": {
+        const suppressed =
+          !bot ||
+          !petVisible ||
+          isPetSuppressedByDock() ||
+          document.hidden ||
+          isDragging ||
+          menuOpen ||
+          currentForm !== "full" ||
+          Boolean(bot.formKind && bot.formKind !== "full") ||
+          AMBIENT_FX_BLOCKED_MOODS.has(currentMood) ||
+          Boolean(gameSnapshot?.is_quiet_mode);
+        liveBehaviorFx.onBehavior(ev.payload, { bot, suppressed });
+        break;
+      }
       case "module_data_updated":
         moduleData[ev.payload.module_id] = ev.payload.payload;
         syncModuleNotificationBadge();

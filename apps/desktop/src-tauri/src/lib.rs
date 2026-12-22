@@ -208,6 +208,10 @@ pub fn run_with_extension_and_context<E: ProExtension>(
     let ext = Arc::new(ext);
     let ext_setup = ext.clone();
     let ext_exit = ext.clone();
+    #[cfg(feature = "pet-window")]
+    let pet_behavior_cancel = tokio_util::sync::CancellationToken::new();
+    #[cfg(feature = "pet-window")]
+    let pet_behavior_cancel_setup = pet_behavior_cancel.clone();
 
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -245,6 +249,12 @@ pub fn run_with_extension_and_context<E: ProExtension>(
             #[cfg(feature = "pet-window")]
             let _ = island_win;
             let _ = app_state.build_taskbar_battery_window_sync(&handle);
+
+            #[cfg(feature = "pet-window")]
+            pet_host::start_pet_behavior_sensor_task(
+                app_state.clone(),
+                pet_behavior_cancel_setup,
+            );
 
             ext_setup.on_setup(&handle, &app_state);
 
@@ -447,6 +457,8 @@ pub fn run_with_extension_and_context<E: ProExtension>(
     let state_cleanup = app.state::<Arc<AppState>>().inner().clone();
     app.run(move |_app, event| {
         if let tauri::RunEvent::Exit = event {
+            #[cfg(feature = "pet-window")]
+            pet_behavior_cancel.cancel();
             ext_exit.on_exit();
             if let Ok(mut reg) = state_cleanup.registry.lock() {
                 reg.shutdown_all();

@@ -864,6 +864,16 @@ export type AppEvent =
       };
     }
   | { seq: number; type: "pet_drag_drop_hover"; payload: { hovering: boolean } }
+  | {
+      seq: number;
+      type: "pet_live_behavior";
+      payload: {
+        keys: number;
+        clicks: number;
+        audio_active: boolean;
+        audio_level: number;
+      };
+    }
   | { seq: number; type: "taskbar_theme_changed"; payload: { dark: boolean } }
   | {
       seq: number;

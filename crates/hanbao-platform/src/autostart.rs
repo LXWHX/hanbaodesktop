@@ -10,6 +10,7 @@ use windows::Win32::System::Registry::{
 };
 
 pub const AUTOSTART_APP_NAME: &str = "Hanbao Desktop";
+pub const AUTOSTART_PRO_APP_NAME: &str = "Hanbao Pro";
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
@@ -199,34 +200,8 @@ fn startup_approved_is_disabled(data: &[u8]) -> bool {
     matches!(data.first().copied(), Some(b) if b != 0x02)
 }
 
-/// Enable Windows startup via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-/// with a quoted executable path, and clear any Task Manager disable flag in `StartupApproved\Run`.
-pub fn enable() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
-    let cmd = format_autostart_command(&exe)?;
-
-    let run_key = create_hkcu_key(RUN_SUBKEY, KEY_SET_VALUE.0 | KEY_QUERY_VALUE.0)?;
-    set_reg_sz(&run_key, AUTOSTART_APP_NAME, &cmd)?;
-
-    if let Some(approved_key) =
-        open_hkcu_key(STARTUP_APPROVED_SUBKEY, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0)?
-    {
-        if let Some((_, data)) = query_reg_value(&approved_key, AUTOSTART_APP_NAME)? {
-            if startup_approved_is_disabled(&data) {
-                set_reg_binary(&approved_key, AUTOSTART_APP_NAME, &STARTUP_APPROVED_ENABLED)?;
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Disable Windows startup idempotently by removing `"Hanbao Desktop"` from `HKCU\...\Run`.
-pub fn disable() -> Result<(), String> {
-    let Some(run_key) = open_hkcu_key(RUN_SUBKEY, KEY_SET_VALUE.0)? else {
-        return Ok(());
-    };
-    let wide_name = to_wide_null(AUTOSTART_APP_NAME);
+fn delete_reg_value_if_present(run_key: &RegKey, name: &str) -> Result<(), String> {
+    let wide_name = to_wide_null(name);
     let status = unsafe { RegDeleteValueW(run_key.0, PCWSTR(wide_name.as_ptr())) };
     if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
         return Ok(());
@@ -234,13 +209,57 @@ pub fn disable() -> Result<(), String> {
     Err(format_win32_err("RegDeleteValueW", status))
 }
 
-/// Returns `true` only when `HKCU\...\Run` has a non-empty `"Hanbao Desktop"` entry
+/// Enable Windows startup for `app_name` via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+/// with a quoted executable path, clear any Task Manager disable flag in `StartupApproved\Run`,
+/// and remove any `legacy_names` entries so only one Hanbao edition auto-starts.
+pub fn enable_for(app_name: &str, legacy_names: &[&str]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let cmd = format_autostart_command(&exe)?;
+
+    let run_key = create_hkcu_key(RUN_SUBKEY, KEY_SET_VALUE.0 | KEY_QUERY_VALUE.0)?;
+    set_reg_sz(&run_key, app_name, &cmd)?;
+
+    for legacy in legacy_names {
+        if *legacy != app_name {
+            delete_reg_value_if_present(&run_key, legacy)?;
+        }
+    }
+
+    if let Some(approved_key) =
+        open_hkcu_key(STARTUP_APPROVED_SUBKEY, KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0)?
+    {
+        if let Some((_, data)) = query_reg_value(&approved_key, app_name)? {
+            if startup_approved_is_disabled(&data) {
+                set_reg_binary(&approved_key, app_name, &STARTUP_APPROVED_ENABLED)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Disable Windows startup idempotently by removing `app_name` and any `legacy_names`
+/// from `HKCU\...\Run`.
+pub fn disable_for(app_name: &str, legacy_names: &[&str]) -> Result<(), String> {
+    let Some(run_key) = open_hkcu_key(RUN_SUBKEY, KEY_SET_VALUE.0)? else {
+        return Ok(());
+    };
+    delete_reg_value_if_present(&run_key, app_name)?;
+    for legacy in legacy_names {
+        if *legacy != app_name {
+            delete_reg_value_if_present(&run_key, legacy)?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` only when `HKCU\...\Run` has a non-empty `app_name` entry
 /// and `StartupApproved\Run` does not mark it disabled.
-pub fn is_enabled() -> bool {
+pub fn is_enabled_for(app_name: &str) -> bool {
     let Ok(Some(run_key)) = open_hkcu_key(RUN_SUBKEY, KEY_QUERY_VALUE.0) else {
         return false;
     };
-    let Ok(Some((_, bytes))) = query_reg_value(&run_key, AUTOSTART_APP_NAME) else {
+    let Ok(Some((_, bytes))) = query_reg_value(&run_key, app_name) else {
         return false;
     };
     if decode_reg_sz(&bytes).trim().is_empty() {
@@ -248,7 +267,7 @@ pub fn is_enabled() -> bool {
     }
 
     if let Ok(Some(approved_key)) = open_hkcu_key(STARTUP_APPROVED_SUBKEY, KEY_QUERY_VALUE.0) {
-        if let Ok(Some((_, data))) = query_reg_value(&approved_key, AUTOSTART_APP_NAME) {
+        if let Ok(Some((_, data))) = query_reg_value(&approved_key, app_name) {
             if startup_approved_is_disabled(&data) {
                 return false;
             }
@@ -258,13 +277,33 @@ pub fn is_enabled() -> bool {
     true
 }
 
+/// Align the Windows registry autostart state for `app_name` with `desired`.
+pub fn sync_for(desired: bool, app_name: &str, legacy_names: &[&str]) -> Result<(), String> {
+    if desired {
+        enable_for(app_name, legacy_names)
+    } else {
+        disable_for(app_name, legacy_names)
+    }
+}
+
+/// Enable Windows startup for Community edition and clear any legacy Pro Run entry.
+pub fn enable() -> Result<(), String> {
+    enable_for(AUTOSTART_APP_NAME, &[AUTOSTART_PRO_APP_NAME])
+}
+
+/// Disable Windows startup idempotently for Community edition and any legacy Pro Run entry.
+pub fn disable() -> Result<(), String> {
+    disable_for(AUTOSTART_APP_NAME, &[AUTOSTART_PRO_APP_NAME])
+}
+
+/// Returns `true` only when Community edition has an active Run entry.
+pub fn is_enabled() -> bool {
+    is_enabled_for(AUTOSTART_APP_NAME)
+}
+
 /// Align the Windows registry autostart state with `desired`.
 pub fn sync(desired: bool) -> Result<(), String> {
-    if desired {
-        enable()
-    } else {
-        disable()
-    }
+    sync_for(desired, AUTOSTART_APP_NAME, &[AUTOSTART_PRO_APP_NAME])
 }
 
 #[cfg(test)]

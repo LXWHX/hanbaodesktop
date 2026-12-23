@@ -9,7 +9,8 @@ mod state;
 mod tray;
 mod updater;
 
-pub use extension::{NoopExtension, ProCapabilities, ProExtension};
+pub use extension::{DistributionMeta, NoopExtension, ProCapabilities, ProExtension};
+pub use hanbao_platform::autostart::{AUTOSTART_APP_NAME, AUTOSTART_PRO_APP_NAME};
 #[cfg(feature = "pet-window")]
 pub use pet_host::{start_activity_classifier_task, start_input_counter_task};
 pub use state::{AppState, ChannelBus};
@@ -21,7 +22,7 @@ use hanbao_modules::{
     SysinfoModule, WeatherModule, WirelessBatteryModule, WordCardsModule,
 };
 use hanbao_platform::{
-    autostart, get_window_physical_rect, install_foreground_hook, install_toggle_island_hotkey,
+    get_window_physical_rect, install_foreground_hook, install_toggle_island_hotkey,
     uninstall_foreground_hook,
 };
 #[cfg(feature = "pet-window")]
@@ -204,7 +205,15 @@ pub fn run_with_extension_and_context<E: ProExtension>(
         input_status_mod,
         word_cards_mod,
     };
-    let app_state = AppState::new(storage, bus, registry, handles, config.clone(), runtime_state);
+    let app_state = AppState::new(
+        storage,
+        bus,
+        registry,
+        handles,
+        config.clone(),
+        runtime_state,
+        ext.distribution_meta(),
+    );
     let ext = Arc::new(ext);
     let ext_setup = ext.clone();
     let ext_exit = ext.clone();
@@ -231,6 +240,24 @@ pub fn run_with_extension_and_context<E: ProExtension>(
         .invoke_handler(build_invoke_handler())
         .setup(move |app| {
             let handle = app.handle().clone();
+
+            // Cross-edition single-instance guard (Community & Pro share this mutex)
+            match hanbao_platform::acquire_family_single_instance() {
+                Ok(Some(guard)) => {
+                    if let Ok(mut slot) = app_state.family_instance_guard.lock() {
+                        *slot = Some(guard);
+                    }
+                }
+                Ok(None) => {
+                    info!(
+                        "another Hanbao Desktop edition is already running; exiting duplicate instance"
+                    );
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    warn!("failed to acquire family single-instance mutex: {err}");
+                }
+            }
 
             #[cfg(feature = "pet-window")]
             pet_host::init_pet_windows(&handle, &app_state);
@@ -287,15 +314,15 @@ pub fn run_with_extension_and_context<E: ProExtension>(
                 .map(|c| c.general.autostart)
                 .unwrap_or(false);
             if want_autostart {
-                if let Err(err) = autostart::enable() {
+                if let Err(err) = app_state.enable_autostart() {
                     warn!("autostart startup sync failed: {err}");
                     if let Ok(mut cfg) = app_state.config.lock() {
                         cfg.general.autostart = false;
                     }
                     app_state.persist_config();
                 }
-            } else if autostart::is_enabled() {
-                if let Err(err) = autostart::disable() {
+            } else if app_state.is_autostart_enabled() {
+                if let Err(err) = app_state.disable_autostart() {
                     warn!("autostart startup disable failed: {err}");
                 }
             }

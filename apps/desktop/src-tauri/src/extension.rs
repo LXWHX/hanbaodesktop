@@ -24,12 +24,51 @@ impl Default for ProCapabilities {
     }
 }
 
+/// Distribution-level metadata allowing Community and Pro builds to isolate
+/// autostart registry keys and auto-update channels cleanly.
+#[derive(Debug, Clone, Copy)]
+pub struct DistributionMeta {
+    pub autostart_app_name: &'static str,
+    pub legacy_autostart_names: &'static [&'static str],
+    pub default_update_feed_url: Option<&'static str>,
+}
+
+impl Default for DistributionMeta {
+    fn default() -> Self {
+        Self {
+            autostart_app_name: hanbao_platform::autostart::AUTOSTART_APP_NAME,
+            legacy_autostart_names: &[hanbao_platform::autostart::AUTOSTART_PRO_APP_NAME],
+            default_update_feed_url: Some(crate::updater::DEFAULT_GITHUB_RELEASES_URL),
+        }
+    }
+}
+
 /// Extension hook trait allowing private overlays (e.g. `hanbao-pro`) to
 /// inject proprietary plugins, runtime tasks, and capabilities without
 /// introducing upstream dependencies into the open-core crate.
 pub trait ProExtension: Send + Sync + 'static {
     fn capabilities(&self) -> ProCapabilities {
         ProCapabilities::default()
+    }
+
+    fn autostart_app_name(&self) -> &'static str {
+        hanbao_platform::autostart::AUTOSTART_APP_NAME
+    }
+
+    fn legacy_autostart_names(&self) -> &'static [&'static str] {
+        &[hanbao_platform::autostart::AUTOSTART_PRO_APP_NAME]
+    }
+
+    fn default_update_feed_url(&self) -> Option<&'static str> {
+        Some(crate::updater::DEFAULT_GITHUB_RELEASES_URL)
+    }
+
+    fn distribution_meta(&self) -> DistributionMeta {
+        DistributionMeta {
+            autostart_app_name: self.autostart_app_name(),
+            legacy_autostart_names: self.legacy_autostart_names(),
+            default_update_feed_url: self.default_update_feed_url(),
+        }
     }
 
     fn configure_builder(&self, builder: Builder<Wry>) -> Builder<Wry> {

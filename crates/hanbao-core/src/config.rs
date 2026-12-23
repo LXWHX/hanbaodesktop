@@ -683,6 +683,8 @@ pub struct AppRuntimeState {
     pub dock_edge: DockEdge,
     pub dock_ratio: f64,
     #[serde(default)]
+    pub dock_monitor_anchor: Option<(i32, i32)>,
+    #[serde(default)]
     pub last_island_page: Option<String>,
 }
 
@@ -697,6 +699,7 @@ impl Default for AppRuntimeState {
             docked: false,
             dock_edge: DockEdge::Top,
             dock_ratio: 0.5,
+            dock_monitor_anchor: None,
             last_island_page: None,
         }
     }
@@ -1007,5 +1010,22 @@ mod tests {
         let entry: AvoidAppEntry =
             serde_json::from_str(r#"{"process_name":"app.exe","display_name":"App"}"#).unwrap();
         assert_eq!(entry.package_family_name, None);
+    }
+
+    #[test]
+    fn runtime_state_dock_monitor_anchor_roundtrip_and_compat() {
+        let mut rt = AppRuntimeState::default();
+        assert_eq!(rt.dock_monitor_anchor, None);
+
+        rt.dock_monitor_anchor = Some((-960, 540));
+        let json = serde_json::to_string(&rt).unwrap();
+        let back: AppRuntimeState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.dock_monitor_anchor, Some((-960, 540)));
+
+        let legacy: AppRuntimeState = serde_json::from_str(
+            r#"{"schema_version":1,"pet_visible":true,"last_form":"full","last_x":100.0,"last_y":100.0,"docked":true,"dock_edge":"top","dock_ratio":0.5}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.dock_monitor_anchor, None);
     }
 }

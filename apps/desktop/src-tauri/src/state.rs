@@ -201,6 +201,8 @@ pub struct AppState {
     pub tray_items: Mutex<Option<TrayCheckItems>>,
     pub update_status: Mutex<UpdateStatusDto>,
     pub mcp_bridge: Mutex<Option<crate::mcp::McpBridge>>,
+    pub distribution_meta: crate::extension::DistributionMeta,
+    pub family_instance_guard: Mutex<Option<hanbao_platform::SingleInstanceGuard>>,
     pub quitting: AtomicBool,
 }
 
@@ -225,6 +227,7 @@ impl AppState {
         handles: Phase1Handles,
         config: AppConfig,
         runtime: AppRuntimeState,
+        distribution_meta: crate::extension::DistributionMeta,
     ) -> Arc<Self> {
         #[cfg(feature = "pet-window")]
         let (mut pet_visible, docked) = (runtime.pet_visible, runtime.docked);
@@ -235,6 +238,7 @@ impl AppState {
         }
         let dock_edge = runtime.dock_edge;
         let dock_ratio = runtime.dock_ratio;
+        let dock_monitor_anchor = runtime.dock_monitor_anchor;
         let last_island_page = runtime.last_island_page.clone();
         let module_ctx = registry.context();
         let state = Arc::new(Self {
@@ -284,7 +288,7 @@ impl AppState {
             drag_seq: AtomicU64::new(0),
             drag_active: AtomicBool::new(false),
             in_snap_zone: Mutex::new(None),
-            dock_monitor_anchor: Mutex::new(None),
+            dock_monitor_anchor: Mutex::new(dock_monitor_anchor),
             follow_mouse_pending: Mutex::new(None),
             auto_avoiding: AtomicBool::new(false),
             fullscreen_hidden: AtomicBool::new(false),
@@ -294,10 +298,38 @@ impl AppState {
             tray_items: Mutex::new(None),
             update_status: Mutex::new(UpdateStatusDto::default()),
             mcp_bridge: Mutex::new(None),
+            distribution_meta,
+            family_instance_guard: Mutex::new(None),
             quitting: AtomicBool::new(false),
         });
         bus.attach_state(state.clone());
         state
+    }
+
+    pub fn sync_autostart(&self, desired: bool) -> Result<(), String> {
+        hanbao_platform::autostart::sync_for(
+            desired,
+            self.distribution_meta.autostart_app_name,
+            self.distribution_meta.legacy_autostart_names,
+        )
+    }
+
+    pub fn enable_autostart(&self) -> Result<(), String> {
+        hanbao_platform::autostart::enable_for(
+            self.distribution_meta.autostart_app_name,
+            self.distribution_meta.legacy_autostart_names,
+        )
+    }
+
+    pub fn disable_autostart(&self) -> Result<(), String> {
+        hanbao_platform::autostart::disable_for(
+            self.distribution_meta.autostart_app_name,
+            self.distribution_meta.legacy_autostart_names,
+        )
+    }
+
+    pub fn is_autostart_enabled(&self) -> bool {
+        hanbao_platform::autostart::is_enabled_for(self.distribution_meta.autostart_app_name)
     }
 
     pub fn is_coexistence_mode(&self) -> bool {
@@ -555,6 +587,7 @@ impl AppState {
                 .map(|e| *e)
                 .unwrap_or(DockEdge::Top);
             rt.dock_ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
+            rt.dock_monitor_anchor = self.dock_monitor_anchor.lock().ok().and_then(|a| *a);
             rt.pet_visible = self.pet_visible.lock().map(|b| *b).unwrap_or(true);
             rt.last_island_page = self
                 .last_island_page
@@ -1101,6 +1134,7 @@ impl AppState {
         if should_switch {
             self.set_dock_monitor(target_work);
             let _ = self.position_island_for_state(false);
+            self.persist_runtime();
         }
     }
 
@@ -1134,7 +1168,7 @@ impl AppState {
         if let Some(win) = app.get_webview_window("island") {
             return Some(win);
         }
-        let work = self.current_work_area();
+        let work = self.docked_work_area();
         let edge = self
             .dock_edge
             .lock()
@@ -1979,12 +2013,21 @@ impl AppState {
         ratio: f64,
         open_panel: bool,
     ) {
-        let pet_hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
-        let work = if pet_hwnd != 0 {
-            get_monitor_work_area_at_window_center(pet_hwnd)
-                .unwrap_or_else(|_| self.docked_work_area())
-        } else {
+        let has_anchor = self
+            .dock_monitor_anchor
+            .lock()
+            .map(|a| a.is_some())
+            .unwrap_or(false);
+        let work = if has_anchor {
             self.docked_work_area()
+        } else {
+            let pet_hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
+            if pet_hwnd != 0 {
+                get_monitor_work_area_at_window_center(pet_hwnd)
+                    .unwrap_or_else(|_| self.docked_work_area())
+            } else {
+                self.docked_work_area()
+            }
         };
         self.dock_pet_to_edge_on_monitor(app, work, edge, ratio, open_panel);
     }
@@ -3070,12 +3113,6 @@ impl AppState {
                 anchor_x: None,
                 anchor_y: None,
             });
-            let work = if pet_hwnd != 0 {
-                get_monitor_work_area_at_window_center(pet_hwnd)
-                    .unwrap_or_else(|_| self.docked_work_area())
-            } else {
-                self.docked_work_area()
-            };
             let edge = self
                 .dock_edge
                 .lock()
@@ -3083,7 +3120,7 @@ impl AppState {
                 .unwrap_or(DockEdge::Top);
             let ratio = self.dock_ratio.lock().map(|r| *r).unwrap_or(0.5);
             let open_now = self.island_open.lock().map(|b| *b).unwrap_or(false);
-            self.dock_pet_to_edge_on_monitor(app, work, edge, ratio, open_now);
+            self.dock_pet_to_edge(app, edge, ratio, open_now);
         } else {
             // Single-form mode: return cleanly to floating pet and hide the docked island.
             self.undock_to_pet_physical(app, None);

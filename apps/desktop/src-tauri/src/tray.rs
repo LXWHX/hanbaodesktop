@@ -1,6 +1,5 @@
 use crate::state::{AppState, TrayCheckItems};
 use hanbao_core::AppEvent;
-use hanbao_platform::autostart;
 use std::io::Cursor;
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -149,7 +148,7 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                     .lock()
                     .map(|c| c.general.autostart)
                     .unwrap_or(false);
-                let res = autostart::sync(enabled);
+                let res = state_menu.sync_autostart(enabled);
                 if let Err(err) = res {
                     warn!("autostart toggle failed: {}", err);
                     state_menu.sync_tray_checks();

@@ -204,13 +204,31 @@ pub async fn check_for_updates(state: Arc<AppState>, silent: bool) {
     }
 
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let feed_url = state
+    let feed_url = match state
         .config
         .lock()
         .map(|c| c.general.update_feed_url.trim().to_string())
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_GITHUB_RELEASES_URL.to_string());
+        .or_else(|| {
+            state
+                .distribution_meta
+                .default_update_feed_url
+                .map(|s| s.to_string())
+        }) {
+        Some(url) => url,
+        None => {
+            if !silent {
+                state.set_update_status(UpdateStatusDto {
+                    status: UpdateStateKind::UpToDate,
+                    current_version,
+                    checked_at_ms: Some(now_ms()),
+                    ..Default::default()
+                });
+            }
+            return;
+        }
+    };
 
     if !silent {
         state.set_update_status(UpdateStatusDto {
@@ -572,5 +590,19 @@ mod tests {
         assert_eq!(parsed.version, "1.0.2");
         assert_eq!(parsed.asset_name, "Hanbao_1.0.2_setup.exe");
         assert_eq!(parsed.asset_size, Some(4567));
+    }
+
+    #[test]
+    fn distribution_meta_defaults_to_community() {
+        let meta = crate::extension::DistributionMeta::default();
+        assert_eq!(
+            meta.autostart_app_name,
+            hanbao_platform::autostart::AUTOSTART_APP_NAME
+        );
+        assert_eq!(
+            meta.legacy_autostart_names,
+            &[hanbao_platform::autostart::AUTOSTART_PRO_APP_NAME]
+        );
+        assert_eq!(meta.default_update_feed_url, Some(DEFAULT_GITHUB_RELEASES_URL));
     }
 }

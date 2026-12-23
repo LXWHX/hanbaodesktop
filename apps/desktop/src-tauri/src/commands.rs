@@ -6,7 +6,7 @@ use hanbao_core::{
     ModuleConfig, ALLOWED_PALETTES,
 };
 use hanbao_platform::{
-    autostart, is_taskbar_light_theme, set_island_input_focus, shell_open_path,
+    is_taskbar_light_theme, set_island_input_focus, shell_open_path,
     shell_reveal_path,
 };
 use serde::Serialize;
@@ -165,7 +165,7 @@ pub fn set_autostart(
     enabled: bool,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    autostart::sync(enabled)?;
+    state.sync_autostart(enabled)?;
 
     let snapshot_cfg = if let Ok(mut cfg) = state.config.lock() {
         cfg.general.autostart = enabled;

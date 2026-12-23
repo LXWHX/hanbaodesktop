@@ -6,6 +6,7 @@ pub mod input_counter;
 pub mod input_monitor;
 pub mod island_window;
 pub mod pet_window;
+pub mod single_instance;
 pub mod taskbar_window;
 
 pub use activity_classifier::sample_foreground_activity;
@@ -49,4 +50,8 @@ pub use pet_window::{
 pub use taskbar_window::{
     configure_taskbar_widget_window, is_taskbar_light_theme,
     position_taskbar_widget_left_of_chevron, query_taskbar_tray_anchor, TaskbarAnchor,
+};
+pub use single_instance::{
+    acquire_family_single_instance, acquire_named_single_instance, SingleInstanceGuard,
+    FAMILY_SINGLE_INSTANCE_MUTEX,
 };

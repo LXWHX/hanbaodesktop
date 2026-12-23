@@ -5532,7 +5532,7 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto">
           <div style="display:flex;gap:4px">
             <button id="btn-wc-prev" class="np-btn mini">上一个</button>
-            <button id="btn-wc-next" class="np-btn mini">跳过</button>
+            <button id="btn-wc-next" class="np-btn mini${wordQuizCorrectPicked ? " is-primary" : ""}"${wordQuizCorrectPicked ? ' title="快捷键 Space / Enter"' : ""}>${wordQuizCorrectPicked ? "下一词" : "跳过"}</button>
           </div>
           <button id="btn-wc-forgot" class="np-btn mini">加入错词本</button>
         </div>
@@ -5822,18 +5822,10 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       const correct = chosenId === targetId;
       if (correct) {
         wordQuizCorrectPicked = true;
-        wordActionLockedId = targetId;
         wordComboCount += 1;
         wordMascotReaction = "happy";
-        renderWordCardsCard(card, mod, fullPage);
         clearPendingQuizTimer();
-        wordQuizTimer = window.setTimeout(() => {
-          wordQuizTimer = null;
-          void invoke("word_cards_action", {
-            action: "quiz_answer",
-            payload: { id: targetId, chosen_id: chosenId },
-          });
-        }, 460);
+        renderWordCardsCard(card, mod, fullPage);
       } else {
         wordQuizWrongIds.add(chosenId);
         wordComboCount = 0;
@@ -5965,6 +5957,16 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
     void invoke("word_cards_action", { action: "prev" });
   });
   card.querySelector("#btn-wc-next")?.addEventListener("click", () => {
+    if (wc.mode === "quiz" && wordQuizCorrectPicked && cur) {
+      if (wordActionLockedId === cur.id) return;
+      wordActionLockedId = cur.id;
+      clearPendingQuizTimer();
+      void invoke("word_cards_action", {
+        action: "quiz_answer",
+        payload: { id: cur.id, chosen_id: cur.id },
+      });
+      return;
+    }
     clearPendingQuizTimer();
     wordActionLockedId = null;
     wordCardRevealed = false;
@@ -8106,6 +8108,21 @@ async function main() {
           if (flash) {
             e.preventDefault();
             flash.click();
+            return;
+          }
+          if (wordQuizCorrectPicked) {
+            const nextBtn = wcCard.querySelector<HTMLButtonElement>("#btn-wc-next");
+            if (nextBtn) {
+              e.preventDefault();
+              nextBtn.click();
+              return;
+            }
+          }
+        } else if (e.key === "Enter" && wordQuizCorrectPicked) {
+          const nextBtn = wcCard.querySelector<HTMLButtonElement>("#btn-wc-next");
+          if (nextBtn) {
+            e.preventDefault();
+            nextBtn.click();
             return;
           }
         } else if (e.key === "1") {

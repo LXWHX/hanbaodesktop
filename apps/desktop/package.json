@@ -8,6 +8,7 @@
     "dev:community": "tauri dev",
     "build": "tsc --noEmit && vite build",
     "build:community": "tauri build",
+    "clean:cache": "powershell -ExecutionPolicy Bypass -File ../../scripts/clean-cache.ps1",
     "preview": "vite preview",
     "tauri": "tauri"
   },

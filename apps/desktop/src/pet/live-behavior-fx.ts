@@ -19,8 +19,8 @@ export interface LiveBehaviorFxController {
 
 const MAX_PARTICLES = 18;
 
-const KEYCAP_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4" fill="#FFE082" stroke="#9A5B00" stroke-width="2"/><rect x="6" y="6.5" width="12" height="9" rx="2" fill="#FFF8E1"/></svg>`;
-const KEY_SPARK_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L14.5 9.2L22 12L14.5 14.8L12 22L9.5 14.8L2 12L9.5 9.2Z" fill="#FFB347" stroke="#FFF4DE" stroke-width="1"/></svg>`;
+const KEYCAP_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4.5" width="20" height="16.5" rx="4" fill="var(--burger-lettuce, #588C54)"/><path d="M2 15.2L4.8 13.8H19.2L22 15.2V17A4 4 0 0 1 18 21H6A4 4 0 0 1 2 17Z" fill="rgba(0,0,0,0.24)"/><path d="M2 8.5A4 4 0 0 1 6 4.5L4.8 13.8L2 15.2Z" fill="rgba(255,255,255,0.18)"/><path d="M22 8.5A4 4 0 0 0 18 4.5L19.2 13.8L22 15.2Z" fill="rgba(0,0,0,0.14)"/><rect x="4.5" y="3.5" width="15" height="11" rx="2.6" fill="var(--burger-bun, #FFE082)" stroke="rgba(255,255,255,0.5)" stroke-width="0.9"/><rect x="6" y="4.7" width="12" height="7.8" rx="1.8" fill="rgba(255,255,255,0.18)"/><rect x="9.5" y="10.4" width="5" height="1.4" rx="0.7" fill="var(--burger-lettuce, #588C54)" opacity="0.85"/><rect x="2" y="4.5" width="20" height="16.5" rx="4" fill="none" stroke="rgba(15,23,42,0.42)" stroke-width="1.1"/></svg>`;
+const KEY_SPARK_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L14.5 9.2L22 12L14.5 14.8L12 22L9.5 14.8L2 12L9.5 9.2Z" fill="var(--burger-lettuce, #FFB347)" stroke="var(--burger-bun, #FFF4DE)" stroke-width="1.2"/></svg>`;
 const MOUSE_STAR_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L15 8.8L22 9.8L17 14.6L18.2 21.5L12 18.2L5.8 21.5L7 14.6L2 9.8L9 8.8Z" fill="currentColor"/></svg>`;
 const NOTE_SINGLE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3V14.4A3.6 3.6 0 1 0 14 17.6V7.5L19 6.2V3.2L12 5Z" fill="currentColor"/></svg>`;
 const NOTE_DOUBLE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5V14.6A3.2 3.2 0 1 0 11 17.5V8.6L18 6.8V12.8A3.2 3.2 0 1 0 20 15.7V3L9 5.8Z" fill="currentColor"/></svg>`;
@@ -130,8 +130,8 @@ export function createLiveBehaviorFxController(opts: {
         const dx = side * rand(18, 42);
         const dy = -rand(24, 52);
         const rot = rand(-28, 28);
-        const size = rand(12, 16);
         const useKeycap = i === 0 || Math.random() < 0.45;
+        const size = useKeycap ? rand(15, 19) : rand(12, 16);
         spawn(
           useKeycap ? "is-key" : "is-key-spark",
           useKeycap ? KEYCAP_SVG : KEY_SPARK_SVG,

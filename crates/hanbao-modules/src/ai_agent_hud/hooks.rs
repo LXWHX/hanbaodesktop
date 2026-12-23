@@ -26,6 +26,17 @@ pub fn agy_statusline_script_path(storage_dir: &Path) -> PathBuf {
     storage_dir.join("hooks").join(AGY_STATUSLINE_SCRIPT_NAME)
 }
 
+/// Remove the edge-detection cache for `hanbao-agy-statusline.ps1` so the next
+/// statusLine tick after Hanbao restarts re-emits the live agent state.
+pub fn clear_agy_statusline_cache() {
+    let cache_dir = std::env::temp_dir().join("hanbao-agy-statusline");
+    if let Err(err) = fs::remove_dir_all(&cache_dir) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            tracing::debug!("failed to clear agy statusline cache: {}", err);
+        }
+    }
+}
+
 /// Write the lightweight PowerShell 5.1 hook bridge script used by Claude Code, Codex, and agy.
 /// Always fails open (exits 0 quickly) if Hanbao is closed or unreachable so CLI sessions never hang.
 pub fn write_hook_bridge_script(storage_dir: &Path) -> Result<PathBuf, String> {
@@ -356,11 +367,11 @@ fn has_hanbao_in_flat_hook_map(path: &Path) -> bool {
     })
 }
 
-fn merge_event_hook_map_with_matcher(
+fn merge_event_hook_map_with_options(
     root: &mut Map<String, Value>,
     script_path: &Path,
     agent: &str,
-    events: &[(&str, bool, u32, Option<&str>)],
+    events: &[(&str, bool, u32, Option<&str>, bool)],
 ) {
     let hooks_val = root
         .entry("hooks".to_string())
@@ -370,7 +381,7 @@ fn merge_event_hook_map_with_matcher(
     }
     let hooks_obj = hooks_val.as_object_mut().expect("object ensured");
 
-    for &(event_name, is_approval, timeout_secs, matcher) in events {
+    for &(event_name, is_approval, timeout_secs, matcher, async_flag) in events {
         let arr_val = hooks_obj
             .entry(event_name.to_string())
             .or_insert_with(|| Value::Array(Vec::new()));
@@ -385,6 +396,9 @@ fn merge_event_hook_map_with_matcher(
         hook_item.insert("type".to_string(), json!("command"));
         hook_item.insert("command".to_string(), json!(cmd));
         hook_item.insert("timeout".to_string(), json!(timeout_secs));
+        if async_flag {
+            hook_item.insert("async".to_string(), json!(true));
+        }
 
         let mut wrapper = Map::new();
         if let Some(m) = matcher {
@@ -393,6 +407,19 @@ fn merge_event_hook_map_with_matcher(
         wrapper.insert("hooks".to_string(), Value::Array(vec![Value::Object(hook_item)]));
         arr.push(Value::Object(wrapper));
     }
+}
+
+fn merge_event_hook_map_with_matcher(
+    root: &mut Map<String, Value>,
+    script_path: &Path,
+    agent: &str,
+    events: &[(&str, bool, u32, Option<&str>)],
+) {
+    let mapped: Vec<(&str, bool, u32, Option<&str>, bool)> = events
+        .iter()
+        .map(|&(ev, apr, timeout, matcher)| (ev, apr, timeout, matcher, false))
+        .collect();
+    merge_event_hook_map_with_options(root, script_path, agent, &mapped);
 }
 
 fn merge_event_hook_map(
@@ -404,7 +431,10 @@ fn merge_event_hook_map(
     let mapped: Vec<(&str, bool, u32, Option<&str>)> = events
         .iter()
         .map(|&(ev, apr, timeout)| {
-            let m = if matches!(ev, "PreToolUse" | "PostToolUse" | "PermissionRequest") {
+            let m = if matches!(
+                ev,
+                "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest"
+            ) {
                 Some("*")
             } else {
                 None
@@ -470,18 +500,36 @@ fn merge_trae_hook_map(
         *version = json!(1);
     }
 
-    let mapped: Vec<(&str, bool, u32, Option<&str>)> = events
-        .iter()
-        .map(|&(ev, apr, timeout)| {
-            let matcher = if matches!(ev, "PreToolUse" | "PostToolUse" | "Notification") {
-                Some("*")
-            } else {
-                None
-            };
-            (ev, apr, timeout, matcher)
-        })
-        .collect();
-    merge_event_hook_map_with_matcher(root, script_path, "trae", &mapped);
+    strip_hanbao_from_event_hook_map(root);
+
+    let hooks_val = root
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !hooks_val.is_object() {
+        *hooks_val = Value::Object(Map::new());
+    }
+    let hooks_obj = hooks_val.as_object_mut().expect("object ensured");
+
+    for &(event_name, is_approval, timeout_secs) in events {
+        let arr_val = hooks_obj
+            .entry(event_name.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if !arr_val.is_array() {
+            *arr_val = Value::Array(Vec::new());
+        }
+        let arr = arr_val.as_array_mut().expect("array ensured");
+        arr.retain(|item| !flat_entry_is_hanbao_hook(item));
+
+        let cmd = make_hook_command(script_path, "trae", event_name, is_approval);
+        let mut item = Map::new();
+        item.insert("type".to_string(), json!("command"));
+        if matches!(event_name, "PreToolUse" | "PostToolUse" | "Notification") {
+            item.insert("matcher".to_string(), json!("*"));
+        }
+        item.insert("command".to_string(), json!(cmd));
+        item.insert("timeout".to_string(), json!(timeout_secs));
+        arr.push(Value::Object(item));
+    }
 }
 
 fn strip_hanbao_from_event_hook_map(root: &mut Map<String, Value>) {
@@ -608,11 +656,11 @@ pub(crate) fn workbuddy_dir(home: &Path) -> PathBuf {
     }
 }
 
-/// WorkBuddy is a shell around the CodeBuddy engine and injects
-/// `CODEBUDDY_CONFIG_DIR=~/.workbuddy`. Its hooks therefore live in the
-/// Claude-shaped `settings.json`, not the old lowercase `hooks.json` file.
+/// WorkBuddy is a shell around the CodeBuddy engine. Keep its config dir env
+/// var isolated from `CODEBUDDY_CONFIG_DIR` so setting the latter doesn't make
+/// both integrations overwrite the same `settings.json`.
 fn workbuddy_config_dir(home: &Path) -> PathBuf {
-    std::env::var_os("CODEBUDDY_CONFIG_DIR")
+    std::env::var_os("WORKBUDDY_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".workbuddy"))
@@ -774,7 +822,7 @@ export default {{
       // V2 runs this hook for auto-allowed actions too; only mirror V1's
       // "permission.ask" behavior when OpenCode actually needs a decision.
       if (event.effect !== "ask") return;
-      const decision = await postHud(
+      await postHud(
         "/approval",
         {{
           agent: "opencode",
@@ -788,13 +836,8 @@ export default {{
             detail: JSON.stringify(event?.metadata || event || {{}}),
           }},
         }},
-        120000
+        2000
       );
-      if (decision && decision.decision === "allow") {{
-        event.effect = "allow";
-      }} else if (decision && decision.decision === "deny") {{
-        event.effect = "deny";
-      }}
     }});
 
     const controller = new AbortController();
@@ -810,6 +853,20 @@ export default {{
               raw: {{
                 session_id: sessionId(event, directory),
                 cwd: directory,
+              }},
+            }});
+          }} else if (event.type === "session.error") {{
+            await postHud("/event", {{
+              agent: "opencode",
+              event_name: "SessionError",
+              caller_pid: process.pid,
+              raw: {{
+                session_id: sessionId(event, directory),
+                cwd: directory,
+                error:
+                  event.data?.error?.message ||
+                  event.properties?.error?.message ||
+                  "session error",
               }},
             }});
           }} else if (event.type === "session.status") {{
@@ -902,7 +959,7 @@ fn detect_integrations_inner(
 
     let trae_path = trae_hooks_path(home);
     let trae_detected = home.join(".trae").exists() || home.join(".trae-cn").exists();
-    let trae_installed = has_hanbao_in_event_hook_map(&trae_path);
+    let trae_installed = has_hanbao_in_flat_hook_map(&trae_path);
 
     let mut list = vec![
         AgentIntegrationStatusDto {
@@ -967,7 +1024,7 @@ fn detect_integrations_inner(
             detected: cursor_detected,
             hook_installed: cursor_installed,
             config_path: cursor_path.to_string_lossy().to_string(),
-            mode: "Hooks + 命令审批 · 实验性".to_string(),
+            mode: "Hooks 实时状态 · 实验性".to_string(),
         },
         AgentIntegrationStatusDto {
             agent: AgentKind::GeminiCli,
@@ -1063,6 +1120,8 @@ pub fn refresh_installed_bridge_assets(storage_dir: &Path) {
     let Some(home) = user_home_dir() else {
         return;
     };
+    refresh_claude_hook_if_outdated(storage_dir, &home);
+    refresh_codex_hook_if_outdated(storage_dir, &home);
     refresh_agy_hook_if_outdated(storage_dir, &home);
     refresh_opencode_plugin_if_outdated(storage_dir, &home);
     refresh_workbuddy_hook_if_outdated(storage_dir, &home);
@@ -1072,6 +1131,84 @@ pub fn refresh_installed_bridge_assets(storage_dir: &Path) {
     refresh_gemini_hook_if_outdated(storage_dir, &home);
     refresh_trae_hook_if_outdated(storage_dir, &home);
     refresh_dsh_hook_if_outdated(storage_dir, &home, true);
+}
+
+fn nested_hanbao_matcher(hooks: &Map<String, Value>, event: &str) -> Option<String> {
+    let arr = hooks.get(event)?.as_array()?;
+    for group in arr {
+        if entry_is_hanbao_hook(group) {
+            return group
+                .get("matcher")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+        }
+    }
+    None
+}
+
+fn refresh_claude_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    let path = claude_settings_path(home);
+    let Ok(root) = read_json_object_or_empty(&path) else {
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let installed = hooks.values().any(|v| {
+        v.as_array()
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    });
+    if !installed {
+        return;
+    }
+    let has = |event: &str| {
+        hooks
+            .get(event)
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    };
+    if has("Notification") && has("PostToolUseFailure") && has("SessionEnd") {
+        return;
+    }
+    let mut cleaned = root;
+    strip_hanbao_from_event_hook_map(&mut cleaned);
+    let _ = write_json_pretty(&path, &cleaned);
+    let _ = install_hook_inner(storage_dir, home, "claude_code", true);
+}
+
+fn refresh_codex_hook_if_outdated(storage_dir: &Path, home: &Path) {
+    let path = codex_hooks_path(home);
+    let Ok(root) = read_json_object_or_empty(&path) else {
+        return;
+    };
+    let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let installed = hooks.values().any(|v| {
+        v.as_array()
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    });
+    if !installed {
+        return;
+    }
+    let has = |event: &str| {
+        hooks
+            .get(event)
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    };
+    let pre_matcher = nested_hanbao_matcher(hooks, "PreToolUse");
+    if has("PostToolUse") && has("UserPromptSubmit") && pre_matcher.as_deref() != Some("*") {
+        return;
+    }
+    let mut cleaned = root;
+    strip_hanbao_from_event_hook_map(&mut cleaned);
+    let _ = write_json_pretty(&path, &cleaned);
+    let _ = install_hook_inner(storage_dir, home, "codex", true);
 }
 
 fn refresh_opencode_plugin_if_outdated(storage_dir: &Path, home: &Path) {
@@ -1196,13 +1333,14 @@ fn nested_hanbao_timeout(hooks: &Map<String, Value>, event: &str) -> Option<u64>
     None
 }
 
-fn refresh_nested_hook_timeout_if_outdated(
+fn refresh_nested_hook_if_outdated(
     storage_dir: &Path,
     home: &Path,
     agent: &str,
     path: &Path,
     event: &str,
     expected_timeout: u64,
+    required_events: &[&str],
 ) {
     let Ok(root) = read_json_object_or_empty(path) else {
         return;
@@ -1213,7 +1351,16 @@ fn refresh_nested_hook_timeout_if_outdated(
     if nested_hanbao_timeout(hooks, event).is_none() {
         return;
     }
-    if nested_hanbao_timeout(hooks, event) == Some(expected_timeout) {
+    let has = |ev: &str| {
+        hooks
+            .get(ev)
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().any(entry_is_hanbao_hook))
+            .unwrap_or(false)
+    };
+    if nested_hanbao_timeout(hooks, event) == Some(expected_timeout)
+        && required_events.iter().all(|ev| has(ev))
+    {
         return;
     }
 
@@ -1224,24 +1371,26 @@ fn refresh_nested_hook_timeout_if_outdated(
 }
 
 fn refresh_codebuddy_hook_if_outdated(storage_dir: &Path, home: &Path) {
-    refresh_nested_hook_timeout_if_outdated(
+    refresh_nested_hook_if_outdated(
         storage_dir,
         home,
         "codebuddy",
         &codebuddy_settings_path(home),
         "PermissionRequest",
         55,
+        &["Notification", "PostToolUseFailure"],
     );
 }
 
 fn refresh_qwen_hook_if_outdated(storage_dir: &Path, home: &Path) {
-    refresh_nested_hook_timeout_if_outdated(
+    refresh_nested_hook_if_outdated(
         storage_dir,
         home,
         "qwen_code",
         &qwen_settings_path(home),
         "PermissionRequest",
         55,
+        &["Notification", "PostToolUseFailure"],
     );
 }
 
@@ -1259,7 +1408,13 @@ fn refresh_cursor_hook_if_outdated(storage_dir: &Path, home: &Path) {
     let Some(entry) = entries.iter().find(|item| flat_entry_is_hanbao_hook(item)) else {
         return;
     };
-    if entry.get("timeout").and_then(|v| v.as_u64()) == Some(55) {
+    let timeout_ok = entry.get("timeout").and_then(|v| v.as_u64()) == Some(5);
+    let no_approval_flag = entry
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(|cmd| !cmd.contains("-Approval"))
+        .unwrap_or(false);
+    if timeout_ok && no_approval_flag {
         return;
     }
 
@@ -1304,7 +1459,13 @@ fn refresh_workbuddy_hook_if_outdated(storage_dir: &Path, home: &Path) {
         return;
     }
 
-    if has("PreToolUse") && has("PostToolUse") && has("PermissionRequest") && has("Stop") {
+    if has("PreToolUse")
+        && has("PostToolUse")
+        && has("PostToolUseFailure")
+        && has("Notification")
+        && has("PermissionRequest")
+        && has("Stop")
+    {
         return;
     }
 
@@ -1368,25 +1529,41 @@ fn refresh_trae_hook_if_outdated(storage_dir: &Path, home: &Path) {
     let Some(hooks) = root.get("hooks").and_then(|v| v.as_object()) else {
         return;
     };
-    let installed = hooks.values().any(|v| {
+    let has_nested = hooks.values().any(|v| {
         v.as_array()
             .map(|arr| arr.iter().any(entry_is_hanbao_hook))
             .unwrap_or(false)
     });
-    if !installed {
+    let has_flat = hooks.values().any(|v| {
+        v.as_array()
+            .map(|arr| arr.iter().any(flat_entry_is_hanbao_hook))
+            .unwrap_or(false)
+    });
+    if !has_nested && !has_flat {
         return;
     }
 
     let version_ok = root.get("version").and_then(|v| v.as_u64()) == Some(1);
-    let has_stop = hooks.contains_key("Stop");
+    let has_flat_event = |ev: &str| {
+        hooks
+            .get(ev)
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().any(flat_entry_is_hanbao_hook))
+            .unwrap_or(false)
+    };
     let has_legacy_session_stop = hooks.contains_key("SessionStop");
-    let has_notification = hooks.contains_key("Notification");
-    if version_ok && has_stop && !has_legacy_session_stop && has_notification {
+    if !has_nested
+        && version_ok
+        && has_flat_event("Stop")
+        && has_flat_event("Notification")
+        && !has_legacy_session_stop
+    {
         return;
     }
 
     let mut cleaned = root;
     strip_hanbao_from_event_hook_map(&mut cleaned);
+    strip_hanbao_from_flat_hook_map(&mut cleaned);
     let _ = write_json_pretty(&path, &cleaned);
     let _ = install_hook_inner(storage_dir, home, "trae", true);
 }
@@ -1425,16 +1602,19 @@ fn install_hook_inner(
         "claude_code" => {
             let path = claude_settings_path(home);
             let mut root = read_json_object_or_empty(&path)?;
-            merge_event_hook_map(
+            merge_event_hook_map_with_options(
                 &mut root,
                 &script_path,
                 "claude_code",
                 &[
-                    ("UserPromptSubmit", false, 5),
-                    ("PreToolUse", false, 5),
-                    ("PostToolUse", false, 5),
-                    ("PermissionRequest", true, 120),
-                    ("Stop", false, 5),
+                    ("UserPromptSubmit", false, 5, None, true),
+                    ("PreToolUse", false, 5, Some(""), true),
+                    ("PostToolUse", false, 5, Some(""), true),
+                    ("PostToolUseFailure", false, 5, Some(""), true),
+                    ("Notification", false, 5, Some(""), true),
+                    ("PermissionRequest", true, 120, Some(""), false),
+                    ("Stop", false, 5, None, true),
+                    ("SessionEnd", false, 5, None, true),
                 ],
             );
             write_json_pretty(&path, &root)?;
@@ -1443,19 +1623,24 @@ fn install_hook_inner(
         "codex" => {
             let path = codex_hooks_path(home);
             let mut root = read_json_object_or_empty(&path)?;
-            merge_event_hook_map(
+            merge_event_hook_map_with_matcher(
                 &mut root,
                 &script_path,
                 "codex",
                 &[
-                    ("SessionStart", false, 5),
-                    ("PreToolUse", false, 5),
-                    ("PermissionRequest", true, 120),
-                    ("Stop", false, 5),
+                    ("SessionStart", false, 5, None),
+                    ("UserPromptSubmit", false, 5, None),
+                    ("PreToolUse", false, 5, Some(".*")),
+                    ("PostToolUse", false, 5, Some(".*")),
+                    ("PermissionRequest", true, 120, Some(".*")),
+                    ("Stop", false, 5, None),
                 ],
             );
             write_json_pretty(&path, &root)?;
-            Ok(format!("已写入 Codex 钩子: {}", path.display()))
+            Ok(format!(
+                "已写入 Codex 钩子: {}（请在 Codex 中运行 /hooks 信任后生效）",
+                path.display()
+            ))
         }
         "agy" => {
             let path = agy_hooks_path(home);
@@ -1558,6 +1743,7 @@ fn install_hook_inner(
                     ("UserPromptSubmit", false, 5),
                     ("PreToolUse", false, 5),
                     ("PostToolUse", false, 5),
+                    ("PostToolUseFailure", false, 5),
                     ("PermissionRequest", true, 55),
                     ("Stop", false, 5),
                     ("Notification", false, 5),
@@ -1577,6 +1763,8 @@ fn install_hook_inner(
                     ("UserPromptSubmit", false, 5),
                     ("PreToolUse", false, 5),
                     ("PostToolUse", false, 5),
+                    ("PostToolUseFailure", false, 5),
+                    ("Notification", false, 5),
                     ("PermissionRequest", true, 55),
                     ("Stop", false, 5),
                 ],
@@ -1603,7 +1791,10 @@ fn install_hook_inner(
                 ],
             );
             write_json_pretty(&path, &root)?;
-            Ok(format!("已写入 DeepSeek Harness 钩子: {}", path.display()))
+            Ok(format!(
+                "已写入 DeepSeek Harness 钩子: {}（需在 cordis.patch.yml 的 Claude 桥接插件中将 configPath 指向此文件）",
+                path.display()
+            ))
         }
         "cursor" => {
             let path = cursor_hooks_path(home);
@@ -1613,7 +1804,7 @@ fn install_hook_inner(
                 &script_path,
                 "cursor",
                 &[
-                    ("beforeShellExecution", true, 55),
+                    ("beforeShellExecution", false, 5),
                     ("preToolUse", false, 5),
                     ("postToolUse", false, 5),
                     ("stop", false, 5),
@@ -1651,6 +1842,8 @@ fn install_hook_inner(
                     ("UserPromptSubmit", false, 5),
                     ("PreToolUse", false, 5),
                     ("PostToolUse", false, 5),
+                    ("PostToolUseFailure", false, 5),
+                    ("Notification", false, 5),
                     ("PermissionRequest", true, 55),
                     ("Stop", false, 5),
                 ],
@@ -1792,6 +1985,7 @@ fn uninstall_hook_inner(
             let path = trae_hooks_path(home);
             if path.exists() {
                 let mut root = read_json_object_or_empty(&path)?;
+                strip_hanbao_from_flat_hook_map(&mut root);
                 strip_hanbao_from_event_hook_map(&mut root);
                 write_json_pretty(&path, &root)?;
             }
@@ -1840,6 +2034,15 @@ mod tests {
         assert!(after_install.contains_key("statusLine"));
         let pre_tools = after_install["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre_tools.len(), 2);
+        assert_eq!(pre_tools[1]["matcher"], "");
+        assert_eq!(pre_tools[1]["hooks"][0]["async"], true);
+        assert!(after_install["hooks"].get("Notification").is_some());
+        assert!(after_install["hooks"].get("PostToolUseFailure").is_some());
+        assert!(after_install["hooks"].get("SessionEnd").is_some());
+        assert_eq!(
+            after_install["hooks"]["PermissionRequest"][0]["hooks"][0].get("async"),
+            None
+        );
         assert!(has_hanbao_in_event_hook_map(&settings_path));
 
         uninstall_hook_with_home(&storage, &home, "claude_code").unwrap();
@@ -1873,11 +2076,26 @@ mod tests {
         install_hook_with_home(&storage, &home, "agy").unwrap();
         install_hook_with_home(&storage, &home, "opencode").unwrap();
 
+        let codex_installed = read_json_object_or_empty(&codex_hooks_path(&home)).unwrap();
+        assert!(codex_installed["hooks"].get("UserPromptSubmit").is_some());
+        assert!(codex_installed["hooks"].get("PostToolUse").is_some());
+        assert_eq!(
+            codex_installed["hooks"]["PreToolUse"][0]["matcher"],
+            ".*"
+        );
+        assert_eq!(
+            codex_installed["hooks"]["PermissionRequest"][0]["matcher"],
+            ".*"
+        );
+
         let oc_js = fs::read_to_string(opencode_plugin_path(&home)).unwrap();
         assert!(oc_js.contains("export default"));
         assert!(oc_js.contains("id: \"hanbao.agent-hud\""));
         assert!(oc_js.contains("setup(ctx)"));
+        assert!(oc_js.contains("session.error"));
+        assert!(oc_js.contains("SessionError"));
         assert!(!oc_js.contains("HanbaoAgentHudPlugin"));
+        assert!(!oc_js.contains("120000"));
 
         let agy_installed = read_json_object_or_empty(&agy_hooks_path(&home)).unwrap();
         let agy_hud = &agy_installed["hanbao-agent-hud"];
@@ -2001,11 +2219,18 @@ mod tests {
 
         let cur_after = read_json_object_or_empty(&cursor_hooks_path(&home)).unwrap();
         assert_eq!(cur_after["hooks"]["beforeShellExecution"].as_array().unwrap().len(), 2);
+        assert_eq!(cur_after["hooks"]["beforeShellExecution"][1]["timeout"], 5);
+        assert!(!cur_after["hooks"]["beforeShellExecution"][1]["command"]
+            .as_str()
+            .unwrap()
+            .contains("-Approval"));
 
         let wb_after = read_json_object_or_empty(&workbuddy_settings_path(&home)).unwrap();
         assert!(has_hanbao_in_event_hook_map(&workbuddy_settings_path(&home)));
         assert!(wb_after["hooks"].get("PermissionRequest").is_some());
         assert!(wb_after["hooks"].get("PreToolUse").is_some());
+        assert!(wb_after["hooks"].get("PostToolUseFailure").is_some());
+        assert!(wb_after["hooks"].get("Notification").is_some());
 
         let statuses = detect_integrations_with_home(&storage, &home);
         assert!(statuses.iter().find(|s| s.agent == AgentKind::Cursor).unwrap().hook_installed);
@@ -2072,6 +2297,10 @@ mod tests {
         assert!(trae_after["hooks"].get("Stop").is_some());
         assert!(trae_after["hooks"].get("SessionStop").is_none());
         assert!(trae_after["hooks"].get("Notification").is_some());
+        assert!(trae_after["hooks"]["Stop"][0].get("hooks").is_none());
+        assert_eq!(trae_after["hooks"]["Stop"][0]["type"], "command");
+        assert_eq!(trae_after["hooks"]["PreToolUse"][0]["matcher"], "*");
+        assert!(trae_after["hooks"]["PreToolUse"][0].get("hooks").is_none());
 
         let dsh_after = read_json_object_or_empty(&dsh_hooks_path(&home, false)).unwrap();
         assert!(dsh_after["hooks"].get("PermissionRequest").is_none());
@@ -2149,6 +2378,8 @@ mod tests {
         assert_eq!(trae["version"], 1);
         assert!(trae["hooks"].get("Stop").is_some());
         assert!(trae["hooks"].get("SessionStop").is_none());
+        assert!(trae["hooks"]["Stop"][0].get("hooks").is_none());
+        assert_eq!(trae["hooks"]["Stop"][0]["type"], "command");
 
         let dsh = read_json_object_or_empty(&dsh_hooks_path(&home, false)).unwrap();
         assert!(dsh["hooks"].get("PermissionRequest").is_none());
@@ -2208,16 +2439,72 @@ mod tests {
             nested_hanbao_timeout(cb["hooks"].as_object().unwrap(), "PermissionRequest"),
             Some(55)
         );
+        assert!(cb["hooks"].get("Notification").is_some());
+        assert!(cb["hooks"].get("PostToolUseFailure").is_some());
         let qwen = read_json_object_or_empty(&qwen_settings_path(&home)).unwrap();
         assert_eq!(
             nested_hanbao_timeout(qwen["hooks"].as_object().unwrap(), "PermissionRequest"),
             Some(55)
         );
+        assert!(qwen["hooks"].get("Notification").is_some());
+        assert!(qwen["hooks"].get("PostToolUseFailure").is_some());
         let cursor = read_json_object_or_empty(&cursor_hooks_path(&home)).unwrap();
         assert_eq!(
             cursor["hooks"]["beforeShellExecution"][0]["timeout"],
-            55
+            5
         );
+        assert!(!cursor["hooks"]["beforeShellExecution"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("-Approval"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_migrates_claude_and_codex_legacy_hooks() {
+        let dir = temp_test_dir("claude_codex_migrate");
+        let storage = dir.join("storage");
+        let home = dir.join("home");
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(home.join(".codex")).unwrap();
+
+        let script = "powershell.exe -File C:\\hanbao-agent-hook.ps1";
+        fs::write(
+            claude_settings_path(&home),
+            serde_json::to_string_pretty(&json!({
+                "hooks": {
+                    "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": script, "timeout": 5 }] }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            codex_hooks_path(&home),
+            serde_json::to_string_pretty(&json!({
+                "hooks": {
+                    "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": script, "timeout": 5 }] }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        refresh_claude_hook_if_outdated(&storage, &home);
+        refresh_codex_hook_if_outdated(&storage, &home);
+
+        let claude = read_json_object_or_empty(&claude_settings_path(&home)).unwrap();
+        assert!(claude["hooks"].get("Notification").is_some());
+        assert!(claude["hooks"].get("PostToolUseFailure").is_some());
+        assert!(claude["hooks"].get("SessionEnd").is_some());
+        assert_eq!(claude["hooks"]["PreToolUse"][0]["matcher"], "");
+        assert_eq!(claude["hooks"]["PreToolUse"][0]["hooks"][0]["async"], true);
+
+        let codex = read_json_object_or_empty(&codex_hooks_path(&home)).unwrap();
+        assert!(codex["hooks"].get("UserPromptSubmit").is_some());
+        assert!(codex["hooks"].get("PostToolUse").is_some());
+        assert_eq!(codex["hooks"]["PreToolUse"][0]["matcher"], ".*");
 
         let _ = fs::remove_dir_all(&dir);
     }

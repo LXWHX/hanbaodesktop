@@ -318,15 +318,6 @@ fn extract_agy_tool_summary(args: &Value) -> Option<String> {
     None
 }
 
-fn is_agy_bypass_sandbox(args: &Value) -> bool {
-    match args.get("BypassSandbox") {
-        Some(Value::Bool(b)) => *b,
-        Some(_) => unquote_agy_arg(&args["BypassSandbox"])
-            .is_some_and(|s| s.eq_ignore_ascii_case("true")),
-        None => false,
-    }
-}
-
 fn is_agy_choice_tool(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
@@ -384,16 +375,8 @@ fn parse_agy_transcript_line(
                         });
                     }
 
-                    // Only commands requesting BypassSandbox can actually pause on an agy
-                    // elevation/approval prompt; sandboxed run_command and normal read/edit
-                    // tools auto-execute in the background and should never pop "待确认".
-                    let wait_ms = if tool_name.eq_ignore_ascii_case("run_command")
-                        && is_agy_bypass_sandbox(args)
-                    {
-                        Some(3_500)
-                    } else {
-                        None
-                    };
+                    // agy now pushes exact `tool_confirmation_pending` / `agent_state`
+                    // events through statusLine; never guess approval via a timeout.
                     return Some(NormalizedAgentEvent {
                         session_id: sid,
                         agent: AgentKind::Agy,
@@ -405,7 +388,7 @@ fn parse_agy_transcript_line(
                         tool_name: Some(tool_name.to_string()),
                         tool_summary: summary,
                         tool_status: Some("running".to_string()),
-                        pending_wait_ms: wait_ms,
+                        pending_wait_ms: None,
                         timestamp_ms: ts,
                     });
                 }
@@ -618,7 +601,7 @@ mod tests {
         });
         let ev_bypass = parse_transcript_line(AgentKind::Agy, "agy-sid-1", &unsandboxed_cmd).unwrap();
         assert_eq!(ev_bypass.phase, AgentPhase::ToolRunning);
-        assert_eq!(ev_bypass.pending_wait_ms, Some(3_500));
+        assert_eq!(ev_bypass.pending_wait_ms, None);
 
         let read_line = json!({
             "step_index": 8,

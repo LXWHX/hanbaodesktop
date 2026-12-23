@@ -612,6 +612,11 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         .map(|s| truncate_text(s, 96));
 
     let lower_ev = event_name.to_ascii_lowercase();
+    let tool_name = if tool_name.is_none() && lower_ev == "beforeshellexecution" {
+        Some("shell".to_string())
+    } else {
+        tool_name
+    };
     let mut statusline_fallback_summary: Option<String> = None;
     let (phase, tool_status) = if let Some(explicit_phase) = body.get("phase").and_then(|v| v.as_str()) {
         let p = match explicit_phase {
@@ -692,12 +697,28 @@ fn normalize_incoming_event(body: &Value) -> Option<NormalizedAgentEvent> {
         } else {
             (AgentPhase::Thinking, None)
         }
+    } else if lower_ev.contains("posttoolusefailure") || lower_ev == "post_tool_use_failure" {
+        (AgentPhase::Error, Some("error".to_string()))
     } else if lower_ev.contains("posttooluse")
         || lower_ev == "post_tool_use"
         || lower_ev == "aftertool"
         || lower_ev == "postinvocation"
     {
-        (AgentPhase::Thinking, Some("done".to_string()))
+        let tool_resp_error = lower_ev == "aftertool"
+            && raw
+                .get("tool_response")
+                .and_then(|r| r.get("error"))
+                .map(|v| match v {
+                    Value::Null => false,
+                    Value::String(s) => !s.trim().is_empty(),
+                    _ => true,
+                })
+                .unwrap_or(false);
+        if tool_resp_error {
+            (AgentPhase::Error, Some("error".to_string()))
+        } else {
+            (AgentPhase::Thinking, Some("done".to_string()))
+        }
     } else if lower_ev == "sessionstatus" || lower_ev == "session.status" {
         let status = raw
             .get("status")
@@ -1350,6 +1371,7 @@ impl Module for AiAgentHudModule {
                 guard.base_dir.clone()
             };
             hooks::refresh_installed_bridge_assets(&base_dir);
+            hooks::clear_agy_statusline_cache();
             if let Ok(mut guard) = inner.lock() {
                 guard.integrations = detect_integrations(&base_dir);
             }
@@ -2061,5 +2083,74 @@ mod tests {
         state.apply_normalized_event(ev_post);
         assert_eq!(state.sessions["agy-sl-ask"].phase, AgentPhase::Thinking);
         assert!(state.sessions["agy-sl-ask"].active_tool.is_none());
+    }
+
+    #[test]
+    fn normalizes_posttoolusefailure_aftertool_error_cursor_shell_and_opencode_error() {
+        let ev_fail = normalize_incoming_event(&json!({
+            "agent": "claude_code",
+            "event_name": "PostToolUseFailure",
+            "raw": {
+                "session_id": "cc-fail-1",
+                "tool_name": "Bash",
+                "error": "exit code 1"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_fail.phase, AgentPhase::Error);
+        assert_eq!(ev_fail.tool_status.as_deref(), Some("error"));
+
+        let ev_gem_err = normalize_incoming_event(&json!({
+            "agent": "gemini_cli",
+            "event_name": "AfterTool",
+            "raw": {
+                "session_id": "gem-1",
+                "tool_name": "run_shell_command",
+                "tool_response": {
+                    "error": "permission denied"
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_gem_err.phase, AgentPhase::Error);
+
+        let ev_gem_ok = normalize_incoming_event(&json!({
+            "agent": "gemini_cli",
+            "event_name": "AfterTool",
+            "raw": {
+                "session_id": "gem-1",
+                "tool_name": "run_shell_command",
+                "tool_response": {
+                    "llmContent": "ok"
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_gem_ok.phase, AgentPhase::Thinking);
+        assert_eq!(ev_gem_ok.tool_status.as_deref(), Some("done"));
+
+        let ev_cur = normalize_incoming_event(&json!({
+            "agent": "cursor",
+            "event_name": "beforeShellExecution",
+            "raw": {
+                "conversation_id": "cur-1",
+                "command": "npm test"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_cur.phase, AgentPhase::ToolRunning);
+        assert_eq!(ev_cur.tool_name.as_deref(), Some("shell"));
+        assert_eq!(ev_cur.tool_summary.as_deref(), Some("npm test"));
+
+        let ev_oc_err = normalize_incoming_event(&json!({
+            "agent": "opencode",
+            "event_name": "SessionError",
+            "raw": {
+                "session_id": "oc-err-1",
+                "error": "model timeout"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ev_oc_err.phase, AgentPhase::Error);
     }
 }

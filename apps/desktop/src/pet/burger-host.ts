@@ -100,32 +100,96 @@ function isPetSuppressedByDock(): boolean {
 }
 
 // Throttle rAF when idle > 30s to save CPU/battery.
+// Uses virtual handles + a single batched flush so cancelAnimationFrame works
+// reliably and concurrent loops (character motion + orbit ring) never starve each other.
 const nativeRaf = window.requestAnimationFrame.bind(window);
-let lastSteppedAt = 0;
+const nativeCancelRaf = window.cancelAnimationFrame.bind(window);
+let nextVirtualRafId = 1;
+const pendingRafCallbacks = new Map<number, FrameRequestCallback>();
+let scheduledNativeRafId: number | null = null;
+let scheduledIdleTimerId: number | null = null;
+let lastBatchDispatchedAt = 0;
+
+function isIdleThrottleWindow(nowMs: number): boolean {
+  return (
+    !isDragging &&
+    !isPetSuppressedByDock() &&
+    currentMood === "idle" &&
+    currentForm === "full" &&
+    targetIdleFps < 60 &&
+    nowMs - lastActivityMs > 30_000
+  );
+}
+
+function flushRafBatch(ts: number): void {
+  scheduledNativeRafId = null;
+  if (pendingRafCallbacks.size === 0) return;
+  lastBatchDispatchedAt = ts;
+  const batch = Array.from(pendingRafCallbacks.entries());
+  pendingRafCallbacks.clear();
+  for (const [, cb] of batch) {
+    cb(ts);
+  }
+}
+
+function scheduleNativeFlush(): void {
+  if (scheduledNativeRafId !== null) return;
+  scheduledNativeRafId = nativeRaf(flushRafBatch);
+}
+
+function scheduleNextRafFlush(): void {
+  if (pendingRafCallbacks.size === 0) return;
+  if (scheduledNativeRafId !== null || scheduledIdleTimerId !== null) return;
+  const nowMs = performance.now();
+  if (isIdleThrottleWindow(nowMs)) {
+    const minInterval = 1000 / Math.max(10, targetIdleFps);
+    const remaining = minInterval - (nowMs - lastBatchDispatchedAt);
+    if (remaining > 4) {
+      scheduledIdleTimerId = window.setTimeout(() => {
+        scheduledIdleTimerId = null;
+        if (pendingRafCallbacks.size > 0) {
+          scheduleNativeFlush();
+        }
+      }, Math.ceil(remaining));
+      return;
+    }
+  }
+  scheduleNativeFlush();
+}
 
 window.requestAnimationFrame = (cb: FrameRequestCallback): number => {
-  return nativeRaf((ts) => {
-    const idleForMs = ts - lastActivityMs;
-    const isIdleWindow =
-      !isDragging &&
-      !isPetSuppressedByDock() &&
-      currentMood === "idle" &&
-      currentForm === "full" &&
-      idleForMs > 30_000;
-    if (isIdleWindow && targetIdleFps < 60) {
-      const minInterval = 1000 / Math.max(10, targetIdleFps);
-      if (ts - lastSteppedAt < minInterval - 1) {
-        window.requestAnimationFrame(cb);
-        return;
+  const id = nextVirtualRafId++;
+  pendingRafCallbacks.set(id, cb);
+  scheduleNextRafFlush();
+  return id;
+};
+
+window.cancelAnimationFrame = (id: number): void => {
+  if (pendingRafCallbacks.delete(id)) {
+    if (pendingRafCallbacks.size === 0) {
+      if (scheduledNativeRafId !== null) {
+        nativeCancelRaf(scheduledNativeRafId);
+        scheduledNativeRafId = null;
+      }
+      if (scheduledIdleTimerId !== null) {
+        window.clearTimeout(scheduledIdleTimerId);
+        scheduledIdleTimerId = null;
       }
     }
-    lastSteppedAt = ts;
-    cb(ts);
-  });
+    return;
+  }
+  nativeCancelRaf(id);
 };
 
 function markActive() {
   lastActivityMs = performance.now();
+  if (scheduledIdleTimerId !== null) {
+    window.clearTimeout(scheduledIdleTimerId);
+    scheduledIdleTimerId = null;
+    if (pendingRafCallbacks.size > 0) {
+      scheduleNativeFlush();
+    }
+  }
 }
 
 function resetShakeState() {
@@ -769,6 +833,7 @@ async function main() {
 
   function updatePauseState() {
     const suppressed = !petVisible || isPetSuppressedByDock() || document.hidden;
+    document.documentElement.classList.toggle("pet-paused", suppressed);
     if (suppressed) {
       liveBehaviorFx.clear();
     }

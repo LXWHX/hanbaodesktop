@@ -9,6 +9,7 @@ export interface BurgerRendererHooks {
   onCreated?: (ctx: { bot: BurgerCharacterInstance; svg: SVGSVGElement }) => void;
   onFrame?: (ms: number, bot: BurgerCharacterInstance) => void;
   onSetForm?: (form: PetForm, bot: BurgerCharacterInstance) => void;
+  onSetPaused?: (paused: boolean, bot: BurgerCharacterInstance) => void;
   onApplyGameVisuals?: (snapshot: unknown, bot: BurgerCharacterInstance) => void;
 }
 
@@ -64,6 +65,7 @@ export async function createBurgerRenderer(
     },
     setPaused(paused: boolean) {
       bot.setPaused(paused);
+      hooks.onSetPaused?.(paused, bot);
     },
     setFollowPointer(enabled: boolean) {
       bot.setFollowPointer(enabled);

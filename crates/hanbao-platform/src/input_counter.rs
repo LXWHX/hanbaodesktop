@@ -28,13 +28,17 @@ mod imp {
         GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
         TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, RI_KEY_BREAK,
         RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_INPUT, WNDCLASSW,
+        RI_MOUSE_WHEEL, RI_MOUSE_HWHEEL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY,
+        WM_INPUT, WNDCLASSW,
     };
+
+    const WHEEL_DELTA: i32 = 120;
 
     struct RawInputState {
         key_count: Arc<AtomicU32>,
         click_count: Arc<AtomicU32>,
         keys_down: [bool; 256],
+        wheel_accum: i32,
     }
 
     pub struct InputCounterHandle {
@@ -102,6 +106,7 @@ mod imp {
                         key_count: kc,
                         click_count: cc,
                         keys_down: [false; 256],
+                        wheel_accum: 0,
                     });
                     SetWindowLongPtrW(
                         hwnd,
@@ -238,6 +243,16 @@ mod imp {
                             }
                             if (flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) != 0 {
                                 clicks += 1;
+                            }
+                            if (flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) != 0 {
+                                let delta = (raw.data.mouse.Anonymous.Anonymous.usButtonData as i16)
+                                    .unsigned_abs() as i32;
+                                state.wheel_accum = state.wheel_accum.saturating_add(delta);
+                                if state.wheel_accum >= WHEEL_DELTA {
+                                    let notches = (state.wheel_accum / WHEEL_DELTA) as u32;
+                                    state.wheel_accum %= WHEEL_DELTA;
+                                    clicks = clicks.saturating_add(notches.min(2));
+                                }
                             }
                             if clicks > 0 {
                                 state.click_count.fetch_add(clicks, Ordering::Relaxed);

@@ -9,6 +9,8 @@ export interface PetRendererInit {
   paused?: boolean;
   pauseOffscreen?: boolean;
   stageEl?: HTMLElement;
+  initialForm?: PetForm;
+  initialGameSnapshot?: unknown;
 }
 
 export interface PetRenderer {

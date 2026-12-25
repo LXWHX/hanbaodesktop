@@ -7,6 +7,7 @@ import {
 
 const THEME_STORAGE_KEY = "hanbao.ui_theme";
 const THEME_CHANNEL_NAME = "hanbao-ui-theme";
+const EFFECTIVE_PALETTE_STORAGE_KEY = "hanbao.effective_palette";
 
 export interface BurgerSkinTokens {
   lightAccent: string;
@@ -251,6 +252,25 @@ function hexLuma(hex: string): number {
   return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
 }
 
+export function getCachedEffectivePalette(): AnyPaletteId | null {
+  try {
+    const raw = window.localStorage.getItem(EFFECTIVE_PALETTE_STORAGE_KEY);
+    if (raw && raw in SKIN_TOKENS) {
+      return raw as AnyPaletteId;
+    }
+  } catch {
+    // ignore storage restriction
+  }
+  return null;
+}
+
+export function applyCachedBurgerTheme(): void {
+  const cached = getCachedEffectivePalette();
+  if (cached) {
+    applyBurgerTheme(cached);
+  }
+}
+
 /**
  * Applies the selected burger skin's calibrated NASA-Punk tokens onto :root
  * so both Light Print and Dark Console modes stay unified and legible.
@@ -287,4 +307,10 @@ export function applyBurgerTheme(paletteId: AnyPaletteId | string): void {
   const collarLuma = hexLuma(core.lettuce);
   const collarShadowAlpha = Math.max(0.35, Math.min(1, 1 - collarLuma * 1.05));
   root.setProperty("--collar-shadow-alpha", collarShadowAlpha.toFixed(3));
+
+  try {
+    window.localStorage.setItem(EFFECTIVE_PALETTE_STORAGE_KEY, id);
+  } catch {
+    // ignore storage restriction
+  }
 }

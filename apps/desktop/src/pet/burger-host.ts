@@ -9,6 +9,7 @@ import { playGentleChime } from "../shared/chime";
 import { icon } from "../shared/icons";
 import {
   applyBurgerTheme,
+  applyCachedBurgerTheme,
   resolveEffectivePalette,
   subscribeUiTheme,
 } from "../shared/theme";
@@ -16,6 +17,7 @@ import { createOrbitRingController } from "./orbit-ring";
 import { createLiveBehaviorFxController } from "./live-behavior-fx";
 
 ensureExtraPalettesRegistered();
+applyCachedBurgerTheme();
 import type {
   AiAgentHudPayload,
   AppCapabilities,
@@ -1111,10 +1113,21 @@ async function main() {
     notifyBadgeActive = true;
   }
   syncBurgerSizing();
+  async function fetchInitialGameSnapshot(): Promise<PetGameSnapshot | null> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state");
+      } catch {
+        if (attempt < 2) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 40));
+        }
+      }
+    }
+    return null;
+  }
+
   if (caps.has_pet_game) {
-    gameSnapshot = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
-      () => null
-    );
+    gameSnapshot = await fetchInitialGameSnapshot();
   }
   const initialPalette = resolveEffectivePalette(
     snapshot.config.pet.palette,
@@ -1122,7 +1135,10 @@ async function main() {
   );
   if (gameSnapshot?.equipped.palette && gameSnapshot.equipped.palette !== "none") {
     stage.dataset.palette = gameSnapshot.equipped.palette;
+  } else {
+    delete stage.dataset.palette;
   }
+  stage.classList.toggle("is-sizzle-fever", Boolean(gameSnapshot?.is_fever));
   applyBurgerTheme(initialPalette);
   renderAmbientBubble();
   orbitRing.updateState({
@@ -1152,6 +1168,8 @@ async function main() {
     nativeDrag: true,
     paused: !petVisible || isPetSuppressedByDock(),
     pauseOffscreen: false,
+    initialForm: currentForm,
+    initialGameSnapshot: gameSnapshot,
   });
 
   if (notifyBadgeActive) {
@@ -1162,7 +1180,8 @@ async function main() {
     bot.play("spawning", { hold: 1800 });
     bot.setMood(currentMood);
   } else if (currentForm !== "full") {
-    applyForm(currentForm);
+    orbitRing.setForm(currentForm);
+    stage.classList.toggle("is-snap-preview", currentForm === "dot");
   }
 
   if (gameSnapshot) {

@@ -37,6 +37,12 @@ export async function createBurgerRenderer(
     },
   });
 
+  if (init.initialForm && init.initialForm !== "full") {
+    bot.setForm(init.initialForm === "pip" ? "replica" : init.initialForm, {
+      immediate: true,
+    });
+  }
+
   hooks.onCreated?.({ bot, svg });
 
   const renderer: PetRenderer = {

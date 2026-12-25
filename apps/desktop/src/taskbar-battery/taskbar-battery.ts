@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ensureExtraPalettesRegistered } from "@hanbao-pro/pet-renderer";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { icon, type IconName } from "../shared/icons";
-import { resolveEffectivePalette } from "../shared/theme";
+import { getCachedEffectivePalette, resolveEffectivePalette } from "../shared/theme";
 import type {
   AppCapabilities,
   AppConfig,
@@ -21,6 +21,7 @@ const root = document.getElementById("tb-root") as HTMLDivElement;
 
 let snapshot: AppSnapshot | null = null;
 let equippedGamePalette: string | null = null;
+let gameStateLoaded = false;
 let darkTaskbar = true;
 let lastSentWidth = 0;
 let lastSentHeight = 0;
@@ -211,7 +212,9 @@ function render() {
   const lowThreshold = bw?.low_battery_threshold ?? 20;
   const customColors = bw?.device_colors;
   const fallbackColor = paletteFallbackColor(
-    resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette)
+    gameStateLoaded
+      ? resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette)
+      : (getCachedEffectivePalette() ?? snapshot.config.pet.palette)
   );
 
   root.innerHTML = devices
@@ -285,10 +288,19 @@ async function bootstrap() {
     has_wardrobe: false,
   }));
   if (caps.has_pet_game) {
-    const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
-      () => null
-    );
+    let snap: PetGameSnapshot | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state");
+        break;
+      } catch {
+        if (attempt < 2) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 40));
+        }
+      }
+    }
     equippedGamePalette = snap?.equipped.palette ?? null;
+    gameStateLoaded = true;
     void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
       const next = ev.payload.equipped.palette;
       if (next !== equippedGamePalette) {
@@ -296,6 +308,8 @@ async function bootstrap() {
         render();
       }
     });
+  } else {
+    gameStateLoaded = true;
   }
   render();
   if (pendingEvents.length > 0) {

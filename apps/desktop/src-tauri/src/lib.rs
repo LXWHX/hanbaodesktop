@@ -261,6 +261,14 @@ pub fn run_with_extension_and_context<E: ProExtension>(
             }
 
             #[cfg(feature = "pet-window")]
+            pet_host::start_pet_behavior_sensor_task(
+                app_state.clone(),
+                pet_behavior_cancel_setup,
+            );
+
+            ext_setup.on_setup(&handle, &app_state);
+
+            #[cfg(feature = "pet-window")]
             pet_host::init_pet_windows(&handle, &app_state);
 
             // Pre-create hidden island & taskbar-battery windows so interactions are instant without deadlocking tray/IPC.
@@ -277,14 +285,6 @@ pub fn run_with_extension_and_context<E: ProExtension>(
             #[cfg(feature = "pet-window")]
             let _ = island_win;
             let _ = app_state.build_taskbar_battery_window_sync(&handle);
-
-            #[cfg(feature = "pet-window")]
-            pet_host::start_pet_behavior_sensor_task(
-                app_state.clone(),
-                pet_behavior_cancel_setup,
-            );
-
-            ext_setup.on_setup(&handle, &app_state);
 
             if let Ok(res_dir) = app.path().resource_dir() {
                 app_state.word_cards_mod.set_resource_dir(res_dir);

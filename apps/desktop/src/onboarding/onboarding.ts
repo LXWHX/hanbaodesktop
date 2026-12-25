@@ -25,6 +25,7 @@ import {
 } from "../shared/perf-resident";
 import {
   applyBurgerTheme,
+  applyCachedBurgerTheme,
   getUiTheme,
   resolveEffectivePalette,
   setUiTheme,
@@ -67,6 +68,7 @@ import {
 } from "../shared/types";
 
 ensureExtraPalettesRegistered();
+applyCachedBurgerTheme();
 
 type SettingsSectionId =
   | "general"
@@ -193,6 +195,7 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
 let snapshot: AppSnapshot | null = null;
 let previewBot: PetRenderer | null = null;
 let equippedGamePalette: string | null = null;
+let latestGameSnap: PetGameSnapshot | null = null;
 function syncActiveBurgerTheme() {
   if (!snapshot) return;
   const effective = resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette);
@@ -366,11 +369,13 @@ async function mountPreviewBot(svg: SVGSVGElement | null) {
   try {
     const inst = await createPetRenderer({
       svg,
+      stageEl: svg.parentElement ?? undefined,
       state: "idle",
       palette: resolveEffectivePalette(snapshot.config.pet.palette, equippedGamePalette),
       followPointer: true,
       nativeDrag: false,
       pauseOffscreen: true,
+      initialGameSnapshot: latestGameSnap,
     });
     if (seq !== previewMountSeq || !svg.isConnected || !snapshot) {
       inst.destroy();
@@ -407,8 +412,18 @@ function bindAppearanceHandlers(container: HTMLElement) {
       const pal = btn.dataset.palette as PaletteId;
       if (!pal || !snapshot) return;
       snapshot.config.pet.palette = pal;
+      equippedGamePalette = null;
+      if (latestGameSnap && latestGameSnap.equipped.palette !== "none") {
+        latestGameSnap = {
+          ...latestGameSnap,
+          equipped: { ...latestGameSnap.equipped, palette: "none" },
+        };
+      }
       applyBurgerTheme(pal);
       previewBot?.setPalette(pal);
+      if (latestGameSnap) {
+        previewBot?.applyGameVisuals?.(latestGameSnap);
+      }
       container.querySelectorAll<HTMLButtonElement>("[data-palette]").forEach((b) => {
         const sel = b.dataset.palette === pal;
         b.classList.toggle("selected", sel);
@@ -5050,16 +5065,30 @@ async function main() {
     has_wardrobe: false,
   }));
   if (caps.has_pet_game) {
-    const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
-      () => null
-    );
+    let snap: PetGameSnapshot | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state");
+        break;
+      } catch {
+        if (attempt < 2) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 40));
+        }
+      }
+    }
+    latestGameSnap = snap;
     equippedGamePalette = snap?.equipped.palette ?? null;
     void listen<PetGameSnapshot>("pet-game:state-changed", (ev) => {
+      latestGameSnap = ev.payload;
       const next = ev.payload.equipped.palette;
       if (next !== equippedGamePalette) {
         equippedGamePalette = next;
         syncActiveBurgerTheme();
+        previewBot?.setPalette(
+          resolveEffectivePalette(snapshot?.config.pet.palette ?? "teal", equippedGamePalette)
+        );
       }
+      previewBot?.applyGameVisuals?.(ev.payload);
     });
   }
   syncActiveBurgerTheme();

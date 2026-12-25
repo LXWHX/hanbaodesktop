@@ -12,6 +12,7 @@ import { DEFAULT_PERF_CUSTOM_METRICS, renderPerfBarHtml } from "../shared/perf-r
 import { renderJapaneseWordHtml, romajiToHiragana } from "../shared/romaji";
 import {
   applyBurgerTheme,
+  applyCachedBurgerTheme,
   resolveEffectivePalette,
   subscribeUiTheme,
 } from "../shared/theme";
@@ -49,6 +50,7 @@ import {
 import { MascotFace, type MascotState } from "./mascot-face";
 
 ensureExtraPalettesRegistered();
+applyCachedBurgerTheme();
 
 const shell = document.getElementById("shell") as HTMLElement;
 let equippedGamePalette: string | null = null;
@@ -8208,9 +8210,17 @@ async function main() {
     mountIslandSocialBar(resonanceBarEl, () => syncOpenPanelSize());
   }
   if (caps.has_pet_game) {
-    const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
-      () => null
-    );
+    let snap: PetGameSnapshot | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state");
+        break;
+      } catch {
+        if (attempt < 2) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 40));
+        }
+      }
+    }
     latestGameSnap = snap;
     equippedGamePalette = snap?.equipped.palette ?? null;
     renderResonanceBar();

@@ -3,6 +3,7 @@ import { createPetMenuExtension } from "@hanbao-pro/pet-menu-ext";
 import { icon, type IconName } from "../shared/icons";
 import {
   applyBurgerTheme,
+  applyCachedBurgerTheme,
   resolveEffectivePalette,
   subscribeUiTheme,
 } from "../shared/theme";
@@ -47,6 +48,7 @@ let activeDrawer: "palette" | "toys" | null = null;
 let lastRadialKey = "";
 
 const ext = createPetMenuExtension();
+applyCachedBurgerTheme();
 
 function syncActiveBurgerTheme() {
   if (!state) return;

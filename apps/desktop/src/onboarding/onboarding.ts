@@ -574,7 +574,7 @@ function renderWizardView() {
     <div class="practice-list" style="margin-top:12px">
       ${[
         ["drag", "01", "自由拖动与环状常驻", "不抢当前打字焦点；可在汉堡设置中开启环状常驻与环绕快捷芯片", snapshot.onboarding_progress.dragged],
-        ["poke", "02", "单击 / 双击 / 右键快捷菜单", "单击跳起、双击特技，右键汉堡可随时打开快捷菜单、玩具与设置中心", snapshot.onboarding_progress.poked],
+        ["poke", "02", "单击 / 双击 / 长按圆盘 / 右键菜单", "单击跳起、双击特技；长按汉堡唤出高频快捷圆盘，右键打开完整面板与设置中心", snapshot.onboarding_progress.poked],
         ["morph", "03", "拖到屏幕四边变形灵动岛", "支持顶/底/左/右四边停靠；向外拖出即变回桌面汉堡", snapshot.onboarding_progress.morphed],
       ]
         .map(
@@ -4897,6 +4897,12 @@ function handleEvent(ev: AppEvent) {
       }
       break;
     case "onboarding_step_requested":
+      if (ev.payload.section === "welcome") {
+        tutorialReplay = true;
+        currentStep = 1;
+        setWizardStep(1);
+        break;
+      }
       if (ev.payload.section) tutorialReplay = false;
       applyTargetFromParams(ev.payload.step, ev.payload.section);
       if (isWizardMode()) {

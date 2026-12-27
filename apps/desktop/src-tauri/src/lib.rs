@@ -125,6 +125,7 @@ fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         pet_commands::open_pet_menu,
         pet_commands::close_pet_menu,
         pet_commands::resize_pet_menu,
+        pet_commands::set_pet_menu_input_active,
         pet_commands::hover_show_pet_island,
         pet_commands::hover_hide_pet_island,
         pet_commands::open_orbit_island,

@@ -31,6 +31,7 @@ pub struct DistributionMeta {
     pub autostart_app_name: &'static str,
     pub legacy_autostart_names: &'static [&'static str],
     pub default_update_feed_url: Option<&'static str>,
+    pub app_version: &'static str,
 }
 
 impl Default for DistributionMeta {
@@ -39,6 +40,7 @@ impl Default for DistributionMeta {
             autostart_app_name: hanbao_platform::autostart::AUTOSTART_APP_NAME,
             legacy_autostart_names: &[hanbao_platform::autostart::AUTOSTART_PRO_APP_NAME],
             default_update_feed_url: Some(crate::updater::DEFAULT_GITHUB_RELEASES_URL),
+            app_version: env!("CARGO_PKG_VERSION"),
         }
     }
 }
@@ -63,11 +65,16 @@ pub trait ProExtension: Send + Sync + 'static {
         Some(crate::updater::DEFAULT_GITHUB_RELEASES_URL)
     }
 
+    fn app_version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
     fn distribution_meta(&self) -> DistributionMeta {
         DistributionMeta {
             autostart_app_name: self.autostart_app_name(),
             legacy_autostart_names: self.legacy_autostart_names(),
             default_update_feed_url: self.default_update_feed_url(),
+            app_version: self.app_version(),
         }
     }
 

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use tracing::{info, warn};
@@ -20,8 +20,71 @@ pub struct ParsedRelease {
     pub version: String,
     pub notes: Option<String>,
     pub download_url: String,
+    pub fallback_urls: Vec<String>,
     pub asset_name: String,
     pub asset_size: Option<u64>,
+    pub sha256: Option<String>,
+    pub require_sha256: bool,
+}
+
+static FALLBACK_DOWNLOAD_URLS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+static EXPECTED_SHA256: OnceLock<Mutex<(Option<String>, bool)>> = OnceLock::new();
+
+fn set_expected_sha256(sha256: Option<String>, required: bool) {
+    let lock = EXPECTED_SHA256.get_or_init(|| Mutex::new((None, false)));
+    if let Ok(mut g) = lock.lock() {
+        *g = (sha256, required);
+    }
+}
+
+fn get_expected_sha256() -> (Option<String>, bool) {
+    let lock = EXPECTED_SHA256.get_or_init(|| Mutex::new((None, false)));
+    lock.lock().map(|g| g.clone()).unwrap_or((None, false))
+}
+
+fn compute_file_sha256_hex(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("打开下载文件失败: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("读取下载文件失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+fn set_fallback_download_urls(urls: Vec<String>) {
+    let lock = FALLBACK_DOWNLOAD_URLS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut g) = lock.lock() {
+        *g = urls;
+    }
+}
+
+fn get_fallback_download_urls() -> Vec<String> {
+    let lock = FALLBACK_DOWNLOAD_URLS.get_or_init(|| Mutex::new(Vec::new()));
+    lock.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+pub fn parse_feed_urls(raw: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    for part in raw.split(',') {
+        let cleaned = part.trim();
+        if !cleaned.is_empty() && !urls.iter().any(|u: &String| u == cleaned) {
+            urls.push(cleaned.to_string());
+        }
+    }
+    urls
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,9 +113,13 @@ struct CustomReleaseManifest {
     notes: Option<String>,
     url: String,
     #[serde(default)]
+    fallback_urls: Vec<String>,
+    #[serde(default)]
     asset_name: Option<String>,
     #[serde(default)]
     size: Option<u64>,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -130,8 +197,11 @@ pub fn parse_release_manifest(body: &str) -> Result<ParsedRelease, String> {
             version: ver,
             notes,
             download_url: chosen.browser_download_url.clone(),
+            fallback_urls: Vec::new(),
             asset_name: chosen.name.clone(),
             asset_size: chosen.size,
+            sha256: None,
+            require_sha256: false,
         });
     }
 
@@ -153,6 +223,18 @@ pub fn parse_release_manifest(body: &str) -> Result<ParsedRelease, String> {
                     .unwrap_or("hanbao-desktop-update.exe")
                     .to_string()
             });
+        let fallback_urls: Vec<String> = custom
+            .fallback_urls
+            .into_iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty() && u.starts_with("https://") && u != &custom.url)
+            .collect();
+        let sha256 = custom
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
         return Ok(ParsedRelease {
             version: ver,
             notes: custom
@@ -162,8 +244,11 @@ pub fn parse_release_manifest(body: &str) -> Result<ParsedRelease, String> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             download_url: custom.url,
+            fallback_urls,
             asset_name,
             asset_size: custom.size,
+            sha256,
+            require_sha256: true,
         });
     }
 
@@ -203,7 +288,7 @@ pub async fn check_for_updates(state: Arc<AppState>, silent: bool) {
         return;
     }
 
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let current_version = state.distribution_meta.app_version.to_string();
     let feed_url = match state
         .config
         .lock()
@@ -230,6 +315,19 @@ pub async fn check_for_updates(state: Arc<AppState>, silent: bool) {
         }
     };
 
+    let feed_urls = parse_feed_urls(&feed_url);
+    if feed_urls.is_empty() {
+        if !silent {
+            state.set_update_status(UpdateStatusDto {
+                status: UpdateStateKind::UpToDate,
+                current_version,
+                checked_at_ms: Some(now_ms()),
+                ..Default::default()
+            });
+        }
+        return;
+    }
+
     if !silent {
         state.set_update_status(UpdateStatusDto {
             status: UpdateStateKind::Checking,
@@ -238,116 +336,109 @@ pub async fn check_for_updates(state: Arc<AppState>, silent: bool) {
         });
     }
 
-    let url_clone = feed_url.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        let opts = HttpRequestOptions {
-            timeout_ms: 12_000,
-            max_bytes: 512 * 1024,
-            follow_redirects: true,
-            bypass_proxy: false,
-        };
-        request(
-            "GET",
-            &url_clone,
-            &[("Accept", "application/vnd.github+json")],
-            None,
-            &opts,
-        )
-    })
-    .await;
+    let mut saw_not_found = false;
+    let mut last_err: Option<String> = None;
 
-    let checked_at = Some(now_ms());
-    match res {
-        Ok(Ok(resp)) => {
-            if resp.status == 404 {
-                if !silent {
-                    state.set_update_status(UpdateStatusDto {
-                        status: UpdateStateKind::UpToDate,
-                        current_version,
-                        checked_at_ms: checked_at,
-                        ..Default::default()
-                    });
+    for url_candidate in feed_urls {
+        let url_clone = url_candidate.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            let opts = HttpRequestOptions {
+                timeout_ms: 12_000,
+                max_bytes: 512 * 1024,
+                follow_redirects: true,
+                bypass_proxy: false,
+            };
+            request(
+                "GET",
+                &url_clone,
+                &[("Accept", "application/vnd.github+json")],
+                None,
+                &opts,
+            )
+        })
+        .await;
+
+        let checked_at = Some(now_ms());
+        match res {
+            Ok(Ok(resp)) => {
+                if resp.status == 404 {
+                    saw_not_found = true;
+                    continue;
                 }
-                return;
-            }
-            if !(200..300).contains(&resp.status) {
-                if !silent {
-                    state.set_update_status(UpdateStatusDto {
-                        status: UpdateStateKind::Error,
-                        current_version,
-                        error: Some(format!("检查更新失败 (HTTP {})", resp.status)),
-                        checked_at_ms: checked_at,
-                        ..Default::default()
-                    });
+                if !(200..300).contains(&resp.status) {
+                    last_err = Some(format!("检查更新失败 (HTTP {})", resp.status));
+                    continue;
                 }
-                return;
-            }
-            match parse_release_manifest(&resp.body) {
-                Ok(rel) => {
-                    if is_newer_version(&current_version, &rel.version) {
-                        info!(
-                            "update available: current={} latest={} asset={}",
-                            current_version, rel.version, rel.asset_name
-                        );
-                        state.set_update_status(UpdateStatusDto {
-                            status: UpdateStateKind::Available,
-                            current_version,
-                            latest_version: Some(rel.version),
-                            release_notes: rel.notes,
-                            download_url: Some(rel.download_url),
-                            asset_name: Some(rel.asset_name),
-                            asset_size: rel.asset_size,
-                            downloaded_bytes: 0,
-                            total_bytes: rel.asset_size.unwrap_or(0),
-                            error: None,
-                            checked_at_ms: checked_at,
-                        });
-                    } else if !silent {
-                        state.set_update_status(UpdateStatusDto {
-                            status: UpdateStateKind::UpToDate,
-                            current_version,
-                            latest_version: Some(rel.version),
-                            checked_at_ms: checked_at,
-                            ..Default::default()
-                        });
+                match parse_release_manifest(&resp.body) {
+                    Ok(rel) => {
+                        if is_newer_version(&current_version, &rel.version) {
+                            info!(
+                                "update available: current={} latest={} asset={}",
+                                current_version, rel.version, rel.asset_name
+                            );
+                            set_fallback_download_urls(rel.fallback_urls);
+                            set_expected_sha256(rel.sha256, rel.require_sha256);
+                            state.set_update_status(UpdateStatusDto {
+                                status: UpdateStateKind::Available,
+                                current_version,
+                                latest_version: Some(rel.version),
+                                release_notes: rel.notes,
+                                download_url: Some(rel.download_url),
+                                asset_name: Some(rel.asset_name),
+                                asset_size: rel.asset_size,
+                                downloaded_bytes: 0,
+                                total_bytes: rel.asset_size.unwrap_or(0),
+                                error: None,
+                                checked_at_ms: checked_at,
+                            });
+                        } else {
+                            set_fallback_download_urls(Vec::new());
+                            set_expected_sha256(None, false);
+                            if !silent {
+                                state.set_update_status(UpdateStatusDto {
+                                    status: UpdateStateKind::UpToDate,
+                                    current_version,
+                                    latest_version: Some(rel.version),
+                                    checked_at_ms: checked_at,
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        warn!("parse release manifest failed from {}: {}", url_candidate, e);
+                        last_err = Some(e);
                     }
                 }
-                Err(e) => {
-                    warn!("parse release manifest failed: {}", e);
-                    if !silent {
-                        state.set_update_status(UpdateStatusDto {
-                            status: UpdateStateKind::Error,
-                            current_version,
-                            error: Some(e),
-                            checked_at_ms: checked_at,
-                            ..Default::default()
-                        });
-                    }
-                }
+            }
+            Ok(Err(e)) => {
+                warn!("update check request failed from {}: {}", url_candidate, e);
+                last_err = Some(format!("网络请求失败：{}", e));
+            }
+            Err(e) => {
+                last_err = Some(format!("任务异常：{}", e));
             }
         }
-        Ok(Err(e)) => {
-            warn!("update check request failed: {}", e);
-            if !silent {
-                state.set_update_status(UpdateStatusDto {
-                    status: UpdateStateKind::Error,
-                    current_version,
-                    error: Some(format!("网络请求失败：{}", e)),
-                    checked_at_ms: checked_at,
-                    ..Default::default()
-                });
-            }
-        }
-        Err(e) => {
-            if !silent {
-                state.set_update_status(UpdateStatusDto {
-                    status: UpdateStateKind::Error,
-                    current_version,
-                    error: Some(format!("任务异常：{}", e)),
-                    checked_at_ms: checked_at,
-                    ..Default::default()
-                });
-            }
+    }
+
+    if !silent {
+        let checked_at = Some(now_ms());
+        if let Some(err) = last_err {
+            state.set_update_status(UpdateStatusDto {
+                status: UpdateStateKind::Error,
+                current_version,
+                error: Some(err),
+                checked_at_ms: checked_at,
+                ..Default::default()
+            });
+        } else if saw_not_found {
+            state.set_update_status(UpdateStatusDto {
+                status: UpdateStateKind::UpToDate,
+                current_version,
+                checked_at_ms: checked_at,
+                ..Default::default()
+            });
         }
     }
 }
@@ -361,7 +452,20 @@ fn build_apply_update_script(
     let dl = downloaded_path.display().to_string();
     let cur = current_exe.display().to_string();
     let cur_lower = cur.to_ascii_lowercase();
-    let in_standard_dir = cur_lower.contains("\\hanbao desktop\\");
+    let exe_name = current_exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("hanbao-desktop.exe");
+    let parent_name = current_exe
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Hanbao Desktop");
+    let in_standard_dir = cur_lower.contains("\\appdata\\local\\")
+        || cur_lower.contains("\\program files\\")
+        || cur_lower.contains("\\hanbao desktop\\");
 
     let mut lines = vec![
         "@echo off".to_string(),
@@ -385,13 +489,9 @@ fn build_apply_update_script(
         if !in_standard_dir {
             lines.push(format!("if exist \"{cur}\" del /f /q \"{cur}\""));
         }
-        lines.push(
-            "if exist \"%LOCALAPPDATA%\\Hanbao Desktop\\hanbao-desktop.exe\" (start \"\" \"%LOCALAPPDATA%\\Hanbao Desktop\\hanbao-desktop.exe\") else if exist \"%ProgramFiles%\\Hanbao Desktop\\hanbao-desktop.exe\" (start \"\" \"%ProgramFiles%\\Hanbao Desktop\\hanbao-desktop.exe\") else if exist \"".to_string()
-                + &cur
-                + "\" (start \"\" \""
-                + &cur
-                + "\")",
-        );
+        lines.push(format!(
+            "if exist \"%LOCALAPPDATA%\\{parent_name}\\{exe_name}\" (start \"\" \"%LOCALAPPDATA%\\{parent_name}\\{exe_name}\") else if exist \"%LOCALAPPDATA%\\Hanbao Pro\\{exe_name}\" (start \"\" \"%LOCALAPPDATA%\\Hanbao Pro\\{exe_name}\") else if exist \"%LOCALAPPDATA%\\Hanbao Desktop\\{exe_name}\" (start \"\" \"%LOCALAPPDATA%\\Hanbao Desktop\\{exe_name}\") else if exist \"%ProgramFiles%\\{parent_name}\\{exe_name}\" (start \"\" \"%ProgramFiles%\\{parent_name}\\{exe_name}\") else if exist \"{cur}\" (start \"\" \"{cur}\")"
+        ));
         lines.push(format!("if exist \"{dl}\" del /f /q \"{dl}\""));
     } else {
         let old = format!("{cur}.old");
@@ -447,23 +547,95 @@ pub async fn download_and_install_update(app: AppHandle, state: Arc<AppState>) {
     };
     state.set_update_status(downloading_dto.clone());
 
-    let state_dl = state.clone();
-    let dest_clone = dest_path.clone();
-    let url_clone = download_url.clone();
-    let dl_res = tauri::async_runtime::spawn_blocking(move || {
-        download_file(&url_clone, &dest_clone, 60_000, |downloaded, total| {
-            let mut next = downloading_dto.clone();
-            next.downloaded_bytes = downloaded;
-            if total > 0 {
-                next.total_bytes = total;
-            }
-            state_dl.set_update_status(next);
+    if !download_url.starts_with("https://") {
+        state.set_update_status(UpdateStatusDto {
+            status: UpdateStateKind::Error,
+            error: Some("拒绝不安全的更新下载地址（仅支持 HTTPS）".to_string()),
+            ..snapshot
+        });
+        return;
+    }
+
+    let mut candidate_urls = vec![download_url.clone()];
+    for fb in get_fallback_download_urls() {
+        if fb.starts_with("https://") && !candidate_urls.iter().any(|u| u == &fb) {
+            candidate_urls.push(fb);
+        }
+    }
+
+    let mut dl_res: Result<Result<u64, String>, _> = Ok(Err("无可用下载地址".to_string()));
+    for (idx, url_candidate) in candidate_urls.iter().enumerate() {
+        let state_dl = state.clone();
+        let dest_clone = dest_path.clone();
+        let url_clone = url_candidate.clone();
+        let dto_base = downloading_dto.clone();
+        if idx > 0 {
+            let mut retry_dto = dto_base.clone();
+            retry_dto.downloaded_bytes = 0;
+            state.set_update_status(retry_dto);
+            let _ = std::fs::remove_file(&dest_path);
+            info!("retrying update download via fallback URL: {}", url_candidate);
+        }
+        let attempt = tauri::async_runtime::spawn_blocking(move || {
+            download_file(&url_clone, &dest_clone, 60_000, |downloaded, total| {
+                let mut next = dto_base.clone();
+                next.downloaded_bytes = downloaded;
+                if total > 0 {
+                    next.total_bytes = total;
+                }
+                state_dl.set_update_status(next);
+            })
         })
-    })
-    .await;
+        .await;
+        match attempt {
+            Ok(Ok(bytes)) => {
+                dl_res = Ok(Ok(bytes));
+                break;
+            }
+            other => {
+                dl_res = other;
+            }
+        }
+    }
 
     match dl_res {
         Ok(Ok(bytes)) => {
+            let (expected_sha, sha_required) = get_expected_sha256();
+            if let Some(ref exp) = expected_sha {
+                match compute_file_sha256_hex(&dest_path) {
+                    Ok(actual) if actual == *exp => {}
+                    Ok(actual) => {
+                        let _ = std::fs::remove_file(&dest_path);
+                        warn!(expected = %exp, actual = %actual, "update installer sha256 mismatch");
+                        state.set_update_status(UpdateStatusDto {
+                            status: UpdateStateKind::Error,
+                            downloaded_bytes: 0,
+                            error: Some("安装包校验失败（SHA-256 不匹配），已取消安装".to_string()),
+                            ..snapshot
+                        });
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&dest_path);
+                        state.set_update_status(UpdateStatusDto {
+                            status: UpdateStateKind::Error,
+                            downloaded_bytes: 0,
+                            error: Some(format!("安装包校验失败：{}", e)),
+                            ..snapshot
+                        });
+                        return;
+                    }
+                }
+            } else if sha_required {
+                let _ = std::fs::remove_file(&dest_path);
+                state.set_update_status(UpdateStatusDto {
+                    status: UpdateStateKind::Error,
+                    downloaded_bytes: 0,
+                    error: Some("更新清单缺少 SHA-256 校验值，已取消安装".to_string()),
+                    ..snapshot
+                });
+                return;
+            }
             let installing_dto = UpdateStatusDto {
                 status: UpdateStateKind::Installing,
                 downloaded_bytes: bytes,
@@ -604,5 +776,51 @@ mod tests {
             &[hanbao_platform::autostart::AUTOSTART_PRO_APP_NAME]
         );
         assert_eq!(meta.default_update_feed_url, Some(DEFAULT_GITHUB_RELEASES_URL));
+    }
+
+    #[test]
+    fn apply_update_script_derives_exe_and_parent_name() {
+        let script = build_apply_update_script(
+            4242,
+            Path::new(r"C:\Temp\Custom_1.2.0_setup.exe"),
+            Path::new(r"C:\Users\Alice\AppData\Local\Custom App\custom-app.exe"),
+            true,
+        );
+        assert!(script.contains(r#"%LOCALAPPDATA%\Custom App\custom-app.exe"#));
+        assert!(script.contains(r#"%ProgramFiles%\Custom App\custom-app.exe"#));
+        assert!(!script.contains("del /f /q \"C:\\Users\\Alice\\AppData\\Local\\Custom App\\custom-app.exe\""));
+    }
+
+    #[test]
+    fn parse_feed_urls_splits_comma_list() {
+        let urls = parse_feed_urls(
+            " https://direct.example.com/latest , https://fallback.example.com/latest , , https://direct.example.com/latest ",
+        );
+        assert_eq!(
+            urls,
+            vec![
+                "https://direct.example.com/latest",
+                "https://fallback.example.com/latest",
+            ]
+        );
+    }
+
+    #[test]
+    fn custom_manifest_parses_fallback_urls() {
+        let json = r#"{
+            "version": "1.1.3",
+            "notes": "Direct + Tunnel",
+            "url": "https://direct.example.com/releases/Hanbao-1.1.3-x64-setup.exe",
+            "fallback_urls": [
+                "https://fallback.example.com/releases/Hanbao-1.1.3-x64-setup.exe",
+                "https://direct.example.com/releases/Hanbao-1.1.3-x64-setup.exe"
+            ],
+            "size": 12345
+        }"#;
+        let parsed = parse_release_manifest(json).expect("parse custom manifest with fallback");
+        assert_eq!(
+            parsed.fallback_urls,
+            vec!["https://fallback.example.com/releases/Hanbao-1.1.3-x64-setup.exe"]
+        );
     }
 }

@@ -132,6 +132,10 @@ export default defineConfig(() => {
     ? path.resolve(proDir, "frontend-pro/pet-menu-ext/index.ts")
     : path.resolve(__dirname, "src/pet-menu/noop-extension.ts");
 
+  const islandEntryAlias = proDir
+    ? path.resolve(proDir, "frontend-pro/pet-renderer/island-entry.ts")
+    : path.resolve(__dirname, "src/island/noop-island-entry.ts");
+
   const inputs = {
     island: path.resolve(__dirname, "src/island/index.html"),
     onboarding: path.resolve(__dirname, "src/onboarding/index.html"),
@@ -162,6 +166,7 @@ export default defineConfig(() => {
       alias: {
         "@hanbao-pro/pet-renderer": rendererAlias,
         "@hanbao-pro/pet-menu-ext": menuExtAlias,
+        "@hanbao-pro/island-entry": islandEntryAlias,
         "@hanbao-shared": path.resolve(__dirname, "src/shared"),
         "@tauri-apps/api": path.resolve(__dirname, "node_modules/@tauri-apps/api"),
       },

@@ -461,6 +461,11 @@ where
         }
 
         file.sync_all().map_err(|e| format!("sync_all failed: {e}"))?;
+        if total_bytes > 0 && downloaded != total_bytes {
+            return Err(format!(
+                "download truncated: expected {total_bytes} bytes, got {downloaded}"
+            ));
+        }
         on_progress(downloaded, total_bytes.max(downloaded));
         Ok(downloaded)
     }

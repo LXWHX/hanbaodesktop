@@ -157,5 +157,12 @@ export async function createBurgerRenderer(
  */
 export function ensureExtraPalettesRegistered(): void {}
 
+export function mountIslandSocialBar(
+  _el: HTMLElement,
+  _onLayoutChanged: () => void
+): () => void {
+  return () => {};
+}
+
 export const createPetRenderer: CreatePetRendererFn = (init) =>
   createBurgerRenderer(init, { kind: "basic" });

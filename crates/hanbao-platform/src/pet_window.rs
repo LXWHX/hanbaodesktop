@@ -1,5 +1,5 @@
 use hanbao_core::DockEdge;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use thiserror::Error;
 use tracing::{debug, warn};
@@ -15,7 +15,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, SetWindowDisplayAffinity,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, SetForegroundWindow,
+    SetWindowDisplayAffinity,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTTRANSPARENT,
     HWND_TOPMOST, MA_NOACTIVATE, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
@@ -55,6 +56,19 @@ pub struct OrbitHitTestConfig {
 }
 
 static ORBIT_HIT_TEST_MAP: OnceLock<Mutex<HashMap<isize, OrbitHitTestConfig>>> = OnceLock::new();
+static ALLOW_PET_ACTIVATE_HWNDS: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+
+fn allow_pet_activate_hwnds() -> &'static Mutex<HashSet<isize>> {
+    ALLOW_PET_ACTIVATE_HWNDS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_pet_activate_allowed(hwnd_raw: isize) -> bool {
+    allow_pet_activate_hwnds()
+        .lock()
+        .ok()
+        .map(|s| s.contains(&hwnd_raw))
+        .unwrap_or(false)
+}
 
 fn orbit_hit_test_map() -> &'static Mutex<HashMap<isize, OrbitHitTestConfig>> {
     ORBIT_HIT_TEST_MAP.get_or_init(|| Mutex::new(HashMap::new()))
@@ -225,8 +239,13 @@ fn sanitize_pet_style(style: u32) -> u32 {
 }
 
 #[inline]
-fn sanitize_pet_ex_style(ex: u32) -> u32 {
-    (ex | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) & !STRIP_PET_EX_MASK
+fn sanitize_pet_ex_style(ex: u32, allow_activate: bool) -> u32 {
+    let base = (ex | WS_EX_TOOLWINDOW.0) & !STRIP_PET_EX_MASK;
+    if allow_activate {
+        base & !WS_EX_NOACTIVATE.0
+    } else {
+        base | WS_EX_NOACTIVATE.0
+    }
 }
 
 unsafe fn enforce_pet_styles_raw(hwnd: HWND) {
@@ -239,7 +258,7 @@ unsafe fn enforce_pet_styles_raw(hwnd: HWND) {
     }
 
     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    let want_ex = sanitize_pet_ex_style(ex);
+    let want_ex = sanitize_pet_ex_style(ex, is_pet_activate_allowed(hwnd.0 as isize));
     if want_ex != ex {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
         changed = true;
@@ -294,7 +313,13 @@ unsafe extern "system" fn pet_subclass_proc(
             }
             DefSubclassProc(hwnd, msg, wp, lp)
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => {
+            if is_pet_activate_allowed(hwnd.0 as isize) {
+                DefSubclassProc(hwnd, msg, wp, lp)
+            } else {
+                LRESULT(MA_NOACTIVATE as isize)
+            }
+        }
         WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wp, LPARAM(-1)),
         WM_NCPAINT => LRESULT(0),
         WM_STYLECHANGING if lp.0 != 0 => {
@@ -302,7 +327,8 @@ unsafe extern "system" fn pet_subclass_proc(
             if wp.0 as i32 == GWL_STYLE.0 {
                 ss.styleNew = sanitize_pet_style(ss.styleNew);
             } else if wp.0 as i32 == GWL_EXSTYLE.0 {
-                ss.styleNew = sanitize_pet_ex_style(ss.styleNew);
+                ss.styleNew =
+                    sanitize_pet_ex_style(ss.styleNew, is_pet_activate_allowed(hwnd.0 as isize));
             }
             LRESULT(0)
         }
@@ -313,6 +339,26 @@ unsafe extern "system" fn pet_subclass_proc(
         }
         _ => DefSubclassProc(hwnd, msg, wp, lp),
     }
+}
+
+/// Temporarily allow or disallow Win32 keyboard activation for a single frameless pet window
+/// (used by `pet-menu` while text inputs are focused; never affects the main floating pet window).
+pub fn set_pet_window_input_focus(hwnd_raw: isize, active: bool) -> Result<(), PlatformError> {
+    let hwnd = to_hwnd(hwnd_raw)?;
+    if let Ok(mut set) = allow_pet_activate_hwnds().lock() {
+        if active {
+            set.insert(hwnd_raw);
+        } else {
+            set.remove(&hwnd_raw);
+        }
+    }
+    unsafe {
+        enforce_pet_styles_raw(hwnd);
+        if active {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+    Ok(())
 }
 
 pub fn window_dpi(hwnd_raw: isize) -> u32 {
@@ -440,18 +486,27 @@ pub fn set_pet_logical_size_noactivate(
     hwnd_raw: isize,
     logical_size: i32,
 ) -> Result<(), PlatformError> {
+    set_pet_logical_rect_noactivate(hwnd_raw, logical_size, logical_size)
+}
+
+pub fn set_pet_logical_rect_noactivate(
+    hwnd_raw: isize,
+    logical_w: i32,
+    logical_h: i32,
+) -> Result<(), PlatformError> {
     let hwnd = to_hwnd(hwnd_raw)?;
     let dpi = window_dpi(hwnd_raw);
     let scale = (dpi as f64) / 96.0;
-    let phys = ((logical_size.max(120) as f64) * scale).round() as i32;
+    let phys_w = ((logical_w.max(120) as f64) * scale).round() as i32;
+    let phys_h = ((logical_h.max(120) as f64) * scale).round() as i32;
     unsafe {
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
             0,
             0,
-            phys,
-            phys,
+            phys_w,
+            phys_h,
             SWP_NOMOVE | SWP_NOACTIVATE,
         )?;
         let _ = SetWindowRgn(hwnd, HRGN::default(), true);

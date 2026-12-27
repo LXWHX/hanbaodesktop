@@ -30,6 +30,7 @@ export interface PetMenuExtension {
   updateGamePanel?(container: HTMLElement): boolean;
   onMenuClosed?(): void;
   buildExtraRadialNodes(): PetMenuRadialNode[];
+  filterBaseRadialNodes?(baseNodes: PetMenuRadialNode[]): PetMenuRadialNode[];
   getRadialStateKey(): unknown[];
   onBasePaletteSelected(palette: PaletteId): void;
   getEquippedPaletteOverride(): string | null;

@@ -1,6 +1,6 @@
 [package]
 name = "hanbao-desktop"
-version = "1.1.2"
+version = "1.1.3"
 edition = "2021"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 
@@ -24,6 +24,7 @@ hanbao-storage = { path = "../../../crates/hanbao-storage" }
 base64.workspace = true
 png.workspace = true
 raw-window-handle = "0.6"
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }

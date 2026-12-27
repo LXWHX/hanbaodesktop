@@ -1,6 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ensureExtraPalettesRegistered } from "@hanbao-pro/pet-renderer";
+import {
+  ensureExtraPalettesRegistered,
+  mountIslandSocialBar,
+} from "@hanbao-pro/island-entry";
 import { aiAccentColor, aiProviderIcon, getAiProviderMeta } from "../shared/ai-icons";
 import { paletteFallbackColor, resolveDeviceThemeColor } from "../shared/battery-theme";
 import { playGentleChime } from "../shared/chime";
@@ -50,6 +53,7 @@ ensureExtraPalettesRegistered();
 const shell = document.getElementById("shell") as HTMLElement;
 let equippedGamePalette: string | null = null;
 let latestGameSnap: PetGameSnapshot | null = null;
+let socialBarActive = false;
 function escResHtml(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
@@ -58,7 +62,7 @@ function escResHtml(raw: string): string {
     .replace(/"/g, "&quot;");
 }
 function renderResonanceBar() {
-  if (!resonanceBarEl) return;
+  if (!resonanceBarEl || socialBarActive) return;
   const partners = latestGameSnap?.resonance_partners;
   if (!partners || partners.length === 0) {
     resonanceBarEl.style.display = "none";
@@ -6381,6 +6385,14 @@ const CANVAS_OPEN = { w: 800, h: 482 };
 const RESONANCE_BAR_H = 44;
 
 function hasResonanceBar(): boolean {
+  if (
+    socialBarActive &&
+    resonanceBarEl &&
+    resonanceBarEl.style.display !== "none" &&
+    resonanceBarEl.childElementCount > 0
+  ) {
+    return true;
+  }
   return Boolean(latestGameSnap?.resonance_partners?.length);
 }
 const MODULE_PANEL_HEIGHTS: Record<string, number> = {
@@ -8183,6 +8195,7 @@ async function main() {
     has_pro_pet: false,
     has_pet_game: false,
     has_wardrobe: false,
+    has_social: false,
   }));
   autoAvoiding = Boolean(state.auto_avoiding);
   capsLockOn = Boolean(state.caps_lock_on);
@@ -8190,6 +8203,10 @@ async function main() {
   const rawLastPage = state.last_island_page || localStorage.getItem(LS_LAST_PAGE_MODULE) || null;
   activePageModuleId = rawLastPage === "input-status" ? null : rawLastPage;
   lastSavedPageModuleId = state.last_island_page ?? null;
+  if (caps.has_social && resonanceBarEl) {
+    socialBarActive = true;
+    mountIslandSocialBar(resonanceBarEl, () => syncOpenPanelSize());
+  }
   if (caps.has_pet_game) {
     const snap = await invoke<PetGameSnapshot>("plugin:hanbao-pro|pet_game_get_state").catch(
       () => null

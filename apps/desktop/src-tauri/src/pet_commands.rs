@@ -2,7 +2,7 @@ use crate::state::AppState;
 use hanbao_core::{AppEvent, PetIslandMode};
 use hanbao_platform::{
     clear_pet_region, configure_pet_window, move_pet_window_noactivate,
-    set_pet_topmost_noactivate, show_pet_window_noactivate,
+    set_pet_topmost_noactivate, set_pet_window_input_focus, show_pet_window_noactivate,
 };
 use std::sync::Arc;
 use tauri::{AppHandle, State, WebviewWindow};
@@ -187,13 +187,29 @@ pub fn close_pet_menu(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result
 }
 
 #[tauri::command]
-pub fn resize_pet_menu(
+pub async fn resize_pet_menu(
     width: f64,
     height: f64,
     pinned: bool,
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    state.resize_pet_menu(width, height, pinned);
+    let state_c = state.inner().clone();
+    let _ = app.run_on_main_thread(move || {
+        state_c.resize_pet_menu(width, height, pinned);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_pet_menu_input_active(
+    active: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let hwnd = state.pet_menu_hwnd.lock().map(|h| *h).unwrap_or(0);
+    if hwnd != 0 {
+        let _ = set_pet_window_input_focus(hwnd, active);
+    }
     Ok(())
 }
 

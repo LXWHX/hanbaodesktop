@@ -17,6 +17,7 @@
     "paths": {
       "@hanbao-pro/pet-renderer": ["./src/pet/basic-renderer.ts"],
       "@hanbao-pro/pet-menu-ext": ["./src/pet-menu/noop-extension.ts"],
+      "@hanbao-pro/island-entry": ["./src/island/noop-island-entry.ts"],
       "@hanbao-shared/*": ["./src/shared/*"]
     }
   },

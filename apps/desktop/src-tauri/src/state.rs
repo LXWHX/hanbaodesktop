@@ -18,8 +18,10 @@ use hanbao_platform::{
     is_point_in_minimal_island_bar_ex, is_primary_mouse_down, is_vk_down, monitor_rect_at_point,
     move_pet_window_noactivate, move_pet_window_physical_noactivate, passthrough_key_vk,
     position_taskbar_widget_left_of_chevron, rects_overlap, set_island_click_through,
-    set_island_input_focus, set_pet_click_through, set_pet_logical_size_noactivate,
-    set_pet_orbit_hit_test_config, set_pet_topmost_noactivate, set_window_exclude_from_capture,
+    set_island_input_focus, set_pet_click_through, set_pet_logical_rect_noactivate,
+    set_pet_logical_size_noactivate,
+    set_pet_orbit_hit_test_config, set_pet_topmost_noactivate, set_pet_window_input_focus,
+    set_window_exclude_from_capture,
     set_window_physical_bounds_noactivate, show_island_window_noactivate,
     show_pet_window_noactivate, sync_island_webview_size, window_dpi, ForegroundHookHandle,
     GlobalHotkeyHandle, MonitorWorkArea, OrbitHitTestConfig, CAPSULE_HORIZ_H,
@@ -197,6 +199,7 @@ pub struct AppState {
     pub fullscreen_hidden: AtomicBool,
     pub pet_auto_hidden: AtomicBool,
     pub passthrough_active: AtomicBool,
+    pub pet_custom_rect_active: AtomicBool,
     pub oled_shift_px: Mutex<(i32, i32)>,
     pub tray_items: Mutex<Option<TrayCheckItems>>,
     pub update_status: Mutex<UpdateStatusDto>,
@@ -294,6 +297,7 @@ impl AppState {
             fullscreen_hidden: AtomicBool::new(false),
             pet_auto_hidden: AtomicBool::new(false),
             passthrough_active: AtomicBool::new(false),
+            pet_custom_rect_active: AtomicBool::new(false),
             oled_shift_px: Mutex::new((0, 0)),
             tray_items: Mutex::new(None),
             update_status: Mutex::new(UpdateStatusDto::default()),
@@ -457,6 +461,29 @@ impl AppState {
         } else {
             set_pet_orbit_hit_test_config(hwnd, None);
         }
+    }
+
+    pub fn set_pet_window_custom_rect(&self, width: i32, height: i32) {
+        let hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if hwnd == 0 {
+            return;
+        }
+        self.pet_custom_rect_active.store(true, Ordering::SeqCst);
+        set_pet_orbit_hit_test_config(hwnd, None);
+        let _ = set_pet_logical_rect_noactivate(hwnd, width, height);
+    }
+
+    pub fn restore_pet_window_default_size(&self) {
+        if !self.pet_custom_rect_active.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if hwnd == 0 {
+            return;
+        }
+        let size = self.pet_window_logical_size();
+        self.apply_orbit_hit_test_config(hwnd);
+        let _ = set_pet_logical_size_noactivate(hwnd, size);
     }
 
     pub fn capsule_vis_dims(&self) -> (f64, f64) {
@@ -1458,6 +1485,7 @@ impl AppState {
             (mw, mh, mx, my, sector.to_string())
         };
 
+        let _ = set_pet_window_input_focus(menu_hwnd, false);
         let _ = set_window_physical_bounds_noactivate(menu_hwnd, mx, my, mw, mh);
         let _ = show_pet_window_noactivate(menu_hwnd);
         if let Some(win) = app.get_webview_window("pet-menu") {
@@ -1558,6 +1586,7 @@ impl AppState {
         }
         let menu_hwnd = self.pet_menu_hwnd.lock().map(|h| *h).unwrap_or(0);
         if menu_hwnd != 0 {
+            let _ = set_pet_window_input_focus(menu_hwnd, false);
             let _ = hide_window_raw(menu_hwnd);
         }
         if let Some(win) = app.get_webview_window("pet-menu") {

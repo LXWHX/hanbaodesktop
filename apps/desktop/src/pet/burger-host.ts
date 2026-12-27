@@ -1201,7 +1201,6 @@ async function main() {
     ) {
       return;
     }
-    markActive();
     bot.triggerAmbientFx?.(currentMood);
   }
 

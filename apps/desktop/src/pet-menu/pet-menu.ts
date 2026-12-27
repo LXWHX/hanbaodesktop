@@ -206,15 +206,9 @@ function buildRadialNodes(): RadialNodeDef[] {
     },
   ];
 
+  const baseNodes = ext.filterBaseRadialNodes ? ext.filterBaseRadialNodes(nodes) : nodes;
   const extra = ext.buildExtraRadialNodes();
-  if (extra.length > 0) {
-    nodes.unshift(extra[0]);
-    for (let i = 1; i < extra.length; i += 1) {
-      nodes.push(extra[i]);
-    }
-  }
-
-  return nodes;
+  return extra.length > 0 ? [...extra, ...baseNodes] : baseNodes;
 }
 
 function renderRadial(animateEntrance = false, animateDrawer = false) {
@@ -609,6 +603,7 @@ function handleEvent(ev: AppEvent) {
     case "pet_menu_state_changed":
       if (ev.payload.open) {
         menuOpen = true;
+        document.body.classList.remove("is-menu-hidden");
         menuMode =
           ev.payload.mode === "game"
             ? "game"
@@ -641,6 +636,7 @@ function handleEvent(ev: AppEvent) {
         }
       } else {
         menuOpen = false;
+        document.body.classList.add("is-menu-hidden");
         panelPinned = false;
         activeDrawer = null;
         ext.onMenuClosed?.();
@@ -680,20 +676,73 @@ function handleEvent(ev: AppEvent) {
         render(false, false);
       }
       break;
+    case "update_status_changed":
+      state.update = ev.payload;
+      if (menuOpen) render(false, false);
+      break;
     default:
       break;
   }
 }
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+    return true;
+  }
+  if (target instanceof HTMLInputElement) {
+    const t = target.type.toLowerCase();
+    return t !== "range" && t !== "checkbox" && t !== "radio" && t !== "button" && t !== "submit" && t !== "color";
+  }
+  return target.isContentEditable;
+}
+
+function hasActiveTextInput(): boolean {
+  return isEditableElement(document.activeElement);
+}
+
 async function main() {
   subscribeUiTheme(() => {});
 
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (isEditableElement(e.target)) {
+        void invoke("set_pet_menu_input_active", { active: true }).catch(() => {});
+      }
+    },
+    true
+  );
+  document.addEventListener("focusin", (e) => {
+    if (isEditableElement(e.target)) {
+      void invoke("set_pet_menu_input_active", { active: true }).catch(() => {});
+    }
+  });
+  document.addEventListener("focusout", () => {
+    window.setTimeout(() => {
+      if (!hasActiveTextInput()) {
+        void invoke("set_pet_menu_input_active", { active: false }).catch(() => {});
+      }
+    }, 0);
+  });
+
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (hasActiveTextInput()) {
+        (document.activeElement as HTMLElement | null)?.blur();
+        return;
+      }
+      if (document.querySelector(".hb-dlg-backdrop, .gm-reveal-overlay, .hb-tuner-backdrop, .hb-bdg-backdrop, .hb-npc-modal-backdrop, .soc-modal-backdrop, .ws-ch-modal-backdrop, .hb-chroma-showcase-backdrop, .hb-spot-root:not(.is-hidden)")) {
+        return;
+      }
       void invoke("close_pet_menu");
     }
   });
-  window.addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("contextmenu", (e) => {
+    if (!isEditableElement(e.target)) {
+      e.preventDefault();
+    }
+  });
 
   const pendingEvents: AppEvent[] = [];
   const channel = new Channel<AppEvent>();
@@ -712,6 +761,13 @@ async function main() {
     has_wardrobe: false,
   }));
   if (caps.has_pet_game) {
+    try {
+      if (!localStorage.getItem(LS_CONTEXT_TAB)) {
+        contextTab = "game";
+      }
+    } catch {
+      contextTab = "game";
+    }
     await ext.init({
       getAppSnapshot: () => state,
       requestRender: (animateEntrance = false, animateDrawer = false) => {

@@ -706,7 +706,7 @@
       el.contactShadow.setAttribute("cy", f1(lerp(658 + (P.oy - OY0), ccy, P.pE)));
       el.contactShadow.setAttribute("rx", f1(lerp(298, 326, P.pE) * S * qx));
       el.contactShadow.setAttribute("ry", f1(lerp(18, 326, P.pE) * S * (P.pE < 0.02 ? qh : 1)));
-      el.contactShadow.setAttribute("opacity", f3(0.17 * (1 - (P.isMinimalDot ? 1 : 0.4) * P.det)));
+      el.contactShadow.setAttribute("opacity", f3(0.17 * (1 - smoothstep(seg(P.pE, 0.25, 0.75)))));
 
       el.bunBottomShade.setAttribute("cx", f1(cx));
       el.bunBottomShade.setAttribute("cy", f1(D.maxY + 0.16 * hgt));
@@ -743,7 +743,7 @@
       el.floatShadow.setAttribute("cy", f1(cy + 0.07 * w));
       el.floatShadow.setAttribute("rx", f1(0.52 * w));
       el.floatShadow.setAttribute("ry", f1(0.52 * w));
-      el.floatShadow.setAttribute("opacity", P.isMinimalDot ? "0" : f3(0.22 * smoothstep(seg(P.pE, 0.55, 1))));
+      el.floatShadow.setAttribute("opacity", "0");
 
       /* face decals + Grok eye group matrix on the dome surface */
       const F = faceFrame(P.phi);

@@ -99,6 +99,22 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
         init_auto_avoid,
         None::<&str>,
     )?;
+    let (init_ov_enabled, init_ov_locked) = state.lyrics_overlay_flags();
+    let tray_lyrics_overlay = CheckMenuItem::with_id(
+        app,
+        "tray_lyrics_overlay",
+        "桌面歌词浮窗",
+        true,
+        init_ov_enabled,
+        None::<&str>,
+    )?;
+    let tray_lyrics_unlock = MenuItem::with_id(
+        app,
+        "tray_lyrics_unlock",
+        "解锁桌面歌词穿透",
+        init_ov_enabled && init_ov_locked,
+        None::<&str>,
+    )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let open_settings = MenuItem::with_id(app, "open_settings", "设置", true, None::<&str>)?;
     let open_about = MenuItem::with_id(app, "open_about", "关于", true, None::<&str>)?;
@@ -111,6 +127,8 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             minimal_capsule: tray_minimal_capsule.clone(),
             hover_open_module: tray_hover_open_module.clone(),
             auto_avoid: tray_auto_avoid.clone(),
+            lyrics_overlay: tray_lyrics_overlay.clone(),
+            lyrics_unlock: tray_lyrics_unlock.clone(),
         });
     }
 
@@ -121,6 +139,8 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             &tray_minimal_capsule,
             &tray_hover_open_module,
             &tray_auto_avoid,
+            &tray_lyrics_overlay,
+            &tray_lyrics_unlock,
             &sep1,
             &open_settings,
             &open_about,
@@ -213,6 +233,19 @@ pub fn setup_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                         .bus
                         .broadcast(AppEvent::ConfigUpdated { config: cfg });
                 }
+            }
+            "tray_lyrics_overlay" => {
+                let (cur_enabled, _) = state_menu.lyrics_overlay_flags();
+                state_menu.set_media_smtc_settings_patch(
+                    app,
+                    serde_json::json!({ "overlay_enabled": !cur_enabled }),
+                );
+            }
+            "tray_lyrics_unlock" => {
+                state_menu.set_media_smtc_settings_patch(
+                    app,
+                    serde_json::json!({ "overlay_locked": false }),
+                );
             }
             "open_settings" => {
                 state_menu.open_onboarding_window_at(app, None, Some("general".to_string()));

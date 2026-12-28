@@ -1009,3 +1009,62 @@ export interface PetGameToast {
   title: string;
   detail: string;
 }
+
+export type MediaTimelineMode = "smtc_synced" | "local_fallback" | "static";
+
+export type CapsuleLyricsMode = "compact" | "wide" | "stacked";
+
+export interface LyricLineDto {
+  time_secs: number;
+  text: string;
+  trans?: string | null;
+  roma?: string | null;
+}
+
+export interface LyricCandidateDto {
+  provider: string;
+  provider_track_id: string;
+  title: string;
+  artist: string;
+  duration_secs?: number | null;
+  has_trans: boolean;
+  has_roma: boolean;
+  score: number;
+}
+
+export interface MediaSmtcPayload {
+  has_session: boolean;
+  track_key: string;
+  title: string;
+  artist: string;
+  album: string;
+  source_app: string;
+  playback_status: "playing" | "paused" | "stopped" | string;
+  is_music: boolean;
+  is_ad_or_podcast: boolean;
+  cover_data_url?: string | null;
+  position_secs: number;
+  duration_secs: number;
+  position_updated_at_ms: number;
+  timeline_mode: MediaTimelineMode;
+  offset_ms: number;
+  lyrics_status: "idle" | "loading" | "synced" | "plain" | "not_found" | "skipped" | string;
+  lyrics_provider?: string | null;
+  trans_source?: string | null;
+  roma_source?: string | null;
+  has_trans: boolean;
+  has_roma: boolean;
+  lines: LyricLineDto[];
+  candidates: LyricCandidateDto[];
+  show_trans: boolean;
+  show_roma: boolean;
+  capsule_lyrics_mode: CapsuleLyricsMode | string;
+  capsule_lyrics_enabled?: boolean;
+  hide_lyrics_when_paused?: boolean;
+  overlay_enabled: boolean;
+  overlay_locked: boolean;
+  overlay_font_size: number;
+  overlay_opacity: number;
+  overlay_max_lines: number;
+  updated_at_ms: number;
+}

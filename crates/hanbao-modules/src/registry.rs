@@ -150,6 +150,20 @@ impl ModuleContext {
         }
     }
 
+    pub fn set_media_state(&self, playing: bool, is_music: bool) {
+        let transition = self
+            .coordinator
+            .lock()
+            .ok()
+            .and_then(|mut m| m.set_media_state(playing, is_music));
+        if let Some(mood) = transition {
+            self.sink.emit(AppEvent::PetMoodChanged {
+                mood,
+                transient: None,
+            });
+        }
+    }
+
     pub fn set_agent_mood(&self, mood: Option<&str>) {
         let transition = self
             .coordinator
@@ -407,6 +421,7 @@ impl ModuleRegistry {
             }
             "wireless-battery" => self.ctx.set_low_battery_mood(false),
             "ai-agent-hud" => self.ctx.set_agent_mood(None),
+            "media-smtc" => self.ctx.set_media_state(false, false),
             _ => {}
         }
 

@@ -24,7 +24,7 @@ pub fn normalize_passthrough_key(raw: &str) -> String {
         .to_string()
 }
 
-pub const ALLOWED_ORBIT_TUNNEL_MODULES: [&str; 9] = [
+pub const ALLOWED_ORBIT_TUNNEL_MODULES: [&str; 10] = [
     "clock",
     "pomodoro-focus",
     "sysinfo",
@@ -34,9 +34,10 @@ pub const ALLOWED_ORBIT_TUNNEL_MODULES: [&str; 9] = [
     "health-sedentary",
     "clipboard-shelf",
     "ai-quota",
+    "media-smtc",
 ];
 
-pub const ALLOWED_ORBIT_RING_MODULES: [&str; 8] = [
+pub const ALLOWED_ORBIT_RING_MODULES: [&str; 9] = [
     "sysinfo",
     "wireless-battery",
     "weather",
@@ -45,6 +46,7 @@ pub const ALLOWED_ORBIT_RING_MODULES: [&str; 8] = [
     "pomodoro-focus",
     "clipboard-shelf",
     "ai-quota",
+    "media-smtc",
 ];
 
 pub const ALLOWED_PERF_METRICS: [&str; 9] = [
@@ -454,6 +456,7 @@ fn default_page_order() -> Vec<String> {
         "ai-quota".to_string(),
         "live-pay".to_string(),
         "word-cards".to_string(),
+        "media-smtc".to_string(),
     ]
 }
 
@@ -686,6 +689,20 @@ pub struct AppRuntimeState {
     pub dock_monitor_anchor: Option<(i32, i32)>,
     #[serde(default)]
     pub last_island_page: Option<String>,
+    #[serde(default)]
+    pub lyrics_overlay_anchor: Option<(i32, i32)>,
+    #[serde(default = "default_lyrics_ratio_x")]
+    pub lyrics_overlay_ratio_x: f64,
+    #[serde(default = "default_lyrics_ratio_y")]
+    pub lyrics_overlay_ratio_y: f64,
+}
+
+fn default_lyrics_ratio_x() -> f64 {
+    0.5
+}
+
+fn default_lyrics_ratio_y() -> f64 {
+    0.88
 }
 
 impl Default for AppRuntimeState {
@@ -701,6 +718,9 @@ impl Default for AppRuntimeState {
             dock_ratio: 0.5,
             dock_monitor_anchor: None,
             last_island_page: None,
+            lyrics_overlay_anchor: None,
+            lyrics_overlay_ratio_x: default_lyrics_ratio_x(),
+            lyrics_overlay_ratio_y: default_lyrics_ratio_y(),
         }
     }
 }

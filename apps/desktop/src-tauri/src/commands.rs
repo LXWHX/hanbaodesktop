@@ -105,6 +105,7 @@ pub fn toggle_island(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<
 pub async fn set_module_enabled(
     module_id: String,
     enabled: bool,
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     {
@@ -122,6 +123,9 @@ pub async fn set_module_enabled(
     state.persist_config();
     if module_id == "wireless-battery" {
         state.sync_taskbar_battery_window();
+    } else if module_id == "media-smtc" {
+        state.sync_lyrics_overlay_window(&app);
+        state.sync_tray_checks();
     }
     Ok(())
 }
@@ -721,6 +725,7 @@ pub fn set_dock_position(
 pub async fn set_module_settings(
     module_id: String,
     settings: serde_json::Value,
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let snapshot_cfg = {
@@ -729,9 +734,11 @@ pub async fn set_module_settings(
             .lock()
             .map_err(|_| "registry lock poisoned".to_string())?;
         let was_running = reg.is_running(&module_id);
-        reg.update_settings(&module_id, settings)
+        reg.update_settings(&module_id, settings.clone())
             .map_err(|e| e.to_string())?;
-        if was_running {
+        if module_id == "media-smtc" {
+            state.media_smtc_mod.apply_settings(&settings);
+        } else if was_running {
             let _ = reg.disable(&module_id);
             let _ = reg.enable(&module_id);
         }
@@ -744,6 +751,9 @@ pub async fn set_module_settings(
         }
     };
     state.persist_config();
+    if module_id == "media-smtc" {
+        state.sync_lyrics_overlay_window(&app);
+    }
     state.sync_tray_checks();
     if let Some(cfg) = snapshot_cfg {
         state.bus.broadcast(AppEvent::ConfigUpdated { config: cfg });
@@ -852,9 +862,10 @@ pub fn open_battery_island(app: AppHandle, state: State<'_, Arc<AppState>>) -> R
 pub fn resize_island_capsule(
     horiz_vis_w: f64,
     vert_vis_h: f64,
+    horiz_vis_h: Option<f64>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    state.set_capsule_vis_dims(horiz_vis_w, vert_vis_h);
+    state.set_capsule_vis_dims(horiz_vis_w, vert_vis_h, horiz_vis_h);
     Ok(())
 }
 
@@ -1217,6 +1228,103 @@ pub fn download_and_install_update(
     tauri::async_runtime::spawn(async move {
         crate::updater::download_and_install_update(app, st).await;
     });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn media_control(
+    action: String,
+    value: Option<f64>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.media_smtc_mod.control(action, value);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn media_lyrics_set_offset(
+    track_key: String,
+    offset_ms: i32,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.media_smtc_mod.set_offset(track_key, offset_ms);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn media_lyrics_search(
+    query: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<hanbao_core::LyricCandidateDto>, String> {
+    Ok(state.media_smtc_mod.search_lyrics(query).await)
+}
+
+#[tauri::command]
+pub fn media_lyrics_select_candidate(
+    track_key: String,
+    provider: String,
+    provider_track_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state
+        .media_smtc_mod
+        .select_candidate(track_key, provider, provider_track_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn media_lyrics_refresh(
+    force: Option<bool>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.media_smtc_mod.refresh(force.unwrap_or(false));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn media_lyrics_translate_current(
+    track_key: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.media_smtc_mod.translate_current(track_key);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn media_clear_lyrics_cache(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.media_smtc_mod.clear_cache();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn lyrics_overlay_set_visible(
+    visible: bool,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.set_media_smtc_settings_patch(&app, serde_json::json!({ "overlay_enabled": visible }));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn lyrics_overlay_set_locked(
+    locked: bool,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.set_media_smtc_settings_patch(&app, serde_json::json!({ "overlay_locked": locked }));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn lyrics_overlay_begin_drag(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.inner().clone().begin_lyrics_overlay_drag();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn lyrics_overlay_reset_position(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.reset_lyrics_overlay_position();
     Ok(())
 }
 

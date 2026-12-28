@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hanbao Lyrics Overlay</title>
+    <link rel="stylesheet" href="./lyrics.css" />
+  </head>
+  <body>
+    <div id="lyrics-root" class="lyrics-root is-empty">
+      <div id="lyrics-toolbar" class="lyrics-toolbar" aria-label="歌词控制栏">
+        <button id="btn-drag" class="lt-btn lt-drag" title="拖动位置" type="button"></button>
+        <button id="btn-prev" class="lt-btn" title="上一首" type="button"></button>
+        <button id="btn-toggle" class="lt-btn" title="播放 / 暂停" type="button"></button>
+        <button id="btn-next" class="lt-btn" title="下一首" type="button"></button>
+        <span class="lt-sep"></span>
+        <button id="btn-offset-minus" class="lt-btn lt-text" title="歌词提前 0.5s" type="button">-0.5s</button>
+        <button id="btn-offset-plus" class="lt-btn lt-text" title="歌词延后 0.5s" type="button">+0.5s</button>
+        <span class="lt-sep"></span>
+        <button id="btn-font-minus" class="lt-btn lt-text" title="减小字号" type="button">A-</button>
+        <button id="btn-font-plus" class="lt-btn lt-text" title="增大字号" type="button">A+</button>
+        <button id="btn-lock" class="lt-btn" title="锁定鼠标穿透（可从灵动岛或托盘解锁）" type="button"></button>
+        <button id="btn-close" class="lt-btn lt-close" title="关闭桌面歌词" type="button"></button>
+      </div>
+      <div id="lyrics-lines" class="lyrics-lines">
+        <div id="line-roma" class="lyric-roma"></div>
+        <div id="line-main" class="lyric-main"></div>
+        <div id="line-trans" class="lyric-trans"></div>
+      </div>
+    </div>
+    <script type="module" src="./lyrics.ts"></script>
+  </body>
+</html>

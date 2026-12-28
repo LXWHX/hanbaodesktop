@@ -39,9 +39,11 @@ type FnPrepareV2 = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut 
 type FnStep = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnFinalize = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnBindInt64 = unsafe extern "C" fn(*mut c_void, c_int, i64) -> c_int;
+type FnBindDouble = unsafe extern "C" fn(*mut c_void, c_int, f64) -> c_int;
 type FnBindText = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int, isize) -> c_int;
 type FnBindNull = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type FnColumnInt64 = unsafe extern "C" fn(*mut c_void, c_int) -> i64;
+type FnColumnDouble = unsafe extern "C" fn(*mut c_void, c_int) -> f64;
 type FnColumnText = unsafe extern "C" fn(*mut c_void, c_int) -> *const u8;
 type FnColumnBlob = unsafe extern "C" fn(*mut c_void, c_int) -> *const u8;
 type FnColumnBytes = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
@@ -58,9 +60,11 @@ struct SqliteApi {
     step: FnStep,
     finalize: FnFinalize,
     bind_int64: FnBindInt64,
+    bind_double: FnBindDouble,
     bind_text: FnBindText,
     bind_null: FnBindNull,
     column_int64: FnColumnInt64,
+    column_double: FnColumnDouble,
     column_text: FnColumnText,
     column_blob: FnColumnBlob,
     column_bytes: FnColumnBytes,
@@ -94,9 +98,11 @@ fn api() -> Result<&'static SqliteApi, SqliteError> {
             step: load_sym(module, b"sqlite3_step\0")?,
             finalize: load_sym(module, b"sqlite3_finalize\0")?,
             bind_int64: load_sym(module, b"sqlite3_bind_int64\0")?,
+            bind_double: load_sym(module, b"sqlite3_bind_double\0")?,
             bind_text: load_sym(module, b"sqlite3_bind_text\0")?,
             bind_null: load_sym(module, b"sqlite3_bind_null\0")?,
             column_int64: load_sym(module, b"sqlite3_column_int64\0")?,
+            column_double: load_sym(module, b"sqlite3_column_double\0")?,
             column_text: load_sym(module, b"sqlite3_column_text\0")?,
             column_blob: load_sym(module, b"sqlite3_column_blob\0")?,
             column_bytes: load_sym(module, b"sqlite3_column_bytes\0")?,
@@ -241,6 +247,14 @@ impl<'a> Stmt<'a> {
         Ok(())
     }
 
+    fn bind_f64(&self, idx: c_int, val: f64) -> Result<(), SqliteError> {
+        let rc = unsafe { (self.conn.api.bind_double)(self.raw, idx, val) };
+        if rc != SQLITE_OK {
+            return Err(self.conn.err(rc));
+        }
+        Ok(())
+    }
+
     fn bind_opt_str(&self, idx: c_int, val: Option<&str>) -> Result<(), SqliteError> {
         let rc = match val {
             Some(s) => {
@@ -279,6 +293,10 @@ impl<'a> Stmt<'a> {
 
     fn col_i64(&self, col: c_int) -> i64 {
         unsafe { (self.conn.api.column_int64)(self.raw, col) }
+    }
+
+    fn col_f64(&self, col: c_int) -> f64 {
+        unsafe { (self.conn.api.column_double)(self.raw, col) }
     }
 
     fn col_opt_str(&self, col: c_int) -> Option<String> {
@@ -388,6 +406,25 @@ pub struct FocusSummary {
     pub total_completed: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LyricsCacheRecord {
+    pub track_key: String,
+    pub title: String,
+    pub artist: String,
+    pub duration_secs: f64,
+    pub provider: String,
+    pub provider_track_id: String,
+    pub raw_lrc: String,
+    pub trans_lrc: Option<String>,
+    pub roma_lrc: Option<String>,
+    pub trans_source: Option<String>,
+    pub roma_source: Option<String>,
+    pub offset_ms: i32,
+    pub manual_pinned: bool,
+    pub updated_at_ms: i64,
+    pub last_accessed_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct HistoryDb {
     path: PathBuf,
@@ -453,6 +490,26 @@ impl HistoryDb {
             );
             CREATE INDEX IF NOT EXISTS idx_focus_ended
                 ON focus_sessions(ended_at_ms DESC);
+
+            CREATE TABLE IF NOT EXISTS lyrics_cache (
+                track_key TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                duration_secs REAL NOT NULL DEFAULT 0,
+                provider TEXT NOT NULL,
+                provider_track_id TEXT NOT NULL DEFAULT '',
+                raw_lrc TEXT NOT NULL,
+                trans_lrc TEXT,
+                roma_lrc TEXT,
+                trans_source TEXT,
+                roma_source TEXT,
+                offset_ms INTEGER NOT NULL DEFAULT 0,
+                manual_pinned INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                last_accessed_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_lyrics_last_accessed
+                ON lyrics_cache(last_accessed_ms DESC);
             ",
         )?;
         // Safe migration for existing databases created before sort_order existed.
@@ -878,6 +935,140 @@ impl HistoryDb {
             total_completed,
         })
     }
+
+    pub fn get_lyrics_cache(
+        &self,
+        track_key: &str,
+        now_ms: i64,
+    ) -> Result<Option<LyricsCacheRecord>, SqliteError> {
+        let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
+        let stmt = conn.prepare(
+            "SELECT track_key, title, artist, duration_secs, provider, provider_track_id,
+                    raw_lrc, trans_lrc, roma_lrc, trans_source, roma_source,
+                    offset_ms, manual_pinned, updated_at_ms, last_accessed_ms
+             FROM lyrics_cache WHERE track_key = ?1",
+        )?;
+        stmt.bind_opt_str(1, Some(track_key))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        let rec = LyricsCacheRecord {
+            track_key: stmt.col_str(0),
+            title: stmt.col_str(1),
+            artist: stmt.col_str(2),
+            duration_secs: stmt.col_f64(3),
+            provider: stmt.col_str(4),
+            provider_track_id: stmt.col_str(5),
+            raw_lrc: stmt.col_str(6),
+            trans_lrc: stmt.col_opt_str(7),
+            roma_lrc: stmt.col_opt_str(8),
+            trans_source: stmt.col_opt_str(9),
+            roma_source: stmt.col_opt_str(10),
+            offset_ms: stmt.col_i64(11) as i32,
+            manual_pinned: stmt.col_i64(12) != 0,
+            updated_at_ms: stmt.col_i64(13),
+            last_accessed_ms: now_ms,
+        };
+        drop(stmt);
+        let touch = conn.prepare(
+            "UPDATE lyrics_cache SET last_accessed_ms = ?1 WHERE track_key = ?2",
+        )?;
+        touch.bind_i64(1, now_ms)?;
+        touch.bind_opt_str(2, Some(track_key))?;
+        let _ = touch.step()?;
+        Ok(Some(rec))
+    }
+
+    pub fn upsert_lyrics_cache(&self, rec: &LyricsCacheRecord) -> Result<(), SqliteError> {
+        let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
+        let stmt = conn.prepare(
+            "INSERT INTO lyrics_cache (
+                track_key, title, artist, duration_secs, provider, provider_track_id,
+                raw_lrc, trans_lrc, roma_lrc, trans_source, roma_source,
+                offset_ms, manual_pinned, updated_at_ms, last_accessed_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            ON CONFLICT(track_key) DO UPDATE SET
+                title = excluded.title,
+                artist = excluded.artist,
+                duration_secs = excluded.duration_secs,
+                provider = excluded.provider,
+                provider_track_id = excluded.provider_track_id,
+                raw_lrc = excluded.raw_lrc,
+                trans_lrc = excluded.trans_lrc,
+                roma_lrc = excluded.roma_lrc,
+                trans_source = excluded.trans_source,
+                roma_source = excluded.roma_source,
+                offset_ms = excluded.offset_ms,
+                manual_pinned = excluded.manual_pinned,
+                updated_at_ms = excluded.updated_at_ms,
+                last_accessed_ms = excluded.last_accessed_ms",
+        )?;
+        stmt.bind_opt_str(1, Some(&rec.track_key))?;
+        stmt.bind_opt_str(2, Some(&rec.title))?;
+        stmt.bind_opt_str(3, Some(&rec.artist))?;
+        stmt.bind_f64(4, rec.duration_secs)?;
+        stmt.bind_opt_str(5, Some(&rec.provider))?;
+        stmt.bind_opt_str(6, Some(&rec.provider_track_id))?;
+        stmt.bind_opt_str(7, Some(&rec.raw_lrc))?;
+        stmt.bind_opt_str(8, rec.trans_lrc.as_deref())?;
+        stmt.bind_opt_str(9, rec.roma_lrc.as_deref())?;
+        stmt.bind_opt_str(10, rec.trans_source.as_deref())?;
+        stmt.bind_opt_str(11, rec.roma_source.as_deref())?;
+        stmt.bind_i64(12, rec.offset_ms as i64)?;
+        stmt.bind_i64(13, if rec.manual_pinned { 1 } else { 0 })?;
+        stmt.bind_i64(14, rec.updated_at_ms)?;
+        stmt.bind_i64(15, rec.last_accessed_ms)?;
+        stmt.step()?;
+        Ok(())
+    }
+
+    pub fn update_lyrics_offset(
+        &self,
+        track_key: &str,
+        offset_ms: i32,
+        now_ms: i64,
+    ) -> Result<(), SqliteError> {
+        let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
+        let stmt = conn.prepare(
+            "UPDATE lyrics_cache SET offset_ms = ?1, updated_at_ms = ?2, last_accessed_ms = ?2 WHERE track_key = ?3",
+        )?;
+        stmt.bind_i64(1, offset_ms as i64)?;
+        stmt.bind_i64(2, now_ms)?;
+        stmt.bind_opt_str(3, Some(track_key))?;
+        stmt.step()?;
+        Ok(())
+    }
+
+    pub fn delete_lyrics_cache(&self, track_key: &str) -> Result<(), SqliteError> {
+        let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
+        let stmt = conn.prepare("DELETE FROM lyrics_cache WHERE track_key = ?1")?;
+        stmt.bind_opt_str(1, Some(track_key))?;
+        stmt.step()?;
+        Ok(())
+    }
+
+    pub fn clear_lyrics_cache(&self) -> Result<(), SqliteError> {
+        let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
+        conn.exec_batch("DELETE FROM lyrics_cache;")?;
+        Ok(())
+    }
+
+    pub fn prune_lyrics_cache(&self, max_unpinned: usize) -> Result<(), SqliteError> {
+        let conn = self.conn.lock().map_err(|_| SqliteError::Poisoned)?;
+        let stmt = conn.prepare(
+            "DELETE FROM lyrics_cache
+             WHERE manual_pinned = 0
+               AND track_key NOT IN (
+                   SELECT track_key FROM lyrics_cache
+                   WHERE manual_pinned = 0
+                   ORDER BY last_accessed_ms DESC
+                   LIMIT ?1
+               )",
+        )?;
+        stmt.bind_i64(1, max_unpinned as i64)?;
+        stmt.step()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -959,6 +1150,58 @@ mod tests {
         let summary = db.get_focus_summary(0).unwrap();
         assert_eq!(summary.completed_today, 1);
         assert_eq!(summary.focus_minutes_today, 25);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lyrics_cache_crud_offset_and_prune() {
+        let (dir, db) = temp_db("lyrics_cache");
+        let rec1 = LyricsCacheRecord {
+            track_key: "t1".to_string(),
+            title: "Nobody Knows".to_string(),
+            artist: "milet".to_string(),
+            duration_secs: 215.4,
+            provider: "netease".to_string(),
+            provider_track_id: "123".to_string(),
+            raw_lrc: "[00:01.00]hello".to_string(),
+            trans_lrc: Some("[00:01.00]你好".to_string()),
+            roma_lrc: Some("[00:01.00]haro".to_string()),
+            trans_source: Some("provider".to_string()),
+            roma_source: Some("provider".to_string()),
+            offset_ms: 0,
+            manual_pinned: false,
+            updated_at_ms: 1000,
+            last_accessed_ms: 1000,
+        };
+        let mut rec2 = rec1.clone();
+        rec2.track_key = "t2".to_string();
+        rec2.last_accessed_ms = 2000;
+        let mut rec3 = rec1.clone();
+        rec3.track_key = "t3".to_string();
+        rec3.manual_pinned = true;
+        rec3.last_accessed_ms = 500;
+
+        db.upsert_lyrics_cache(&rec1).unwrap();
+        db.upsert_lyrics_cache(&rec2).unwrap();
+        db.upsert_lyrics_cache(&rec3).unwrap();
+
+        db.update_lyrics_offset("t1", -500, 3000).unwrap();
+        let got = db.get_lyrics_cache("t1", 3100).unwrap().unwrap();
+        assert_eq!(got.offset_ms, -500);
+        assert_eq!(got.trans_lrc.as_deref(), Some("[00:01.00]你好"));
+
+        db.prune_lyrics_cache(1).unwrap();
+        assert!(db.get_lyrics_cache("t1", 4000).unwrap().is_some()); // newest unpinned
+        assert!(db.get_lyrics_cache("t2", 4000).unwrap().is_none()); // pruned
+        assert!(db.get_lyrics_cache("t3", 4000).unwrap().is_some()); // pinned kept
+
+        db.delete_lyrics_cache("t1").unwrap();
+        assert!(db.get_lyrics_cache("t1", 4000).unwrap().is_none());
+
+        db.clear_lyrics_cache().unwrap();
+        assert!(db.get_lyrics_cache("t3", 4000).unwrap().is_none());
 
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

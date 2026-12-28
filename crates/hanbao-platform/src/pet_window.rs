@@ -31,6 +31,7 @@ const PET_SUBCLASS_ID: usize = 0x4842_5045; // "HBPE"
 pub const CAPSULE_PAD_ALONG: f64 = 36.0;
 pub const CAPSULE_HORIZ_W: f64 = 320.0;
 pub const CAPSULE_HORIZ_H: f64 = 52.0;
+pub const CAPSULE_HORIZ_MAX_H: f64 = 136.0;
 pub const CAPSULE_HORIZ_MAX_VIS_W: f64 = 1080.0;
 pub const CAPSULE_VERT_W: f64 = 58.0;
 pub const CAPSULE_VERT_H: f64 = 204.0;
@@ -936,18 +937,39 @@ pub fn compute_docked_island_physical_rect_with_capsule(
     horiz_vis_w: f64,
     vert_vis_h: f64,
 ) -> (i32, i32, i32, i32) {
+    compute_docked_island_physical_rect_with_capsule_h(
+        work,
+        edge,
+        ratio,
+        open,
+        horiz_vis_w,
+        vert_vis_h,
+        CAPSULE_HORIZ_H,
+    )
+}
+
+pub fn compute_docked_island_physical_rect_with_capsule_h(
+    work: MonitorWorkArea,
+    edge: DockEdge,
+    ratio: f64,
+    open: bool,
+    horiz_vis_w: f64,
+    vert_vis_h: f64,
+    horiz_h: f64,
+) -> (i32, i32, i32, i32) {
     let scale = work.scale();
     let ww = work.logical_width();
     let wh = work.logical_height();
     let ratio = ratio.clamp(0.05, 0.95);
     let h_vis = horiz_vis_w.clamp(140.0, CAPSULE_HORIZ_MAX_VIS_W);
     let v_vis = vert_vis_h.clamp(128.0, CAPSULE_VERT_MAX_VIS_H);
+    let h_box = horiz_h.clamp(CAPSULE_HORIZ_H, CAPSULE_HORIZ_MAX_H);
 
     let (lw, lh) = if open {
         (ISLAND_OPEN_W.min(ww), ISLAND_OPEN_H.min(wh))
     } else {
         match edge {
-            DockEdge::Top | DockEdge::Bottom => ((h_vis + CAPSULE_PAD_ALONG).min(ww), CAPSULE_HORIZ_H),
+            DockEdge::Top | DockEdge::Bottom => ((h_vis + CAPSULE_PAD_ALONG).min(ww), h_box),
             DockEdge::Left | DockEdge::Right => (CAPSULE_VERT_W, (v_vis + CAPSULE_PAD_ALONG).min(wh)),
         }
     };
@@ -1015,6 +1037,26 @@ pub fn compute_capsule_in_open_offset_with_capsule(
     horiz_vis_w: f64,
     vert_vis_h: f64,
 ) -> (f64, f64) {
+    compute_capsule_in_open_offset_with_capsule_h(
+        work,
+        edge,
+        ratio,
+        horiz_vis_w,
+        vert_vis_h,
+        CAPSULE_HORIZ_H,
+    )
+}
+
+/// Height-aware variant of `compute_capsule_in_open_offset_with_capsule` so multi-row horizontal
+/// capsules (e.g., stacked/inner-screen lyrics) morph from their exact screen pixel position.
+pub fn compute_capsule_in_open_offset_with_capsule_h(
+    work: MonitorWorkArea,
+    edge: DockEdge,
+    ratio: f64,
+    horiz_vis_w: f64,
+    vert_vis_h: f64,
+    horiz_h: f64,
+) -> (f64, f64) {
     let ww = work.logical_width();
     let wh = work.logical_height();
     let ratio = ratio.clamp(0.05, 0.95);
@@ -1022,9 +1064,11 @@ pub fn compute_capsule_in_open_offset_with_capsule(
     let open_h = ISLAND_OPEN_H.min(wh);
     let h_vis = horiz_vis_w.clamp(140.0, CAPSULE_HORIZ_MAX_VIS_W);
     let v_vis = vert_vis_h.clamp(128.0, CAPSULE_VERT_MAX_VIS_H);
+    let h_box = horiz_h.clamp(CAPSULE_HORIZ_H, CAPSULE_HORIZ_MAX_H);
+    let vis_h = (h_box - 20.0).max(CAPSULE_HORIZ_VIS_H);
 
     let (cap_w, cap_h) = match edge {
-        DockEdge::Top | DockEdge::Bottom => ((h_vis + CAPSULE_PAD_ALONG).min(ww), CAPSULE_HORIZ_H),
+        DockEdge::Top | DockEdge::Bottom => ((h_vis + CAPSULE_PAD_ALONG).min(ww), h_box),
         DockEdge::Left | DockEdge::Right => (CAPSULE_VERT_W, (v_vis + CAPSULE_PAD_ALONG).min(wh)),
     };
 
@@ -1046,7 +1090,7 @@ pub fn compute_capsule_in_open_offset_with_capsule(
         DockEdge::Top => (CAPSULE_PAD_ALONG * 0.5, 6.0),
         DockEdge::Bottom => (
             CAPSULE_PAD_ALONG * 0.5,
-            CAPSULE_HORIZ_H - 6.0 - CAPSULE_HORIZ_VIS_H,
+            h_box - 6.0 - vis_h,
         ),
         DockEdge::Left => (6.0, CAPSULE_PAD_ALONG * 0.5),
         DockEdge::Right => (

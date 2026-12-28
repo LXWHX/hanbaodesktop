@@ -4,7 +4,7 @@ use hanbao_core::{AppConfig, AppRuntimeState};
 use serde::{de::DeserializeOwned, Serialize};
 pub use sqlite::{
     read_chromium_cookies, BatteryHistoryPoint, ChromiumCookieRow, ClipboardRecord, FocusSummary,
-    HistoryDb, ShelfRecord, SqliteError,
+    HistoryDb, LyricsCacheRecord, ShelfRecord, SqliteError,
 };
 use std::fs;
 use std::io::Write;

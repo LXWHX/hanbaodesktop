@@ -62,6 +62,7 @@ const DEFAULT_ORBIT_RING_MODULES = [
   "pomodoro-focus",
   "clipboard-shelf",
   "ai-quota",
+  "media-smtc",
 ];
 let petIslandMode: PetIslandMode = "orbit";
 let orbitTunnelModules: string[] = ["clock", "pomodoro-focus"];

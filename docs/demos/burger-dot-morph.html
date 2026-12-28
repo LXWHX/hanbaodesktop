@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>汉堡 → 小圆点 · 新版过渡（镜头升起俯视）</title>
+<style>
+  :root {
+    --bg: #08222A;
+    --paper: #F4EAD6;
+    --mute: #8FA8A6;
+    --line: rgba(244, 234, 214, 0.14);
+    --line-soft: rgba(244, 234, 214, 0.08);
+    --accent: #C1E099;
+    --sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+    --serif: Georgia, "Songti SC", "Noto Serif SC", serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0; min-height: 100vh; color: var(--paper);
+    font: 14px/1.6 var(--sans);
+    background:
+      radial-gradient(1100px 700px at 12% -10%, #15414E 0%, rgba(21,65,78,0) 62%),
+      radial-gradient(900px 620px at 100% 100%, #103842 0%, rgba(16,56,66,0) 58%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 0 36px 56px; }
+  header {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 24px;
+    padding: 24px 0 16px; border-bottom: 1px solid var(--line-soft);
+    font: 10.5px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--mute);
+  }
+  header b { color: var(--paper); font-weight: 500; }
+  h1 { margin: 26px 0 6px; font: 400 clamp(28px, 3.4vw, 42px)/1.1 var(--serif); letter-spacing: -.01em; }
+  h1 em { color: var(--accent); font-style: italic; }
+  .lede { margin: 0 0 22px; max-width: 76ch; color: #B9C9C4; font-size: 13px; line-height: 1.8; }
+
+  .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .card { margin: 0; }
+  .card figcaption {
+    display: flex; justify-content: space-between; align-items: baseline;
+    margin-bottom: 8px; font: 10px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--mute);
+  }
+  .card figcaption b { color: var(--paper); font-weight: 500; letter-spacing: .06em; }
+  .stage {
+    position: relative; aspect-ratio: 1 / 1; border-radius: 30px; overflow: hidden;
+    background: linear-gradient(160deg, var(--st1, #32667B), var(--st2, #234C60));
+    box-shadow: 0 40px 80px -36px rgba(0,0,0,.85), inset 0 0 0 1px rgba(255,255,255,.08);
+  }
+  .stage svg.main { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  /* old renderer: mimic apps/desktop/src/pet/index.html .pet-stage */
+  .pet-stage {
+    position: absolute; inset: 0; transform-origin: center center;
+    transition: transform var(--snap-ms, 220ms) cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .pet-stage.is-snap-preview { transform: scale(0.74); }
+  .pet-stage svg { width: 100%; height: 100%; display: block; }
+  #old-svg > rect { display: none; }
+  .old-missing {
+    position: absolute; inset: 0; display: grid; place-items: center; padding: 30px; text-align: center;
+    color: rgba(255,255,255,.7); font-size: 12px; line-height: 1.8;
+  }
+  .old-missing code { font-family: var(--mono); font-size: 11px; color: #fff; }
+
+  .inset {
+    position: absolute; right: 14px; bottom: 14px; width: 168px; height: 118px;
+    border-radius: 14px; background: rgba(5, 22, 28, .46); backdrop-filter: blur(6px);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.1);
+  }
+  .inset[hidden] { display: none; }
+  .hud {
+    position: absolute; left: 16px; top: 14px; font: 10px/1.7 var(--mono); letter-spacing: .1em;
+    color: rgba(255,255,255,.78); text-transform: uppercase; pointer-events: none;
+  }
+  .hud b { color: #fff; font-weight: 500; }
+
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
+    margin-top: 22px; padding: 14px 16px; border: 1px solid var(--line-soft); border-radius: 18px;
+    background: rgba(255,255,255,.025);
+  }
+  .pill {
+    appearance: none; border: 1px solid var(--line); background: rgba(255,255,255,.03); color: var(--paper);
+    border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 12.5px; cursor: pointer;
+    transition: background .16s, border-color .16s, color .16s;
+  }
+  .pill:hover { border-color: rgba(244,234,214,.36); background: rgba(255,255,255,.06); }
+  .pill.primary { background: var(--accent); border-color: var(--accent); color: #0E2A31; font-weight: 600; }
+  .pill[aria-pressed="true"] { background: rgba(193,224,153,.16); border-color: rgba(193,224,153,.55); }
+  .pill.sm { padding: 5px 10px; font-size: 11px; border-radius: 9px; }
+  .sep { width: 1px; height: 22px; background: var(--line); }
+  .scrub { display: flex; align-items: center; gap: 10px; flex: 1 1 260px; font: 10px var(--mono); color: var(--mute); }
+  .scrub input { flex: 1; accent-color: var(--accent); }
+  .scrub output { width: 44px; text-align: right; color: var(--paper); font-variant-numeric: tabular-nums; }
+  .swatches { display: flex; gap: 8px; align-items: center; }
+  .swatch {
+    width: 22px; height: 22px; border-radius: 50%; border: 0; padding: 0; cursor: pointer;
+    background: linear-gradient(180deg, var(--a) 0 52%, var(--b) 52% 100%);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); outline: 2px solid transparent; outline-offset: 2px;
+  }
+  .swatch[aria-pressed="true"] { outline-color: var(--paper); }
+  .label { font: 9.5px var(--mono); letter-spacing: .14em; color: var(--mute); text-transform: uppercase; }
+
+  .strip-head { margin: 30px 0 10px; display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid var(--line-soft); padding-bottom: 8px; }
+  .strip-head h2 { margin: 0; font-size: 12px; font-weight: 500; letter-spacing: .06em; }
+  .strip { display: grid; grid-template-columns: repeat(8, 1fr); gap: 10px; }
+  .frame { margin: 0; cursor: pointer; }
+  .frame .stage { border-radius: 14px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+  .frame figcaption { margin-top: 6px; font: 9.5px var(--mono); color: var(--mute); text-align: center; letter-spacing: .06em; }
+  .frame:hover .stage { box-shadow: inset 0 0 0 2px var(--accent); }
+
+  .notes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 30px; }
+  .note { padding: 14px 16px; border: 1px solid var(--line-soft); border-radius: 16px; background: rgba(255,255,255,.02); }
+  .note h3 { margin: 0 0 6px; font: 500 12px var(--sans); letter-spacing: .04em; }
+  .note h3 span { font: 9.5px var(--mono); color: var(--accent); margin-right: 6px; letter-spacing: .1em; }
+  .note p { margin: 0; color: #B9C9C4; font-size: 12px; line-height: 1.75; }
+
+  @media (max-width: 900px) {
+    .stages { grid-template-columns: 1fr; }
+    .strip { grid-template-columns: repeat(4, 1fr); }
+    .notes { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div><b>HANBAO DESKTOP</b> · FORM MORPH STUDY</div>
+    <div>FULL → DOT · CRANE-UP / TILT-DOWN</div>
+  </header>
+
+  <h1>汉堡 → 小圆点，<em>镜头升起、向下俯视</em>。</h1>
+  <p class="lede">
+    左边是现在的 <code>setForm("dot")</code>（burger-motion 实时运行，外加桌宠的 <code>scale(0.74)</code>）。
+    右边是新版：起点精准对齐默认汉堡（圆眼、一字微笑嘴、四瓣垂边生菜与底包高光阴影）；
+    去程（<code>1.30s</code>）先抬镜、俯仰成俯视大圆（<code>r≈232px</code>），再继续收拢成极简小圆点（默认 <code>最小圆点 14%</code>，五官淡出，可切换对比 <code>22%</code> / <code>32%</code>）；
+    回程（<code>1.05s</code>）采用非对称编排：先弹出展开、再回落镜头与五官并眨眼归位，去掉倒放的反向过冲与二次压缩。
+  </p>
+
+  <section class="stages">
+    <figure class="card">
+      <figcaption><b>旧版 · CURRENT</b><span>burger-motion setForm("dot")</span></figcaption>
+      <div class="stage" id="old-stage-bg">
+        <div class="pet-stage" id="old-stage"><svg id="old-svg" viewBox="0 0 1024 1024"></svg></div>
+        <div class="old-missing" id="old-missing" hidden></div>
+      </div>
+    </figure>
+    <figure class="card">
+      <figcaption><b>新版 · PROPOSAL</b><span>3D pitch camera + surface-sliding face</span></figcaption>
+      <div class="stage" id="new-stage-bg">
+        <svg class="main" id="new-svg" viewBox="0 0 1024 1024"></svg>
+        <div class="hud" id="hud"></div>
+        <svg class="inset" id="inset" viewBox="0 0 168 118" aria-hidden="true"></svg>
+      </div>
+    </figure>
+  </section>
+
+  <div class="controls">
+    <button class="pill primary" id="btn-dot">▶ 变成小圆点</button>
+    <button class="pill" id="btn-full">◀ 恢复汉堡</button>
+    <button class="pill" id="btn-loop" aria-pressed="false">往返循环</button>
+    <span class="sep"></span>
+    <span class="label">速度</span>
+    <button class="pill sm speed" data-speed="0.25">0.25×</button>
+    <button class="pill sm speed" data-speed="0.5">0.5×</button>
+    <button class="pill sm speed" data-speed="1" aria-pressed="true">1×</button>
+    <span class="sep"></span>
+    <span class="label">终点</span>
+    <button class="pill sm dot-size" data-dot-mode="mini" aria-pressed="true">最小圆点 14%</button>
+    <button class="pill sm dot-size" data-dot-mode="small" aria-pressed="false">小圆点 22%</button>
+    <button class="pill sm dot-size" data-dot-mode="legacy" aria-pressed="false">现版尺寸 32%</button>
+    <span class="sep"></span>
+    <button class="pill sm" id="btn-inset" aria-pressed="true">镜头示意</button>
+    <div class="scrub">
+      <span>SCRUB</span>
+      <input type="range" id="scrub" min="0" max="1" step="0.001" value="0" />
+      <output id="scrub-out">0.000</output>
+    </div>
+    <div class="swatches" id="swatches"><span class="label">配色</span></div>
+  </div>
+
+  <div class="strip-head">
+    <h2>关键帧</h2>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button class="pill sm strip-dir" data-dir="1" aria-pressed="true">去程 · 汉堡→圆点</button>
+      <button class="pill sm strip-dir" data-dir="-1" aria-pressed="false">回程 · 圆点→汉堡</button>
+      <span class="label">点击跳转 · 新版</span>
+    </div>
+  </div>
+  <div class="strip" id="strip"></div>
+
+  <section class="notes">
+    <div class="note"><h3><span>去程 00–40%</span>镜头抬升</h3><p>从默认正视汉堡出发，相机先往上走，汉堡在画面里下沉约 26px；圆眼轻微提神并向上瞄镜头，开头带一个很轻的预备压缩。</p></div>
+    <div class="note"><h3><span>去程 04–64%</span>向下俯仰</h3><p>相机俯仰角从默认 15.7° 转到 90°，单路径连续生菜自然摊开成花边环，底包被生菜和顶包按真实遮挡吞没。</p></div>
+    <div class="note"><h3><span>去程 54–96%</span>收缩成点</h3><p>从俯视大圆（<code>70%</code>）缩到目标尺寸：最小圆点（<code>14%</code>）会淡出五官并微扩绿边圆环，<code>22%</code>/<code>32%</code> 则保留五官。</p></div>
+    <div class="note"><h3><span>回程 00–100%</span>非对称展开</h3><p>小圆点先干脆弹开（<code>0–44%</code>），再下摆镜头、脸带轻微向下过冲并在归位时（<code>72–86%</code>）眨眼，最后单次利落落地。</p></div>
+  </section>
+</div>
+
+<script>
+/* ============================================================
+   New morph renderer — pseudo-3D solids of revolution + pitch camera.
+   World: x right, h up, z toward the viewer. Units = 1024 art px.
+   ============================================================ */
+(function () {
+  const DEG = Math.PI / 180;
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = (t) => t * t * (3 - 2 * t);
+  const smoother = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+  const seg = (t, a, b) => clamp((t - a) / (b - a));
+  const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const bell = (t) => Math.sin(Math.PI * clamp(t));
+  const f1 = (v) => v.toFixed(1);
+  const f3 = (v) => v.toFixed(3);
+
+  /* ---------- palettes (colour data mirrored from burger-motion tables) ---------- */
+  const PALETTES = {
+    teal:   { label: "青绿", bg: ["#32667B", "#234C60"], bun: ["#FFFBEF", "#F4DFBD"], bunShade: "#E4C69B", lettuce: ["#C1E099", "#8CBA67"], lettuceShade: "#76A155", ink: "#2B5970", blush: "#EFA98E", hl: 0.34 },
+    dusk:   { label: "暮紫", bg: ["#513D47", "#3B2B34"], bun: ["#FCF2DF", "#F2DDC3"], bunShade: "#DEC5A8", lettuce: ["#EE9578", "#D3735B"], lettuceShade: "#B45B48", ink: "#C76048", blush: "#E79E8B", hl: 0.38 },
+    slate:  { label: "石板", bg: ["#F6E9D1", "#E8D7B8"], bun: ["#3C4D58", "#26343D"], bunShade: "#19252C", lettuce: ["#F0C068", "#DCA347"], lettuceShade: "#BD8932", ink: "#F7E9CB", blush: "#C58B5E", hl: 0.18 },
+    blue:   { label: "蓝玫瑰", bg: ["#D4AAA2", "#BF8B84"], bun: ["#EFF7FF", "#CEE1F8"], bunShade: "#B7D0EC", lettuce: ["#44649D", "#2E4A7F"], lettuceShade: "#263F6D", ink: "#35538C", blush: "#DEA29A", hl: 0.3 },
+    butter: { label: "黄油", bg: ["#576974", "#41525D"], bun: ["#FCEAB5", "#F4DB92"], bunShade: "#E2C77B", lettuce: ["#909654", "#6E773F"], lettuceShade: "#5C6535", ink: "#6B753C", blush: "#D8A97A", hl: 0.3 },
+    lilac:  { label: "丁香", bg: ["#C5D6C5", "#AEC5AE"], bun: ["#F3EAFC", "#DFD2F3"], bunShade: "#CABAE5", lettuce: ["#9472B5", "#74549A"], lettuceShade: "#5E4381", ink: "#6F5498", blush: "#D9A9C6", hl: 0.4 },
+    black:  { label: "黑麦", bg: ["#FFFFFF", "#F0EDE6"], bun: ["#362E27", "#221C17"], bunShade: "#15110E", lettuce: ["#CD965D", "#AD7844"], lettuceShade: "#8D6035", ink: "#EAC79C", blush: "#B77E4F", hl: 0.15 },
+    pink:   { label: "粉红", bg: ["#A3B99B", "#8AA484"], bun: ["#FBC8CF", "#F0ACB6"], bunShade: "#DD96A2", lettuce: ["#C95A71", "#A83F56"], lettuceShade: "#8E3246", ink: "#A43951", blush: "#E88FA0", hl: 0.38 },
+  };
+  const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const mixHex = (a, b, t) => {
+    const A = hex2rgb(a), B = hex2rgb(b);
+    return "#" + A.map((v, i) => Math.round(lerp(v, B[i], t)).toString(16).padStart(2, "0")).join("");
+  };
+  function applyPaletteVars(el, p) {
+    const s = el.style;
+    s.setProperty("--bun1", p.bun[0]); s.setProperty("--bun2", p.bun[1]);
+    s.setProperty("--bunshade", p.bunShade); s.setProperty("--bunlow", mixHex(p.bun[1], p.bunShade, 0.5));
+    s.setProperty("--let1", p.lettuce[0]); s.setProperty("--let2", p.lettuce[1]); s.setProperty("--letshade", p.lettuceShade);
+    s.setProperty("--ink", p.ink); s.setProperty("--blush", p.blush);
+    s.setProperty("--shadowc", mixHex(p.bg[1], "#0A0A0A", 0.8));
+    s.setProperty("--st1", p.bg[0]); s.setProperty("--st2", p.bg[1]);
+  }
+
+  /* ---------- geometry ---------- */
+  // Calibrated to burger-motion/src/burger/art.js & tables.js:
+  // bun equator sits at y = 562, front base at y = 652 (drop = 90), top at y = 258 (height = 304).
+  const OY0 = 562;
+  const THETA0 = Math.asin(90 / 332); // ≈ 15.73°, so 332 * sin(THETA0) = 90
+  const C0 = Math.cos(THETA0), S0 = Math.sin(THETA0);
+
+  // exact cubic bezier evaluation for monotonic-in-x segments (used at t = 0..0.14)
+  const bezVal = (p0, p1, p2, p3, u) => {
+    const v = 1 - u;
+    return v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u * p3;
+  };
+  function sampleMonotonicSegs(segs, x) {
+    for (const s of segs) {
+      const [p0, p1, p2, p3] = s;
+      const xMin = Math.min(p0[0], p3[0]), xMax = Math.max(p0[0], p3[0]);
+      if (x < xMin - 1e-4 || x > xMax + 1e-4) continue;
+      const inc = p3[0] >= p0[0];
+      let lo = 0, hi = 1;
+      for (let k = 0; k < 36; k++) {
+        const mid = (lo + hi) * 0.5;
+        const mx = bezVal(p0[0], p1[0], p2[0], p3[0], mid);
+        if ((inc && mx < x) || (!inc && mx > x)) lo = mid; else hi = mid;
+      }
+      const u = (lo + hi) * 0.5;
+      return bezVal(p0[1], p1[1], p2[1], p3[1], u);
+    }
+    return segs[0][0][1];
+  }
+
+  // Exact BUN_D from burger-motion/src/burger/art.js
+  const BUN_TOP_SEGS = [
+    [[180, 562], [180, 336], [296, 258], [512, 258]],
+    [[512, 258], [728, 258], [844, 336], [844, 562]],
+  ];
+  const BUN_BOT_SEGS = [
+    [[844, 562], [844, 600], [812, 624], [774, 634]],
+    [[774, 634], [712, 650], [640, 652], [512, 652]],
+    [[512, 652], [384, 652], [312, 650], [250, 634]],
+    [[250, 634], [212, 624], [180, 600], [180, 562]],
+  ];
+  const exactBunTopY = (X) => sampleMonotonicSegs(BUN_TOP_SEGS, 512 + X) - OY0;
+  const exactBunBotY = (X) => sampleMonotonicSegs(BUN_BOT_SEGS, 512 + X) - OY0;
+
+  // Exact BOTTOM_D from burger-motion/src/burger/art.js
+  const BBUN_TOP_SEGS = [
+    [[202, 732], [202, 664], [324, 640], [512, 640]],
+    [[512, 640], [700, 640], [822, 664], [822, 732]],
+  ];
+  const BBUN_BOT_SEGS = [
+    [[822, 732], [822, 806], [690, 860], [512, 860]],
+    [[512, 860], [334, 860], [202, 806], [202, 732]],
+  ];
+  const exactBotBunTopY = (X) => sampleMonotonicSegs(BBUN_TOP_SEGS, 512 + X) - OY0;
+  const exactBotBunBotY = (X) => sampleMonotonicSegs(BBUN_BOT_SEGS, 512 + X) - OY0;
+
+  // top bun: pure superellipsoid dome with no pinched lower band
+  const DOME = { hc: 0, R: 332, H: (OY0 - 258) / C0, p: 2.55 };
+  const domeR = (h) => {
+    if (h < 0) return 0;
+    const u = h / DOME.H;
+    return u >= 1 ? 0 : DOME.R * Math.pow(1 - Math.pow(u, DOME.p), 1 / DOME.p);
+  };
+  const DOME_SLICES = Array.from({ length: 65 }, (_, i) => {
+    const u = i / 64;
+    const h = DOME.H * (1 - (1 - u) * (1 - u));
+    return { h, r: domeR(h) };
+  });
+  const domeTopAt = (ax) => (ax > DOME.R ? null : DOME.H * Math.pow(1 - Math.pow(ax / DOME.R, DOME.p), 1 / DOME.p));
+  const domeBotAt = (ax) => (ax > DOME.R ? null : 0);
+
+  // bottom bun: asymmetric ellipsoid aligned to OY0 = 562
+  const BOT = { hb: -(732 - OY0) / C0, R: 310, Ht: 92 / C0, Hb: 128 / C0 };
+  const botR = (h) => {
+    const k = h >= BOT.hb ? (h - BOT.hb) / BOT.Ht : (BOT.hb - h) / BOT.Hb;
+    return BOT.R * Math.sqrt(Math.max(0, 1 - k * k));
+  };
+  const BOT_SLICES = Array.from({ length: 41 }, (_, i) => {
+    const h = lerp(BOT.hb - BOT.Hb, BOT.hb + BOT.Ht, 0.5 - 0.5 * Math.cos((Math.PI * i) / 40));
+    return { h, r: botR(h) };
+  });
+  const botTopAt = (ax) => (ax > BOT.R ? null : BOT.hb + BOT.Ht * Math.sqrt(1 - (ax / BOT.R) ** 2));
+  const botBotAt = (ax) => (ax > BOT.R ? null : BOT.hb - BOT.Hb * Math.sqrt(1 - (ax / BOT.R) ** 2));
+  const GROUND_H = BOT.hb - BOT.Hb;
+  const GROUND_Y0 = -GROUND_H * C0; // = 860 - 562 = 298
+
+  // Exact LETTUCE_GEN from burger-motion/src/tables.js & art.js
+  const LETTUCE_GEN = { x0: 172, x1: 852, tipY: 620, sag: 130, sagPow: 0.85, lobes: 4, depth: 68 };
+  const lettuceFrontScreenY = (u) => {
+    const side = Math.min(u, 1 - u);
+    const wave = 0.5 + 0.5 * Math.cos(2 * Math.PI * LETTUCE_GEN.lobes * u);
+    const endEnv = 0.86 + 0.14 * smooth(clamp(side / 0.2));
+    const tipFloor = 0.82 * (0.5 + 0.5 * Math.cos(Math.PI * clamp(side / 0.16)));
+    const sagY = LETTUCE_GEN.tipY + LETTUCE_GEN.sag * Math.pow(Math.sin(Math.PI * u), LETTUCE_GEN.sagPow);
+    return sagY + Math.max(LETTUCE_GEN.depth * wave * endEnv, LETTUCE_GEN.depth * tipFloor);
+  };
+
+  // Precompute single-path lettuce polar samples
+  const NL = 128;
+  const LET_SAMPLES = Array.from({ length: NL }, (_, i) => {
+    const a = (i / NL) * Math.PI * 2;
+    const sa = Math.sin(a), ca = Math.cos(a);
+    const u = 0.5 + 0.5 * sa;
+    const yFront = lettuceFrontScreenY(u);
+    const yTop = LETTUCE_GEN.tipY - 54 * Math.pow(Math.sin(Math.PI * u), 0.45);
+    const cuffT = ca >= 0 ? 0 : smooth(seg(-ca, 0, 0.18));
+    const ex0 = 340 * sa;
+    const ey0 = lerp(yFront, yTop, cuffT) - OY0;
+    const hFront = (OY0 + 340 * Math.max(0, ca) * S0 - yFront) / C0;
+    // Tuck the back edge below tipY (620) at pE=0 so no green "shoulder tabs" peek
+    // above the bun's curved bottom corners; it flattens to h=0 as the camera pitches up.
+    const hBack = -60;
+    const frontBlend = smooth(seg(ca, -0.25, 0.0));
+    const h0 = lerp(hBack, hFront, frontBlend);
+    const rBackTuck = smooth(seg(-ca, -0.04, 0.22));
+    const ringWave = 7.4 * Math.sin(14 * a) + 3.0 * Math.sin(28 * a + 1.2);
+    return { a, sa, ca, ex0, ey0, h0, rBackTuck, ringWave };
+  });
+
+  // face decal sits on the dome superellipsoid
+  const supS = (rho, dh) => Math.pow(Math.pow(Math.abs(rho) / DOME.R, DOME.p) + Math.pow(Math.abs(dh) / DOME.H, DOME.p), -1 / DOME.p);
+  const wrap = (x, h, z) => {
+    const dh = h - DOME.hc, rho = Math.hypot(x, z), len = Math.hypot(rho, dh) || 1;
+    const s = supS(rho / len, dh / len);
+    return [(x / len) * s, DOME.hc + (dh / len) * s, (z / len) * s];
+  };
+  function faceFrame(phi) {
+    const dy = Math.sin(phi), dz = Math.cos(phi);
+    const s = supS(dz, dy);
+    const C = [0, DOME.hc + dy * s, dz * s];
+    const p = DOME.p;
+    let ny = Math.sign(dy) * Math.pow(Math.abs(dy * s), p - 1) / Math.pow(DOME.H, p);
+    let nz = Math.sign(dz) * Math.pow(Math.abs(dz * s), p - 1) / Math.pow(DOME.R, p);
+    const nl = Math.hypot(ny, nz) || 1;
+    ny /= nl; nz /= nl;
+    return { C, n: [0, ny, nz], eu: [1, 0, 0], ev: [0, nz, -ny] };
+  }
+
+  // start latitude: face centre lands on screen y = 510 (midpoint of eyeY=484, mouthY=536)
+  const PHI0 = (() => {
+    const targetY = 510 - OY0;
+    let lo = 0, hi = 80 * DEG;
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2;
+      const { C } = faceFrame(mid);
+      const Y = -C[1] * C0 + C[2] * S0;
+      if (Y > targetY) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  })();
+
+  // Solve exact local tangent offsets & initial projection scales so t=0 lands on
+  // burger-motion GEO (eyes at 512±104, y=484, 33×33; mouth at y=536).
+  const FACE0_CAL = (() => {
+    const F = faceFrame(PHI0);
+    const proj0 = (x, h, z) => [512 + x, OY0 - h * C0 + z * S0];
+    const ptAt = (du, dv) => wrap(
+      F.C[0] + du * F.eu[0] + dv * F.ev[0],
+      F.C[1] + du * F.eu[1] + dv * F.ev[1],
+      F.C[2] + du * F.eu[2] + dv * F.ev[2]
+    );
+    const solveDV = (du, targetSY) => {
+      let lo = -120, hi = 120;
+      for (let i = 0; i < 36; i++) {
+        const mid = (lo + hi) * 0.5;
+        const sy = proj0(...ptAt(du, mid))[1];
+        if (sy > targetSY) lo = mid; else hi = mid;
+      }
+      return (lo + hi) * 0.5;
+    };
+    const eyeDV0 = solveDV(104, 484);
+    const mouthDV0 = solveDV(0, 536);
+    let loX = 80, hiX = 140;
+    for (let i = 0; i < 32; i++) {
+      const mid = (loX + hiX) * 0.5;
+      const sx = proj0(...ptAt(mid, eyeDV0))[0];
+      if (sx < 512 + 104) loX = mid; else hiX = mid;
+    }
+    const eyeDU0 = (loX + hiX) * 0.5;
+    const eps = 4;
+    const p0 = proj0(...ptAt(eyeDU0, eyeDV0));
+    const pu = proj0(...ptAt(eyeDU0 + eps, eyeDV0));
+    const pv = proj0(...ptAt(eyeDU0, eyeDV0 + eps));
+    const sx0 = Math.hypot(pu[0] - p0[0], pu[1] - p0[1]) / eps;
+    const sy0 = Math.hypot(pv[0] - p0[0], pv[1] - p0[1]) / eps;
+    const mp0 = proj0(...ptAt(0, mouthDV0));
+    const mpu = proj0(...ptAt(eps, mouthDV0));
+    const mpv = proj0(...ptAt(0, mouthDV0 + eps));
+    const msx0 = Math.hypot(mpu[0] - mp0[0], mpu[1] - mp0[1]) / eps;
+    const msy0 = Math.hypot(mpv[0] - mp0[0], mpv[1] - mp0[1]) / eps;
+    return { eyeDU0, eyeDV0, mouthDV0, sx0, sy0, msx0, msy0 };
+  })();
+
+  const DOT_MODES = {
+    mini:   { scale: 0.14, hideFace: true,  label: "最小圆点 14%" },
+    small:  { scale: 0.22, hideFace: false, label: "小圆点 22%" },
+    legacy: { scale: 0.32, hideFace: false, label: "现版尺寸 32%" },
+  };
+  let dotModeId = "mini";
+  let dotMode = DOT_MODES[dotModeId];
+
+  /* ---------- timeline (t ∈ [0,1]: forward = full→dot, return = dot→full) ---------- */
+  function poseForward(t) {
+    const pE = smoother(seg(t, 0.04, 0.64));                 // camera pitch progress
+    const theta = lerp(THETA0, 90 * DEG, pE);
+    const lift = bell(seg(t, 0.0, 0.42)) * 26;                // crane up first: subject sinks in frame
+    const oy = lerp(OY0, 505, smoother(seg(t, 0.1, 0.7))) + lift;
+    const zoomA = lerp(1, 0.70, smooth(seg(t, 0.06, 0.62)));  // big top-down disc (r≈232px)
+    const shrinkE = easeInOutCubic(seg(t, 0.54, 0.96));
+    const S = lerp(zoomA, dotMode.scale, shrinkE);
+    const faceE = smoother(seg(t, 0.08, 0.62));
+    const phi = lerp(PHI0, 90 * DEG, faceE) + 8 * DEG * bell(seg(t, 0.46, 0.8));
+    const sq = bell(seg(t, 0, 0.16)) * 0.04;                  // anticipation squash
+    const gazeV = bell(seg(t, 0.02, 0.6)) * 14;               // eyes peek up at the camera
+    const blink = bell(seg(t, 0.58, 0.70));
+    const det = smooth(seg(t, 0.58, 0.92));                   // detail reduction toward the minimal dot
+    const faceAlpha = dotMode.hideFace ? (1 - smooth(seg(t, 0.64, 0.90))) : 1;
+    const ringExtra = dotMode.hideFace ? 22 * det : 0;
+    const exactW = 1 - smooth(seg(t, 0, 0.14));
+    const blush = 0.32 * bell(seg(t, 0.06, 0.62)) * (1 - det);
+    let phase = "起点 · 默认正视";
+    if (t > 0.002) phase = "去程 · 镜头抬升 + 向下俯仰";
+    if (t > 0.54) phase = dotMode.hideFace ? "去程 · 淡出五官 → 收缩成点" : "去程 · 俯视大圆 → 收缩小圆点";
+    if (t > 0.998) phase = `终点 · ${dotMode.label}`;
+    return { t, dir: 1, pE, theta, oy, S, phi, sq, gazeV, blink, det, faceAlpha, ringExtra, exactW, blush, shrinkE, phase };
+  }
+
+  function poseReturn(t) {
+    const u = 1 - t; // 0 = at dot, 1 = back at full burger
+    const expandE = easeInOutCubic(seg(u, 0.0, 0.44));
+    const zoomBack = lerp(0.70, 1.0, smooth(seg(u, 0.34, 0.90)));
+    const pop = 1 + 0.035 * bell(seg(u, 0.24, 0.56));
+    const S = lerp(dotMode.scale, zoomBack, expandE) * pop;
+    const pE = 1 - smoother(seg(u, 0.14, 0.82));
+    const theta = lerp(THETA0, 90 * DEG, pE);
+    const oy = lerp(505, OY0, smoother(seg(u, 0.18, 0.86))) - bell(seg(u, 0.42, 0.90)) * 14;
+    const faceE = 1 - smoother(seg(u, 0.18, 0.76));
+    const phi = lerp(PHI0, 90 * DEG, faceE) - 5 * DEG * bell(seg(u, 0.56, 0.90));
+    const sq = 0; // no reversed anticipation squash; landing squash comes from settle()
+    const gazeV = -bell(seg(u, 0.35, 0.80)) * 6;
+    const blink = bell(seg(u, 0.72, 0.86));
+    const det = 1 - smooth(seg(u, 0.08, 0.46));
+    const faceAlpha = dotMode.hideFace ? smooth(seg(u, 0.18, 0.54)) : 1;
+    const ringExtra = dotMode.hideFace ? 22 * det : 0;
+    const exactW = smooth(seg(u, 0.82, 1.0));
+    const blush = 0.24 * bell(seg(u, 0.35, 0.85)) * (1 - det);
+    const shrinkE = 1 - expandE;
+    let phase = `终点 · ${dotMode.label}`;
+    if (u > 0.002) phase = "回程 · 弹出展开";
+    if (u > 0.28) phase = "回程 · 镜头回落 + 舒展";
+    if (u > 0.72) phase = "回程 · 眨眼归位";
+    if (u >= 0.998) phase = "起点 · 默认正视";
+    return { t, dir: -1, pE, theta, oy, S, phi, sq, gazeV, blink, det, faceAlpha, ringExtra, exactW, blush, shrinkE, phase };
+  }
+
+  const pose = (t, flowDir = 1) => (flowDir < 0 ? poseReturn(t) : poseForward(t));
+
+  /* ---------- renderer ---------- */
+  let UID = 0;
+  const TPL = (u) => `
+<defs>
+  <linearGradient id="${u}bun" x1="0.2" y1="0" x2="0.34" y2="1"><stop offset="0" stop-color="var(--bun1)"/><stop offset="1" stop-color="var(--bun2)"/></linearGradient>
+  <linearGradient id="${u}bot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--bun2)"/><stop offset=".45" stop-color="var(--bun2)"/><stop offset="1" stop-color="var(--bunlow)"/></linearGradient>
+  <linearGradient id="${u}let" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--let1)"/><stop offset=".26" stop-color="var(--let1)"/><stop offset=".72" stop-color="var(--let2)"/><stop offset="1" stop-color="var(--letshade)"/></linearGradient>
+  <radialGradient id="${u}hl"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="${u}shade"><stop offset="0" stop-color="var(--bunshade)" stop-opacity=".9"/><stop offset="1" stop-color="var(--bunshade)" stop-opacity="0"/></radialGradient>
+  <radialGradient id="${u}rim"><stop offset=".6" stop-color="var(--bunshade)" stop-opacity="0"/><stop offset="1" stop-color="var(--bunshade)" stop-opacity=".8"/></radialGradient>
+  <radialGradient id="${u}blush"><stop offset="0" stop-color="var(--blush)" stop-opacity=".9"/><stop offset="1" stop-color="var(--blush)" stop-opacity="0"/></radialGradient>
+  <filter id="${u}soft" x="-60%" y="-200%" width="220%" height="500%"><feGaussianBlur stdDeviation="18"/></filter>
+  <filter id="${u}contact" x="-40%" y="-200%" width="180%" height="500%"><feGaussianBlur stdDeviation="11"/></filter>
+  <clipPath id="${u}clip"><path data-k="clip"/></clipPath>
+  <clipPath id="${u}botClip"><path data-k="botClip"/></clipPath>
+</defs>
+<ellipse data-k="ground" fill="var(--shadowc)" filter="url(#${u}soft)"/>
+<ellipse data-k="float" fill="var(--shadowc)" filter="url(#${u}soft)"/>
+<path data-k="bottom" fill="url(#${u}bot)"/>
+<g clip-path="url(#${u}botClip)">
+  <ellipse data-k="botShadow" fill="#000" filter="url(#${u}contact)"/>
+  <ellipse data-k="botBounce" fill="#fff"/>
+</g>
+<path data-k="bottomEdge" fill="none" stroke="var(--bunshade)" stroke-opacity=".18" stroke-width="2"/>
+<path data-k="letRim" fill="var(--letshade)" opacity=".24"/>
+<path data-k="let" fill="url(#${u}let)"/>
+<ellipse data-k="contact" fill="#000" filter="url(#${u}contact)"/>
+<path data-k="dome" fill="url(#${u}bun)"/>
+<g clip-path="url(#${u}clip)">
+  <ellipse data-k="baseShade" fill="url(#${u}shade)"/>
+  <ellipse data-k="rimShade" fill="url(#${u}rim)"/>
+  <ellipse data-k="hl" fill="url(#${u}hl)"/>
+</g>
+<path data-k="domeEdge" fill="none" stroke="var(--bunshade)" stroke-opacity=".18" stroke-width="2"/>
+<g data-k="face">
+  <ellipse data-k="blushL" rx="62" ry="32" fill="url(#${u}blush)"/>
+  <ellipse data-k="blushR" rx="62" ry="32" fill="url(#${u}blush)"/>
+  <ellipse data-k="eyeL" fill="var(--ink)"/>
+  <ellipse data-k="eyeR" fill="var(--ink)"/>
+  <path data-k="mouth" d="M-41.4 0 Q0 11.4 41.4 0" fill="none" stroke="var(--ink)" stroke-width="13" stroke-linecap="round"/>
+</g>`;
+
+  class MorphRenderer {
+    constructor(svg) {
+      this.svg = svg;
+      this.u = "m" + ++UID;
+      svg.innerHTML = TPL(this.u);
+      this.el = {};
+      svg.querySelectorAll("[data-k]").forEach((n) => { this.el[n.dataset.k] = n; });
+      this.hl = 0.34;
+    }
+    setPalette(p) { applyPaletteVars(this.svg, p); this.hl = p.hl; }
+
+    render(t, opt = {}) {
+      const P = pose(t, opt.dir ?? 1);
+      const el = this.el;
+      let S = P.S;
+      let qh = 1 - P.sq, qx = 1 + 0.6 * P.sq;
+      let blink = P.blink;
+      if (opt.settle) {
+        const a = opt.settle.age;
+        if (opt.settle.kind === "dot") S *= 1 - 0.08 * Math.exp(-a / 0.14) * Math.sin(a * 26);
+        else { const k = 0.05 * Math.exp(-a / 0.16) * Math.sin(a * 24); qh *= 1 - k; qx *= 1 + 0.6 * k; }
+      }
+      if (opt.breath) { S *= 1 + opt.breath * P.shrinkE; qh *= 1 + opt.breath * (1 - P.shrinkE); }
+      if (opt.blink) blink = Math.max(blink, opt.blink);
+
+      const c = Math.cos(P.theta), s = Math.sin(P.theta);
+      const H = (h) => GROUND_H + (h - GROUND_H) * qh;
+      const SX = (X) => 512 + S * X * qx;
+      const SY = (Y) => P.oy + S * Y;
+      const proj = (x, h, z) => [SX(x), SY(-H(h) * c + z * qx * s)];
+
+      // Smoothly blend from exact burger-motion bezier silhouettes (t=0) into 3D solids
+      const exactW = P.exactW;
+
+      // envelope of the projected slice ellipses → silhouette path + bbox
+      const solid = (slices, topAt, botAt, Rmax, exactTopFn, exactBotFn) => {
+        const N = 64, top = [], bot = [];
+        for (let i = 0; i <= N; i++) {
+          const X = -Rmax * Math.cos((Math.PI * i) / N);
+          const ax = Math.min(Math.abs(X), Rmax - 1e-6);
+          let yt = Infinity, yb = -Infinity;
+          for (const hh of [topAt(ax), botAt(ax)]) {
+            if (hh == null) continue;
+            const y = -H(hh) * c;
+            if (y < yt) yt = y;
+            if (y > yb) yb = y;
+          }
+          for (const sl of slices) {
+            if (sl.r <= ax) continue;
+            const k = Math.sqrt(sl.r * sl.r - ax * ax) * qx * s;
+            const yc = -H(sl.h) * c;
+            if (yc - k < yt) yt = yc - k;
+            if (yc + k > yb) yb = yc + k;
+          }
+          if (exactW > 0.001 && exactTopFn) {
+            const eyt = GROUND_Y0 + (exactTopFn(X) - GROUND_Y0) * qh;
+            const eyb = GROUND_Y0 + (exactBotFn(X) - GROUND_Y0) * qh;
+            yt = lerp(yt, eyt, exactW);
+            yb = lerp(yb, eyb, exactW);
+          }
+          top.push([SX(X), SY(yt)]);
+          bot.push([SX(X), SY(yb)]);
+        }
+        let d = `M${f1(top[0][0])} ${f1(top[0][1])}`;
+        for (let i = 1; i < top.length; i++) d += `L${f1(top[i][0])} ${f1(top[i][1])}`;
+        for (let i = bot.length - 1; i >= 0; i--) d += `L${f1(bot[i][0])} ${f1(bot[i][1])}`;
+        let minY = Infinity, maxY = -Infinity;
+        for (const p of top) minY = Math.min(minY, p[1]);
+        for (const p of bot) maxY = Math.max(maxY, p[1]);
+        return { d: d + "Z", minX: top[0][0], maxX: top[top.length - 1][0], minY, maxY };
+      };
+
+      /* bottom bun */
+      const B = solid(BOT_SLICES, botTopAt, botBotAt, BOT.R, exactBotBunTopY, exactBotBunBotY);
+      el.bottom.setAttribute("d", B.d);
+      el.bottomEdge.setAttribute("d", B.d);
+      el.botClip.setAttribute("d", B.d);
+      const bw = B.maxX - B.minX, bh = B.maxY - B.minY;
+      el.botShadow.setAttribute("cx", "512");
+      el.botShadow.setAttribute("cy", f1(B.minY + 0.227 * bh));
+      el.botShadow.setAttribute("rx", f1(0.542 * bw));
+      el.botShadow.setAttribute("ry", f1(0.264 * bh));
+      el.botShadow.setAttribute("opacity", f3(0.15 * (1 - P.pE)));
+      el.botBounce.setAttribute("cx", f1(B.minX + 0.358 * bw));
+      el.botBounce.setAttribute("cy", f1(B.minY + 0.727 * bh));
+      el.botBounce.setAttribute("rx", f1(0.339 * bw));
+      el.botBounce.setAttribute("ry", f1(0.291 * bh));
+      el.botBounce.setAttribute("opacity", f3(0.055 * (1 - P.pE)));
+
+      /* lettuce collar: ONE single smooth closed path (zero quad seams) */
+      const ringAmp = (1 - P.det) * smooth(seg(P.pE, 0.25, 0.85));
+      const baseLetR = lerp(340, 368 + P.ringExtra, P.pE);
+      let ld = "";
+      for (let i = 0; i < NL; i++) {
+        const ls = LET_SAMPLES[i];
+        const rBase = baseLetR - 28 * ls.rBackTuck * (1 - P.pE);
+        const R = rBase + ringAmp * ls.ringWave;
+        const h = lerp(ls.h0, 0, P.pE);
+        let [px, py] = proj(R * ls.sa, h, R * ls.ca);
+        if (exactW > 0.001) {
+          const ex = SX(ls.ex0);
+          const ey = SY(GROUND_Y0 + (ls.ey0 - GROUND_Y0) * qh);
+          px = lerp(px, ex, exactW);
+          py = lerp(py, ey, exactW);
+        }
+        ld += (i ? "L" : "M") + f1(px) + " " + f1(py);
+      }
+      ld += "Z";
+      el.let.setAttribute("d", ld);
+      el.letRim.setAttribute("d", ld);
+      el.letRim.setAttribute("transform", `translate(0 ${f1(5 * S)})`);
+      el.letRim.setAttribute("opacity", f3(0.24 * (1 - 0.45 * P.pE)));
+
+      /* top bun */
+      const D = solid(DOME_SLICES, domeTopAt, domeBotAt, DOME.R, exactBunTopY, exactBunBotY);
+      el.dome.setAttribute("d", D.d);
+      el.domeEdge.setAttribute("d", D.d);
+      el.clip.setAttribute("d", D.d);
+      const w = D.maxX - D.minX, hgt = D.maxY - D.minY;
+      const cx = (D.minX + D.maxX) / 2, cy = (D.minY + D.maxY) / 2;
+
+      // contact shadow of the bun on the lettuce (aligned to y=658, rx=298, ry=18 at t=0)
+      const [ccx, ccy] = proj(0, 0, 0);
+      el.contact.setAttribute("cx", f1(ccx));
+      el.contact.setAttribute("cy", f1(lerp(658 + (P.oy - OY0), ccy, P.pE)));
+      el.contact.setAttribute("rx", f1(lerp(298, 326, P.pE) * S * qx));
+      el.contact.setAttribute("ry", f1(lerp(18, 326, P.pE) * S * (P.pE < 0.02 ? qh : 1)));
+      el.contact.setAttribute("opacity", f3(0.17 * (1 - 0.4 * P.det)));
+
+      // shading & highlight (calibrated to art.js at t=0: hl at 402,342 rx=262 ry=176 rot -16°)
+      el.baseShade.setAttribute("cx", f1(cx)); el.baseShade.setAttribute("cy", f1(D.maxY + 0.16 * hgt));
+      el.baseShade.setAttribute("rx", f1(0.60 * w)); el.baseShade.setAttribute("ry", f1(0.24 * hgt));
+      el.baseShade.setAttribute("opacity", f3(0.72 * (1 - P.pE)));
+      el.rimShade.setAttribute("cx", f1(cx)); el.rimShade.setAttribute("cy", f1(cy));
+      el.rimShade.setAttribute("rx", f1(w / 2)); el.rimShade.setAttribute("ry", f1(hgt / 2));
+      el.rimShade.setAttribute("opacity", f3(0.55 * smooth(seg(P.pE, 0.3, 1))));
+      const hlx = D.minX + lerp(0.334, 0.34, P.pE) * w;
+      const hly = D.minY + lerp(0.213, 0.30, P.pE) * hgt;
+      el.hl.setAttribute("cx", f1(hlx)); el.hl.setAttribute("cy", f1(hly));
+      el.hl.setAttribute("rx", f1(lerp(0.395, 0.34, P.pE) * w));
+      el.hl.setAttribute("ry", f1(lerp(0.447, 0.24, P.pE) * hgt));
+      el.hl.setAttribute("transform", `rotate(${f1(lerp(-16, -32, P.pE))} ${f1(hlx)} ${f1(hly)})`);
+      el.hl.setAttribute("opacity", f3(this.hl * lerp(1, dotMode.hideFace ? 0.32 : 0.55, P.det)));
+
+      /* shadows (ground shadow calibrated to art.js at t=0: cy=898, rx=276, ry=18) */
+      const [gx, gy] = proj(0, GROUND_H - 8, 0);
+      el.ground.setAttribute("cx", f1(gx));
+      el.ground.setAttribute("cy", f1(lerp(898 + (P.oy - OY0), gy, P.pE)));
+      el.ground.setAttribute("rx", f1(276 * S));
+      el.ground.setAttribute("ry", f1(lerp(18, 276 * Math.max(0.06, s), P.pE) * S));
+      el.ground.setAttribute("opacity", f3(0.20 * (1 - smooth(seg(P.pE, 0.0, 0.45)))));
+      el.float.setAttribute("cx", f1(cx)); el.float.setAttribute("cy", f1(cy + 0.07 * w));
+      el.float.setAttribute("rx", f1(0.52 * w)); el.float.setAttribute("ry", f1(0.52 * w));
+      el.float.setAttribute("opacity", f3(0.22 * smooth(seg(P.pE, 0.55, 1))));
+
+      /* face decal */
+      const F = faceFrame(P.phi);
+      const ndv = F.n[1] * s + F.n[2] * c;
+      const vis = smooth(seg(ndv, 0.05, 0.35));
+      const compW = 1 - smooth(seg(t, 0, 0.22)); // neutralize initial tangent foreshortening so t=0 is exact 33×33
+      const place = (du, dv, refSX = FACE0_CAL.sx0, refSY = FACE0_CAL.sy0) => {
+        const at = (e) => [F.C[0] + (du + e[0]) * F.eu[0] + (dv + e[1]) * F.ev[0],
+                           F.C[1] + (du + e[0]) * F.eu[1] + (dv + e[1]) * F.ev[1],
+                           F.C[2] + (du + e[0]) * F.eu[2] + (dv + e[1]) * F.ev[2]];
+        const eps = 4;
+        const p0 = proj(...wrap(...at([0, 0])));
+        const pu = proj(...wrap(...at([eps, 0])));
+        const pv = proj(...wrap(...at([0, eps])));
+        const cxm = lerp(1, 1 / refSX, compW);
+        const cym = lerp(1, 1 / refSY, compW);
+        const a = [(pu[0] - p0[0]) / eps * cxm, (pu[1] - p0[1]) / eps * cxm];
+        const b = [(pv[0] - p0[0]) / eps * cym, (pv[1] - p0[1]) / eps * cym];
+        return `matrix(${f3(a[0])} ${f3(a[1])} ${f3(-b[0])} ${f3(-b[1])} ${f1(p0[0])} ${f1(p0[1])})`;
+      };
+
+      // Default eyes start as exact 33×33 round dots (matching burger-motion idle),
+      // subtly perk and glance up as the camera rises, blink on top arrival,
+      // and settle slightly larger (39×39) so the small dot stays crisp & legible.
+      const perk = bell(seg(P.t, 0.04, 0.50));
+      const eyeDX = lerp(FACE0_CAL.eyeDU0, 94, P.det);
+      const eyeV = lerp(FACE0_CAL.eyeDV0, 18, P.det) + P.gazeV;
+      const eyeRX = lerp(33 - 2 * perk, 40, P.det);
+      const eyeRY = lerp(33 + 2.5 * perk, 40, P.det) * (1 - 0.88 * blink);
+      for (const [k, sx] of [["eyeL", -1], ["eyeR", 1]]) {
+        const e = el[k];
+        e.setAttribute("rx", f1(eyeRX)); e.setAttribute("ry", f1(Math.max(2.5, eyeRY)));
+        e.setAttribute("transform", place(sx * eyeDX, eyeV));
+      }
+      el.mouth.setAttribute("stroke-width", f1(lerp(13, 16, P.det)));
+      const mouthDV = lerp(FACE0_CAL.mouthDV0, -38, P.det) + P.gazeV * 0.4;
+      const mouthScale = lerp(1, 0.72, P.det);
+      el.mouth.setAttribute("transform", place(0, mouthDV, FACE0_CAL.msx0, FACE0_CAL.msy0) + ` scale(${f3(mouthScale)} ${f3(lerp(1, 0.95, P.det))})`);
+      for (const [k, sx] of [["blushL", -1], ["blushR", 1]]) {
+        el[k].setAttribute("transform", place(sx * 152, FACE0_CAL.mouthDV0 - 10));
+        el[k].setAttribute("opacity", f3(P.blush));
+      }
+      el.face.setAttribute("opacity", f3(vis * P.faceAlpha));
+      return P;
+    }
+  }
+
+  /* ---------- camera inset (side view) ---------- */
+  function drawInset(svg, P) {
+    const cx = 58, cy = 80;
+    const r = lerp(70, 84, P.pE);
+    const th = P.theta;
+    const camX = cx + r * Math.cos(th), camY = cy - r * Math.sin(th);
+    const ang = Math.atan2(cy - camY, cx - camX) / DEG;
+    let arc = "";
+    for (let i = 0; i <= 24; i++) {
+      const a = lerp(0, 90, i / 24) * DEG;
+      arc += (i ? "L" : "M") + f1(cx + 76 * Math.cos(a)) + " " + f1(cy - 76 * Math.sin(a));
+    }
+    svg.innerHTML = `
+      <path d="${arc}" fill="none" stroke="rgba(255,255,255,.25)" stroke-dasharray="2 3"/>
+      <line x1="14" y1="${cy + 18}" x2="158" y2="${cy + 18}" stroke="rgba(255,255,255,.15)"/>
+      <path d="M${cx - 26} ${cy + 6} Q${cx - 26} ${cy - 18} ${cx} ${cy - 18} Q${cx + 26} ${cy - 18} ${cx + 26} ${cy + 6} Z" fill="rgba(255,240,210,.85)"/>
+      <rect x="${cx - 28}" y="${cy + 6}" width="56" height="4" rx="2" fill="#A8D07E"/>
+      <rect x="${cx - 24}" y="${cy + 10}" width="48" height="8" rx="4" fill="rgba(255,230,190,.75)"/>
+      <path d="M${f1(camX)} ${f1(camY)} L${f1(cx + 30 * Math.cos((ang + 160) * DEG) + (camX - cx) * 0.0)} ${f1(camY)}" stroke="none"/>
+      <g transform="translate(${f1(camX)} ${f1(camY)}) rotate(${f1(ang)})">
+        <path d="M6 0 L40 -16 M6 0 L40 16" stroke="rgba(193,224,153,.55)" stroke-width="1"/>
+        <rect x="-11" y="-6" width="16" height="12" rx="2.5" fill="#C1E099"/>
+        <path d="M5 -4 L10 -6 L10 6 L5 4 Z" fill="#C1E099"/>
+      </g>
+      <text x="${cx + 80}" y="${cy + 4}" fill="rgba(255,255,255,.5)" font-family="Consolas,monospace" font-size="8">FRONT</text>
+      <text x="${cx - 8}" y="10" fill="rgba(255,255,255,.5)" font-family="Consolas,monospace" font-size="8">TOP</text>
+      <text x="10" y="112" fill="#fff" font-family="Consolas,monospace" font-size="9">PITCH ${(P.theta / DEG).toFixed(0).padStart(2, "0")}°</text>`;
+  }
+
+  /* ---------- page wiring ---------- */
+  const newSvg = document.getElementById("new-svg");
+  const newBg = document.getElementById("new-stage-bg");
+  const oldBg = document.getElementById("old-stage-bg");
+  const oldStage = document.getElementById("old-stage");
+  const hud = document.getElementById("hud");
+  const inset = document.getElementById("inset");
+  const scrub = document.getElementById("scrub");
+  const scrubOut = document.getElementById("scrub-out");
+  const R = new MorphRenderer(newSvg);
+
+  const FWD_DUR = 1.30; // s at 1×
+  const RET_DUR = 1.05; // s at 1× (~0.8× snappier return)
+  let speed = 1, prog = 0, dir = 0, flowDir = 1, stripDir = 1, loop = false, settle = null, loopTimer = 0;
+  let paletteId = "teal";
+  let lastNow = performance.now();
+
+  const FWD_KEYS = [0, 0.12, 0.24, 0.36, 0.5, 0.64, 0.8, 1];
+  const RET_KEYS = [1, 0.86, 0.72, 0.58, 0.44, 0.30, 0.15, 0];
+  const thumbs = [];
+  const strip = document.getElementById("strip");
+  for (let i = 0; i < 8; i++) {
+    const fig = document.createElement("figure");
+    fig.className = "frame";
+    fig.innerHTML = `<div class="stage"><svg class="main" viewBox="0 0 1024 1024"></svg></div><figcaption></figcaption>`;
+    strip.appendChild(fig);
+    const r = new MorphRenderer(fig.querySelector("svg"));
+    const th = { r, k: FWD_KEYS[i], bg: fig.querySelector(".stage"), cap: fig.querySelector("figcaption") };
+    thumbs.push(th);
+    fig.addEventListener("click", () => {
+      stopPlay();
+      flowDir = stripDir;
+      prog = th.k;
+      settle = null;
+      syncOldToProg(prog);
+    });
+  }
+
+  function renderThumbs() {
+    const keys = stripDir < 0 ? RET_KEYS : FWD_KEYS;
+    thumbs.forEach((th, i) => {
+      th.k = keys[i];
+      th.cap.textContent = `t = ${th.k.toFixed(2)}`;
+      th.r.render(th.k, { dir: stripDir });
+    });
+  }
+
+  function setPalette(id) {
+    paletteId = id;
+    const p = PALETTES[id];
+    R.setPalette(p);
+    applyPaletteVars(newBg, p);
+    applyPaletteVars(oldBg, p);
+    thumbs.forEach((th) => { th.r.setPalette(p); applyPaletteVars(th.bg, p); });
+    renderThumbs();
+    document.documentElement.style.setProperty("--accent", p.lettuce[0]);
+    document.querySelectorAll(".swatch").forEach((s) => s.setAttribute("aria-pressed", s.dataset.p === id ? "true" : "false"));
+    window.__oldBot?.setPalette(id);
+  }
+  const sw = document.getElementById("swatches");
+  Object.entries(PALETTES).forEach(([id, p]) => {
+    const b = document.createElement("button");
+    b.className = "swatch"; b.dataset.p = id; b.title = p.label;
+    b.style.setProperty("--a", p.bun[0]); b.style.setProperty("--b", p.lettuce[1]);
+    b.addEventListener("click", () => setPalette(id));
+    sw.appendChild(b);
+  });
+
+  function syncOldToProg(p) {
+    const old = window.__oldBot;
+    if (old) {
+      old.formKind = p > 0 ? "dot" : "full";
+      old.formFromKind = "full";
+      old.formFrom = old.formTo = old.formTarget = old.formE = p;
+      old.formDir = 0;
+    }
+    oldStage.style.transition = "none";
+    oldStage.style.transform = `scale(${lerp(1, 0.74, p).toFixed(4)})`;
+    oldStage.classList.toggle("is-snap-preview", p >= 0.5);
+  }
+  window.__syncOldToProg = syncOldToProg;
+
+  function stopPlay() { dir = 0; clearTimeout(loopTimer); }
+  function play(d) {
+    clearTimeout(loopTimer);
+    dir = d; flowDir = d; settle = null;
+    const old = window.__oldBot;
+    oldStage.style.setProperty("--snap-ms", `${Math.round(220 / speed)}ms`);
+    oldStage.style.transform = "";
+    if (old) {
+      old.formDur = (d > 0 ? FWD_DUR : RET_DUR) / speed;
+      if (d > 0 && old.formTarget === 1) {
+        old.setForm("full", { immediate: true });
+        oldStage.style.transition = "none";
+        oldStage.classList.remove("is-snap-preview");
+        void oldStage.offsetWidth;
+      } else if (d < 0 && old.formTarget === 0) {
+        old.setForm("dot", { immediate: true });
+        oldStage.style.transition = "none";
+        oldStage.classList.add("is-snap-preview");
+        void oldStage.offsetWidth;
+      }
+      old.setForm(d > 0 ? "dot" : "full");
+    }
+    oldStage.style.transition = "";
+    oldStage.classList.toggle("is-snap-preview", d > 0);
+  }
+  document.getElementById("btn-dot").addEventListener("click", () => { if (prog >= 1) prog = 0; play(1); });
+  document.getElementById("btn-full").addEventListener("click", () => { if (prog <= 0) prog = 1; play(-1); });
+  const loopBtn = document.getElementById("btn-loop");
+  loopBtn.addEventListener("click", () => {
+    loop = !loop;
+    loopBtn.setAttribute("aria-pressed", String(loop));
+    if (loop && dir === 0) play(prog >= 0.5 ? -1 : 1);
+  });
+  document.querySelectorAll(".speed").forEach((b) => b.addEventListener("click", () => {
+    speed = Number(b.dataset.speed);
+    document.querySelectorAll(".speed").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  }));
+  function setDotMode(id) {
+    if (!DOT_MODES[id]) return;
+    dotModeId = id;
+    dotMode = DOT_MODES[id];
+    document.querySelectorAll(".dot-size").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.dotMode === id)));
+    renderThumbs();
+  }
+  document.querySelectorAll(".dot-size").forEach((b) => b.addEventListener("click", () => setDotMode(b.dataset.dotMode)));
+  document.querySelectorAll(".strip-dir").forEach((b) => b.addEventListener("click", () => {
+    stripDir = Number(b.dataset.dir);
+    document.querySelectorAll(".strip-dir").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    renderThumbs();
+  }));
+  const insetBtn = document.getElementById("btn-inset");
+  insetBtn.addEventListener("click", () => {
+    inset.hidden = !inset.hidden;
+    insetBtn.setAttribute("aria-pressed", String(!inset.hidden));
+  });
+  scrub.addEventListener("input", () => { stopPlay(); settle = null; prog = Number(scrub.value); syncOldToProg(prog); });
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space") { e.preventDefault(); play(prog >= 0.5 ? -1 : 1); }
+  });
+
+  function tick(now) {
+    const dt = Math.min(0.05, (now - lastNow) / 1000);
+    lastNow = now;
+    if (dir !== 0) {
+      const dur = dir > 0 ? FWD_DUR : RET_DUR;
+      prog += (dir * dt * speed) / dur;
+      if (prog >= 1 || prog <= 0) {
+        prog = clamp(prog);
+        settle = { kind: prog >= 1 ? "dot" : "full", at: now };
+        const was = dir;
+        dir = 0;
+        if (loop) loopTimer = setTimeout(() => play(-was), 1100 / speed);
+      }
+    }
+    const opt = { dir: flowDir };
+    if (settle) {
+      const age = ((now - settle.at) / 1000) * speed;
+      if (age < 1.2) opt.settle = { kind: settle.kind, age };
+    }
+    if (dir === 0 && (prog === 0 || prog === 1)) {
+      opt.breath = 0.012 * Math.sin(now / 1000 * 2.4);
+      const ph = (now / 1000) % 3.8;
+      opt.blink = ph < 0.16 ? bell(ph / 0.16) : 0;
+    }
+    const P = R.render(prog, opt);
+    if (!inset.hidden) drawInset(inset, P);
+    const dirLabel = flowDir < 0 ? "回程" : "去程";
+    hud.innerHTML = `<b>${P.phase}</b><br>${dirLabel} · t ${prog.toFixed(3)} · pitch ${(P.theta / DEG).toFixed(0)}° · scale ${P.S.toFixed(2)}`;
+    if (document.activeElement !== scrub) scrub.value = String(prog);
+    scrubOut.textContent = prog.toFixed(3);
+    requestAnimationFrame(tick);
+  }
+
+  const sp = new URLSearchParams(location.search);
+  const qt = sp.get("t");
+  const qdir = sp.get("dir");
+  const qmode = sp.get("mode");
+  if (qmode && DOT_MODES[qmode]) setDotMode(qmode);
+  if (qdir === "-1" || qdir === "ret") {
+    flowDir = -1;
+    stripDir = -1;
+    document.querySelectorAll(".strip-dir").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.dir === "-1")));
+  }
+  if (qt != null && !Number.isNaN(Number(qt))) prog = clamp(Number(qt));
+  syncOldToProg(prog);
+  setPalette(paletteId);
+  requestAnimationFrame(tick);
+  window.__newMorph = {
+    pose, R, setPalette, setDotMode,
+    setDotScale: (s) => { dotMode = { ...dotMode, scale: s }; renderThumbs(); },
+  };
+})();
+</script>
+
+<script>
+/* ============================================================
+   Old renderer: load burger-motion as-is (no copy) for side-by-side.
+   Override the source with ?bm=<base url ending in /src/>.
+   ============================================================ */
+(function () {
+  const ORDER = [
+    "math.js", "tables.js", "burger/palette.js", "grok/geometry-data.js", "grok/math.js",
+    "grok/tables.js", "grok/pose.js", "grok/tricks.js", "grok/fx.js", "grok/eyes.js",
+    "burger/art.js", "burger/face-map.js", "grok/engine.js", "decor.js", "tricks.js",
+    "burger/body-pose.js", "burger/body-dynamics.js", "scheduler.js", "fx.js", "character.js",
+  ];
+  const base = new URLSearchParams(location.search).get("bm") || "../../../personal_icon/burger-motion/src/";
+  const load = (src) => new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = base + src; s.async = false;
+    s.onload = res; s.onerror = () => rej(new Error(src));
+    document.head.appendChild(s);
+  });
+  (async () => {
+    try {
+      for (const f of ORDER) await load(f);
+      const bot = new window.BurgerCharacter(document.getElementById("old-svg"), {
+        state: "idle", palette: "teal", followPointer: false,
+      });
+      window.__oldBot = bot;
+      const sel = document.querySelector(".swatch[aria-pressed='true']");
+      if (sel) bot.setPalette(sel.dataset.p);
+      const qt = new URLSearchParams(location.search).get("t");
+      const p = qt != null && !Number.isNaN(Number(qt)) ? Math.min(1, Math.max(0, Number(qt))) : 0;
+      if (p > 0) window.__syncOldToProg?.(p);
+    } catch (err) {
+      const box = document.getElementById("old-missing");
+      box.hidden = false;
+      box.innerHTML = `未能加载 burger-motion（${err.message}）<br>旧版对比不可用。<br>默认路径 <code>${base}</code><br>可用 <code>?bm=/burger-motion/src/</code> 指定。`;
+    }
+  })();
+})();
+</script>
+</body>
+</html>

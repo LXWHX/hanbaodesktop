@@ -118,8 +118,11 @@
       this.formTo = 0;
       this.formTarget = 0;
       this.formAt = 0;
-      this.formDur = 1.05;
+      this.formDur = 1.30;
       this.formDir = 0;
+      this.formFlowDir = 1;
+      this.formSettle = null;
+      this._morphBlinkFired = false;
       this._formBump = 0;
 
       /* burger-only decor springs */
@@ -269,6 +272,10 @@
         // sweep around the bun afterwards (worse with pointer follow, where
         // the mouth is already rotated by the mouse).
         faceTurn() {
+          // During the 3D pitch-camera morph (formE > 0), the dome-surface matrix
+          // on grok.eyePose owns eye placement; keep the 2D cylindrical turn off so
+          // the two projections do not double-shift the eyes.
+          if (self.formE > 0.0005) return null;
           // formE is the tier-morph position (0 = full, 1 = replica target),
           // so it measures the disc's presence in both directions.
           const replicaInvolved = self.formKind === "replica" || self.formFromKind === "replica";
@@ -439,13 +446,20 @@
 
       const nextForm = meta.form && meta.form !== "full" ? 1 : 0;
       const changedForm = !opts.immediate && nextForm !== this.formTarget;
-      if (changedForm) this.formDur = meta.formDur ?? 1.05;
+      const nextKind = meta.form || "full";
+      if (changedForm) {
+        const flowDir = nextForm > this.formE ? 1 : -1;
+        this.formDur = meta.formDur ?? (flowDir > 0 ? (nextKind === "dot" ? 1.30 : 1.05) : 1.05);
+      }
       const prevKind = this.formKind;
       if (opts.immediate) {
         this.formE = this.formFrom = this.formTo = this.formTarget = nextForm;
-        this.formKind = meta.form || "full";
+        this.formKind = nextKind;
         this.formFromKind = this.formKind;
         this.formDir = 0;
+        this.formFlowDir = nextForm > 0 ? 1 : -1;
+        this.formSettle = null;
+        this._morphBlinkFired = false;
       } else if (changedForm) {
         this.formTarget = nextForm;
         this.formFrom = this.formE;
@@ -453,7 +467,10 @@
         this.formAt = now;
         this.formFromKind = prevKind;
         this.formDir = nextForm > this.formE ? 1 : -1;
-        this.formKind = meta.form || "full";
+        this.formFlowDir = this.formDir;
+        this.formKind = nextKind;
+        this.formSettle = null;
+        this._morphBlinkFired = false;
       } else {
         this.formKind = meta.form || this.formKind;
         this.formFromKind = this.formKind;
@@ -632,6 +649,9 @@
         this.formE = this.formFrom = this.formTo = this.formTarget = next;
         this.formKind = this.formFromKind = kind;
         this.formDir = 0;
+        this.formFlowDir = next > 0 ? 1 : -1;
+        this.formSettle = null;
+        this._morphBlinkFired = false;
       } else if (next !== this.formTarget) {
         this.formFrom = this.formE;
         this.formTo = next;
@@ -640,6 +660,10 @@
         this.formFromKind = this.formKind;
         this.formKind = kind;
         this.formDir = next > this.formE ? 1 : -1;
+        this.formFlowDir = this.formDir;
+        this.formDur = opts.dur ?? (this.formDir > 0 ? (kind === "dot" ? 1.30 : 1.05) : 1.05);
+        this.formSettle = null;
+        this._morphBlinkFired = false;
       } else {
         this.formKind = kind;
         this.formFromKind = kind;
@@ -1124,15 +1148,23 @@
         this.formAt = now;
         this.formFromKind = this.formKind;
         this.formDir = 0;
+        this.formSettle = null;
+        this._morphBlinkFired = false;
       } else {
         const fu = clamp((now - this.formAt) / (this.formDur * 1000), 0, 1);
-        this.formE = lerp(this.formFrom, this.formTo, easeInOutCubic(fu));
-        if (fu >= 1 && this.formFromKind !== this.formKind) {
+        this.formE = lerp(this.formFrom, this.formTo, fu);
+        if (fu >= 1 && (this.formFromKind !== this.formKind || this.formDir !== 0)) {
           // morph finished: from-kind must not linger as "replica", or skin
           // hooks that gate on it (faceTurn) would keep the returning full
           // burger's eyes on the flat disc anchor instead of the bun ring.
+          this.formSettle = { kind: this.formKind === "full" ? "full" : "dot", at: now };
           this.formFromKind = this.formKind;
           this.formDir = 0;
+          this._morphBlinkFired = false;
+        }
+        if (this.art.morphBlink > 0.5 && !this._morphBlinkFired && this.engine) {
+          this._morphBlinkFired = true;
+          g.GROK_EYES?.queueBlink?.(this.engine.blinkQueue, now);
         }
       }
       this._formBump = Math.sin(Math.PI * clamp(this.formE / 0.92, 0, 1));
@@ -1318,11 +1350,20 @@
         `matrix(${m11.toFixed(4)} ${m12.toFixed(4)} ${m12.toFixed(4)} ${m22.toFixed(4)} 0 0) ` +
         `translate(0 -${pivotY.toFixed(1)})`;
 
+      let formSettle = null;
+      if (this.formSettle) {
+        const age = (now - this.formSettle.at) / 1000;
+        if (age < 1.2) formSettle = { kind: this.formSettle.kind, age };
+        else this.formSettle = null;
+      }
+
       this.art.paint({
         formE: this.formE,
         formKind: this.formKind,
         formFromKind: this.formFromKind,
         formDir: this.formDir,
+        formFlowDir: this.formFlowDir,
+        formSettle,
         bodyXform: B,
         body: frame,
         top,
@@ -1340,14 +1381,10 @@
       });
 
       // Shared face gate for the Grok eyes (skin hooks eyeOverlayX/eyeReveal).
-      // The mouth hides while the bun is still "abstract" (faceAbstract > 0.5),
-      // so during a disc↔burger morph the eyes must use the same gate; a
-      // resting replica (formFromKind == formKind) keeps the vendored overlay
-      // gate. Keyed on the morph flags, not formE ≈ 1: easeInOutCubic crawls
-      // out of 1 for the first frames, and a formE threshold let the flat eyes
-      // flash on for a frame before the gate took over.
-      this._faceHidden = (this.art.faceAbstract || 0) > 0.5;
-      this._faceGate = replicaInvolved && this.formKind !== this.formFromKind;
+      // Works for both minimal `dot` and `replica` morphs so eyes and mouth fade
+      // in and out in lockstep.
+      this._faceGate = (this.art.faceAbstract || 0) > 0.001;
+      this._faceHidden = (this.art.faceAbstract || 0) > 0.99;
 
       // Eyes = B ∘ H ∘ translate(0 faceD). B applies once (shared with root);
       // H + faceD come from art.paint and must be read *after* it runs. The

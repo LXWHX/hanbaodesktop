@@ -28,6 +28,7 @@ import {
   type BatteryHistorySampleDto,
   type BatteryResidentStyle,
   type BatteryWidgetConfig,
+  type CapsuleLyricsMode,
   type ClipboardShelfLayout,
   type ClipboardShelfPayload,
   type DockEdge,
@@ -36,6 +37,8 @@ import {
   type IslandLayoutMode,
   type IslandPanelStyle,
   type LivePayPayload,
+  type LyricCandidateDto,
+  type MediaSmtcPayload,
   type ModuleStatus,
   type PetGameSnapshot,
   type PomodoroFocusPayload,
@@ -113,6 +116,7 @@ const capDivider = document.querySelector(".capsule-divider") as HTMLElement | n
 const capsuleTrack = document.getElementById("capsule-track") as HTMLElement;
 const capChipsPre = document.getElementById("cap-chips-pre") as HTMLElement;
 const capChips = document.getElementById("cap-chips") as HTMLElement;
+const capLyricsBand = document.getElementById("cap-lyrics-band") as HTMLDivElement;
 const capHealthBadges = document.getElementById("cap-health-badges") as HTMLElement;
 const capInputLights = document.getElementById("cap-input-lights") as HTMLElement;
 const capHudNotice = document.getElementById("cap-hud-notice") as HTMLElement;
@@ -225,6 +229,7 @@ let prevHealthSedentaryPending = false;
 let healthStateSeeded = false;
 let edgeGlowTimer: number | null = null;
 let lastChipsHtmlKey = "";
+let lastLyricsBandKey = "";
 
 function triggerEdgeGlow(color = "#38bdf8") {
   if (!state || state.config.general.edge_glow_enabled === false) return;
@@ -1059,6 +1064,7 @@ function showInputHudNotice(payload: {
     void invoke("resize_island_capsule", {
       horizVisW: hudW,
       vertVisH: dynamicCapsuleVertH,
+      horizVisH: sentWindowHorizH,
     }).catch(() => {});
   } else if (isSide && sentWindowVertH < hudH) {
     ySpring.pos += (hudH - sentWindowVertH) * 0.5;
@@ -1197,6 +1203,12 @@ function updateCapsuleClockAndChips() {
   if (!state) return;
   const hiddenCaps = new Set(gen?.capsule_hidden_modules ?? []);
   const orderedMods = getEnabledModules().filter((m) => !hiddenCaps.has(m.manifest.id));
+
+  let lyricsBandHtml = "";
+  let lyricsBandRowCount = 0;
+  let lyricsBandMediaModId = "";
+  let lyricsBandFallbackTitle = "";
+  let lyricsBandIsPlaying = false;
 
   const chips: {
     moduleId: string;
@@ -1473,6 +1485,62 @@ function updateCapsuleClockAndChips() {
         break;
       }
 
+      case "media-smtc": {
+        const m = state.module_data["media-smtc"] as MediaSmtcPayload | undefined;
+        const capsuleLyricsOn = m?.capsule_lyrics_enabled !== false;
+        const pausedHidden = Boolean(m?.hide_lyrics_when_paused) && m?.playback_status !== "playing";
+        if (m && m.has_session && m.title && capsuleLyricsOn && !m.overlay_enabled && !pausedHidden) {
+          const isPlaying = m.playback_status === "playing";
+          const pos = mediaPosSecs(m);
+          const idx = m.lyrics_status === "synced" ? mediaActiveLineIdx(m, pos) : -1;
+          const activeLine = idx >= 0 ? m.lines[idx] : null;
+          const lyricMain = activeLine?.text?.trim() || "";
+          const fallbackTitle = m.artist ? `${m.title} - ${m.artist}` : m.title;
+          const maxLines = Math.max(1, Math.min(3, m.overlay_max_lines || 2));
+          const capMode: "compact" | "wide" = isSide
+            ? "compact"
+            : m.capsule_lyrics_mode === "wide" || m.capsule_lyrics_mode === "stacked"
+              ? "wide"
+              : "compact";
+          const useInnerBand = !isSide && maxLines >= 2;
+          const dotHtml = `<span class="cap-media-dot${isPlaying ? " is-playing" : ""}"></span>`;
+
+          if (useInnerBand) {
+            const rows = buildCapsuleLyricRows(m, maxLines);
+            lyricsBandRowCount = rows.length;
+            lyricsBandMediaModId = mod.manifest.id;
+            lyricsBandFallbackTitle = m.title;
+            lyricsBandIsPlaying = isPlaying;
+            lyricsBandHtml = rows
+              .map(
+                (r) =>
+                  `<div class="cap-lyric-row is-${r.kind}">${r.kind === "main" ? dotHtml : ""}<span class="cap-lyric-row-text">${escResHtml(r.text)}</span></div>`
+              )
+              .join("");
+          } else if (capMode === "wide") {
+            const mainTxt = lyricMain || fallbackTitle;
+            chips.push({
+              moduleId: mod.manifest.id,
+              iconName: null,
+              text: "",
+              rawHtml: `<span class="cap-media-chip is-wide">${dotHtml}<span class="cap-media-text">${escResHtml(mainTxt)}</span></span>`,
+              wide: true,
+            });
+          } else {
+            const mainTxt = isSide
+              ? (lyricMain || m.title).slice(0, 6)
+              : (lyricMain || fallbackTitle);
+            chips.push({
+              moduleId: mod.manifest.id,
+              iconName: "music",
+              text: mainTxt.length > 22 ? `${mainTxt.slice(0, 22)}…` : mainTxt,
+              highlight: isPlaying,
+            });
+          }
+        }
+        break;
+      }
+
       case "ai-agent-hud": {
         const chipsBeforeAgent = chips.length;
         const hud = state.module_data["ai-agent-hud"] as AiAgentHudPayload | undefined;
@@ -1613,6 +1681,17 @@ function updateCapsuleClockAndChips() {
     }
   }
 
+  if (chips.length === 0 && lyricsBandRowCount > 0 && lyricsBandMediaModId) {
+    chips.push({
+      moduleId: lyricsBandMediaModId,
+      iconName: "music",
+      text: lyricsBandFallbackTitle.length > 20
+        ? `${lyricsBandFallbackTitle.slice(0, 20)}…`
+        : lyricsBandFallbackTitle,
+      highlight: lyricsBandIsPlaying,
+    });
+  }
+
   const mascotPos = gen?.mascot_capsule_position ?? "left";
   const showMascot = gen?.show_mascot_in_capsule !== false;
   const mascotCentered = mascotPos === "center" && showMascot;
@@ -1662,6 +1741,21 @@ function updateCapsuleClockAndChips() {
     };
     bindAiCapsuleClick(capChips);
   }
+
+  const nextBandKey = `${lyricsBandRowCount}|${lyricsBandHtml}`;
+  if (nextBandKey !== lastLyricsBandKey) {
+    lastLyricsBandKey = nextBandKey;
+    if (lyricsBandRowCount > 0) {
+      capLyricsBand.innerHTML = lyricsBandHtml;
+      capLyricsBand.dataset.rows = String(lyricsBandRowCount);
+      capLyricsBand.hidden = false;
+    } else {
+      capLyricsBand.innerHTML = "";
+      capLyricsBand.dataset.rows = "0";
+      capLyricsBand.hidden = true;
+    }
+  }
+  capsule.classList.toggle("has-lyrics-band", lyricsBandRowCount > 0);
 
   syncHealthBadges();
   syncInputStatusLights();
@@ -4818,6 +4912,8 @@ function moduleTabIcon(moduleId: string): IconName {
       return "wallet";
     case "word-cards":
       return "book";
+    case "media-smtc":
+      return "lyrics";
     default:
       return "spark";
   }
@@ -6030,6 +6126,678 @@ function renderWordCardsCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   });
 }
 
+let mediaSearchOpen = false;
+let mediaSearchLoading = false;
+let mediaSearchQuery = "";
+let mediaSearchResults: LyricCandidateDto[] = [];
+let mediaTranslating = false;
+let mediaLastTrackKey = "";
+let mediaLastActiveIdx = -2;
+let mediaLastCapsuleLineKey = "";
+let mediaCopyToast = "";
+let mediaCopyToastTimer: number | null = null;
+let mediaUserScrollLockUntil = 0;
+let mediaUserScrollTop: number | null = null;
+let mediaProgrammaticScrollUntil = 0;
+let mediaScrollResumeTimer: number | null = null;
+
+function clearMediaUserScrollLock() {
+  mediaUserScrollLockUntil = 0;
+  mediaUserScrollTop = null;
+  if (mediaScrollResumeTimer !== null) {
+    window.clearTimeout(mediaScrollResumeTimer);
+    mediaScrollResumeTimer = null;
+  }
+}
+
+function scrollLyricsBoxToActive(box: HTMLElement, smooth: boolean) {
+  const activeEl = box.querySelector<HTMLElement>(".media-lyric-line.is-active");
+  if (!activeEl) return;
+  mediaProgrammaticScrollUntil = performance.now() + (smooth ? 550 : 120);
+  if (smooth) {
+    activeEl.scrollIntoView({ block: "center", behavior: "smooth" });
+  } else {
+    const prevBehavior = box.style.scrollBehavior;
+    box.style.scrollBehavior = "auto";
+    box.scrollTop = Math.max(0, activeEl.offsetTop - (box.clientHeight - activeEl.offsetHeight) / 2);
+    box.style.scrollBehavior = prevBehavior;
+  }
+}
+
+function markUserLyricsScroll(box: HTMLElement) {
+  mediaUserScrollLockUntil = performance.now() + 2000;
+  mediaUserScrollTop = box.scrollTop;
+  if (mediaScrollResumeTimer !== null) {
+    window.clearTimeout(mediaScrollResumeTimer);
+    mediaScrollResumeTimer = null;
+  }
+  const m = state?.module_data["media-smtc"] as MediaSmtcPayload | undefined;
+  if (m?.playback_status !== "playing") {
+    return;
+  }
+  mediaScrollResumeTimer = window.setTimeout(() => {
+    mediaScrollResumeTimer = null;
+    mediaUserScrollLockUntil = 0;
+    mediaUserScrollTop = null;
+    const liveBox = document.querySelector<HTMLElement>(".media-lyrics-box");
+    if (liveBox && liveBox.isConnected) {
+      scrollLyricsBoxToActive(liveBox, true);
+    }
+  }, 2000);
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for no-activate WebView2 windows.
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "true");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function mediaPosSecs(m: MediaSmtcPayload): number {
+  let pos = m.position_secs || 0;
+  if (m.playback_status === "playing" && m.position_updated_at_ms > 0) {
+    pos += Math.max(0, (Date.now() - m.position_updated_at_ms) / 1000);
+  }
+  pos += (m.offset_ms || 0) / 1000;
+  if (m.duration_secs > 1) {
+    pos = Math.min(pos, m.duration_secs);
+  }
+  return Math.max(0, pos);
+}
+
+function mediaActiveLineIdx(m: MediaSmtcPayload, posSecs: number): number {
+  if (!m.lines || m.lines.length === 0) return -1;
+  let lo = 0;
+  let hi = m.lines.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (m.lines[mid].time_secs <= posSecs + 0.08) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
+function formatMediaMmSs(secs: number): string {
+  const s = Math.max(0, Math.floor(secs || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function patchMediaSettings(patch: Record<string, unknown>) {
+  if (!state) return;
+  const cur = (state.config.modules["media-smtc"]?.settings ?? {}) as Record<string, unknown>;
+  const next = { ...cur, ...patch };
+  if (!state.config.modules["media-smtc"]) {
+    state.config.modules["media-smtc"] = { enabled: true, settings: next };
+  } else {
+    state.config.modules["media-smtc"].settings = next;
+  }
+  void invoke("set_module_settings", { moduleId: "media-smtc", settings: next });
+}
+
+function buildCapsuleLyricRows(
+  m: MediaSmtcPayload,
+  targetRows: number
+): { kind: "roma" | "main" | "trans" | "next" | "sub"; text: string }[] {
+  const pos = mediaPosSecs(m);
+  const idx = m.lyrics_status === "synced" ? mediaActiveLineIdx(m, pos) : -1;
+  const activeLine = idx >= 0 ? m.lines[idx] : null;
+  const fallbackTitle = m.artist ? `${m.title} - ${m.artist}` : m.title;
+  const main = activeLine?.text?.trim() || fallbackTitle || m.title;
+  const roma = m.show_roma ? (activeLine?.roma?.trim() || "") : "";
+  const trans = m.show_trans ? (activeLine?.trans?.trim() || "") : "";
+  const next1 = idx >= 0 ? (m.lines[idx + 1]?.text?.trim() || "") : "";
+  const next2 = idx >= 0 ? (m.lines[idx + 2]?.text?.trim() || "") : "";
+
+  if (targetRows >= 3) {
+    if (roma && trans) {
+      return [
+        { kind: "roma", text: roma },
+        { kind: "main", text: main },
+        { kind: "trans", text: trans },
+      ];
+    }
+    if (trans && next1) {
+      return [
+        { kind: "main", text: main },
+        { kind: "trans", text: trans },
+        { kind: "next", text: next1 },
+      ];
+    }
+    if (roma && next1) {
+      return [
+        { kind: "roma", text: roma },
+        { kind: "main", text: main },
+        { kind: "next", text: next1 },
+      ];
+    }
+    if (next1 && next2) {
+      return [
+        { kind: "main", text: main },
+        { kind: "next", text: next1 },
+        { kind: "next", text: next2 },
+      ];
+    }
+  }
+
+  if (targetRows >= 2) {
+    if (trans) {
+      return [
+        { kind: "main", text: main },
+        { kind: "trans", text: trans },
+      ];
+    }
+    if (roma) {
+      return [
+        { kind: "roma", text: roma },
+        { kind: "main", text: main },
+      ];
+    }
+    if (next1) {
+      return [
+        { kind: "main", text: main },
+        { kind: "next", text: next1 },
+      ];
+    }
+    if (fallbackTitle && fallbackTitle !== main) {
+      return [
+        { kind: "main", text: main },
+        { kind: "sub", text: fallbackTitle },
+      ];
+    }
+  }
+
+  return [{ kind: "main", text: main }];
+}
+
+function syncMediaLiveDom() {
+  if (!state) return;
+  const m = state.module_data["media-smtc"] as MediaSmtcPayload | undefined;
+  if (!m || !m.has_session) return;
+
+  const pos = mediaPosSecs(m);
+  const activeIdx = m.lyrics_status === "synced" ? mediaActiveLineIdx(m, pos) : -1;
+
+  // Update capsule only when active line changes (zero DOM churn).
+  if (morphPhase === "collapsed") {
+    const lineKey = `${m.track_key}|${activeIdx}|${m.capsule_lyrics_mode}|${m.capsule_lyrics_enabled}|${m.hide_lyrics_when_paused}|${m.overlay_max_lines}|${m.overlay_enabled}|${m.show_roma}|${m.show_trans}|${m.playback_status}`;
+    if (lineKey !== mediaLastCapsuleLineKey) {
+      mediaLastCapsuleLineKey = lineKey;
+      updateCapsuleClockAndChips();
+      syncDynamicCapsuleSize();
+    }
+  }
+
+  // Update progress & active line in expanded card smoothly without rebuilding DOM.
+  if (morphPhase === "open" || morphPhase === "opening") {
+    const progFill = document.querySelector<HTMLElement>(".media-prog-fill");
+    const posLabel = document.querySelector<HTMLElement>("#media-pos-label");
+    if (progFill && m.duration_secs > 1) {
+      const pct = Math.max(0, Math.min(100, (pos / m.duration_secs) * 100));
+      progFill.style.width = `${pct.toFixed(2)}%`;
+    }
+    if (posLabel) {
+      posLabel.textContent = formatMediaMmSs(pos);
+    }
+    if (activeIdx !== mediaLastActiveIdx) {
+      mediaLastActiveIdx = activeIdx;
+      const box = document.querySelector<HTMLElement>(".media-lyrics-box");
+      if (box) {
+        box.querySelectorAll<HTMLElement>(".media-lyric-line").forEach((el) => {
+          const idx = Number(el.dataset.lineIdx);
+          const isAct = idx === activeIdx;
+          el.classList.toggle("is-active", isAct);
+        });
+        if (performance.now() >= mediaUserScrollLockUntil) {
+          scrollLyricsBoxToActive(box, true);
+        }
+      }
+    }
+  }
+}
+
+function renderMediaSmtcCard(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
+  const m = state?.module_data["media-smtc"] as MediaSmtcPayload | undefined;
+  if (!m || !m.has_session) {
+    delete card.dataset.mediaRenderKey;
+    card.innerHTML = `
+      <div class="card-head">
+        <div class="card-title"><span class="np-icon">${icon("lyrics", 14)}</span><span>媒体与歌词</span></div>
+        <button type="button" class="np-btn mini" id="btn-media-cfg">${icon("settings", 12)}</button>
+      </div>
+      <div class="media-lyric-empty" style="padding:36px 12px">
+        <div style="font-weight:700;margin-bottom:4px">暂未检测到音乐播放</div>
+        <div>打开 Spotify、网易云或 QQ 音乐播放歌曲后自动显示歌词与控制</div>
+      </div>
+    `;
+    card.querySelector("#btn-media-cfg")?.addEventListener("click", () => {
+      void invoke("open_onboarding", { step: 2, section: "media-smtc" });
+    });
+    if (!fullPage) bindCompactExpand(card);
+    return;
+  }
+
+  if (m.track_key !== mediaLastTrackKey) {
+    mediaLastTrackKey = m.track_key;
+    mediaLastActiveIdx = -2;
+    mediaTranslating = false;
+    mediaSearchResults = [];
+    clearMediaUserScrollLock();
+  }
+  if (m.has_trans && mediaTranslating) {
+    mediaTranslating = false;
+  }
+
+  const renderKey = [
+    m.track_key,
+    m.title,
+    m.artist,
+    m.album,
+    m.cover_data_url ? m.cover_data_url.length : 0,
+    m.source_app,
+    m.playback_status,
+    m.duration_secs,
+    m.offset_ms,
+    m.lyrics_status,
+    m.lines?.length ?? 0,
+    m.show_trans ? 1 : 0,
+    m.show_roma ? 1 : 0,
+    m.has_trans ? 1 : 0,
+    m.has_roma ? 1 : 0,
+    m.is_ad_or_podcast ? 1 : 0,
+    m.timeline_mode,
+    m.capsule_lyrics_mode,
+    m.capsule_lyrics_enabled === false ? 0 : 1,
+    m.overlay_max_lines,
+    m.overlay_enabled ? 1 : 0,
+    m.overlay_locked ? 1 : 0,
+    mediaSearchOpen ? 1 : 0,
+    mediaSearchLoading ? 1 : 0,
+    mediaSearchResults.length,
+    m.candidates?.length ?? 0,
+    mediaTranslating ? 1 : 0,
+    mediaCopyToast,
+    fullPage ? 1 : 0,
+  ].join("\u0001");
+
+  if (card.dataset.mediaRenderKey === renderKey && card.querySelector(".media-card")) {
+    syncMediaLiveDom();
+    return;
+  }
+  card.dataset.mediaRenderKey = renderKey;
+
+  const isPlaying = m.playback_status === "playing";
+  const pos = mediaPosSecs(m);
+  const pct = m.duration_secs > 1 ? Math.max(0, Math.min(100, (pos / m.duration_secs) * 100)) : 0;
+  const activeIdx = m.lyrics_status === "synced" ? mediaActiveLineIdx(m, pos) : -1;
+  mediaLastActiveIdx = activeIdx;
+
+  const sourceLabel = m.source_app.toLowerCase().includes("spotify")
+    ? "SPOTIFY"
+    : m.source_app
+      ? m.source_app.replace(/\.exe$/i, "").toUpperCase().slice(0, 10)
+      : "SMTC";
+  const capMode: "compact" | "wide" =
+    m.capsule_lyrics_mode === "wide" || m.capsule_lyrics_mode === "stacked"
+      ? "wide"
+      : "compact";
+  const capModeLabel = capMode === "wide" ? "加宽" : "紧凑";
+  const nextCapMode: CapsuleLyricsMode = capMode === "compact" ? "wide" : "compact";
+  const maxLines = Math.max(1, Math.min(3, m.overlay_max_lines || 2));
+  const nextMaxLines = maxLines === 1 ? 2 : maxLines === 2 ? 3 : 1;
+  const capModeDisabled = maxLines >= 2;
+  const capLyricsOn = m.capsule_lyrics_enabled !== false;
+
+  const coverHtml = m.cover_data_url
+    ? `<img class="media-cover" src="${escResHtml(m.cover_data_url)}" alt="cover" />`
+    : `<div class="media-cover">${icon("music", 18)}</div>`;
+
+  let lyricsInner = "";
+  if (m.is_ad_or_podcast || m.lyrics_status === "skipped") {
+    lyricsInner = `<div class="media-lyric-empty">广告或长播客，已跳过歌词检索</div>`;
+  } else if (m.lyrics_status === "loading") {
+    lyricsInner = `<div class="media-lyric-empty">正在检索歌词…</div>`;
+  } else if (!m.lines || m.lines.length === 0) {
+    lyricsInner = `<div class="media-lyric-empty">未找到匹配歌词，可点击下方「换词」手动搜索</div>`;
+  } else {
+    lyricsInner = m.lines
+      .map((line, i) => {
+        const isAct = i === activeIdx;
+        const romaHtml =
+          m.show_roma && line.roma ? `<div class="ml-roma">${escResHtml(line.roma)}</div>` : "";
+        const transHtml =
+          m.show_trans && line.trans ? `<div class="ml-trans">${escResHtml(line.trans)}</div>` : "";
+        return `<div class="media-lyric-line${isAct ? " is-active" : ""}" data-line-idx="${i}" data-line-time="${line.time_secs}">
+          ${romaHtml}
+          <div class="ml-main">${escResHtml(line.text)}</div>
+          ${transHtml}
+        </div>`;
+      })
+      .join("");
+  }
+
+  const candList = mediaSearchResults.length > 0 ? mediaSearchResults : m.candidates;
+  const searchDrawerHtml = mediaSearchOpen
+    ? `
+      <div class="media-search-drawer">
+        <div class="media-search-row">
+          <input id="media-search-input" class="np-input" type="text" placeholder="搜索歌名 歌手" value="${escResHtml(mediaSearchQuery || `${m.title} ${m.artist}`.trim())}" style="flex:1;height:24px;font-size:11px" />
+          <button type="button" id="btn-media-do-search" class="np-btn mini">${mediaSearchLoading ? "…" : "搜索"}</button>
+          <button type="button" id="btn-media-close-search" class="np-btn mini">${icon("close", 11)}</button>
+        </div>
+        <div class="media-cand-list">
+          ${
+            candList && candList.length > 0
+              ? candList
+                  .slice(0, 8)
+                  .map(
+                    (c, idx) => `
+                <button type="button" class="media-cand-item" data-cand-idx="${idx}">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escResHtml(c.title)} — ${escResHtml(c.artist)}</span>
+                  <span class="media-badge">${escResHtml(c.provider.toUpperCase())}</span>
+                </button>`
+                  )
+                  .join("")
+              : `<div class="media-lyric-empty" style="padding:8px">暂无候选结果</div>`
+          }
+        </div>
+      </div>
+    `
+    : "";
+
+  const offsetText = m.offset_ms ? `${m.offset_ms > 0 ? "+" : ""}${(m.offset_ms / 1000).toFixed(1)}s` : "0s";
+
+  let hintBarHtml = "";
+  if (m.lines && m.lines.length > 0 && !m.is_ad_or_podcast && m.lyrics_status !== "loading") {
+    const hasKana = m.lines.some((l) => /[\u3040-\u30FF]/.test(l.text));
+    const hasHan = m.lines.some((l) => /[\u4E00-\u9FFF]/.test(l.text));
+    const hasLatinWord = m.lines.some((l) => /[a-zA-Z]{3,}/.test(l.text));
+    const isPureZh = !hasKana && hasHan && !hasLatinWord;
+    const hintParts: string[] = [];
+    if (m.show_trans && !m.has_trans && !isPureZh) {
+      hintParts.push("暂无中文翻译（可点「机翻」或「换词」）");
+    }
+    if (m.show_roma && !m.has_roma && hasKana) {
+      hintParts.push("暂无罗马音（可在设置开启自动罗马音或点「换词」）");
+    }
+    if (hintParts.length > 0) {
+      hintBarHtml = `<div class="media-hint-bar"><span>${escResHtml(hintParts.join(" · "))}</span></div>`;
+    }
+  }
+
+  if (performance.now() < mediaUserScrollLockUntil) {
+    const prevBox = card.querySelector<HTMLElement>(".media-lyrics-box");
+    if (prevBox) {
+      mediaUserScrollTop = prevBox.scrollTop;
+    }
+  }
+
+  card.innerHTML = `
+    <div class="media-card">
+      <div class="media-head">
+        ${coverHtml}
+        <div id="media-meta-copy" class="media-meta is-copyable" title="点击复制歌名与歌手">
+          <div class="media-title" title="${escResHtml(m.title)}">${escResHtml(m.title)}</div>
+          <div class="media-sub">
+            <span style="overflow:hidden;text-overflow:ellipsis">${escResHtml(m.artist || m.album || "未知歌手")}</span>
+            <span class="media-badge">${escResHtml(sourceLabel)}</span>
+            ${m.timeline_mode === "local_fallback" ? `<span class="media-badge" title="Spotify 未返回实时进度，使用本地计时">本地计时</span>` : ""}
+            ${mediaCopyToast ? `<span class="media-badge" style="color:var(--np-accent);border-color:var(--np-accent)">${escResHtml(mediaCopyToast)}</span>` : ""}
+          </div>
+        </div>
+        <div class="media-ctrls">
+          <button type="button" class="np-btn mini" id="btn-media-prev" title="上一首">${icon("prev", 12)}</button>
+          <button type="button" class="np-btn mini is-primary" id="btn-media-toggle" title="${isPlaying ? "暂停" : "播放"}">${icon(isPlaying ? "pause" : "play", 12)}</button>
+          <button type="button" class="np-btn mini" id="btn-media-next" title="下一首">${icon("next", 12)}</button>
+        </div>
+      </div>
+
+      <div class="media-prog-row">
+        <span id="media-pos-label">${formatMediaMmSs(pos)}</span>
+        <div class="media-prog-bar" id="media-prog-bar" title="点击跳转进度">
+          <div class="media-prog-fill" style="width:${pct.toFixed(2)}%"></div>
+        </div>
+        <span>${formatMediaMmSs(m.duration_secs)}</span>
+      </div>
+
+      ${hintBarHtml}
+      <div class="media-lyrics-box">${lyricsInner}</div>
+
+      ${searchDrawerHtml}
+
+      <div class="media-toolbar">
+        <div class="media-tool-group">
+          <button type="button" class="np-btn mini media-tool-btn${m.show_trans ? " is-on" : ""}" id="btn-media-trans" title="显示/隐藏中文翻译">译</button>
+          <button type="button" class="np-btn mini media-tool-btn${m.show_roma ? " is-on" : ""}" id="btn-media-roma" title="显示/隐藏日文罗马音">罗</button>
+          ${
+            !m.has_trans && m.lines.length > 0 && !m.is_ad_or_podcast
+              ? `<button type="button" class="np-btn mini" id="btn-media-mt" title="按需机翻当前曲目并缓存"${mediaTranslating ? " disabled" : ""}>${mediaTranslating ? "翻译中" : "机翻"}</button>`
+              : ""
+          }
+          <button type="button" class="np-btn mini" id="btn-media-off-minus" title="歌词提前 0.5s">-0.5s</button>
+          <span style="font-family:var(--font-mono);font-size:9px;color:var(--np-ink-muted);min-width:26px;text-align:center">${offsetText}</span>
+          <button type="button" class="np-btn mini" id="btn-media-off-plus" title="歌词延后 0.5s">+0.5s</button>
+        </div>
+        <div class="media-tool-group">
+          <button type="button" class="np-btn mini" id="btn-media-lines" title="切换灵动岛与桌面歌词行数：1行 / 2行 / 3行">${maxLines}行</button>
+          <button type="button" class="np-btn mini" id="btn-media-cap-mode" title="${capModeDisabled ? "2/3 行模式自动展开多行歌词，此项仅 1 行模式生效" : "切换胶囊歌词格式：紧凑 / 加宽"}"${capModeDisabled ? ' disabled style="opacity:0.45;cursor:not-allowed"' : ""}>${capModeLabel}</button>
+          <button type="button" class="np-btn mini media-tool-btn${mediaSearchOpen ? " is-on" : ""}" id="btn-media-search" title="手动搜索/换词">换词</button>
+          <button type="button" class="np-btn mini media-tool-btn${capLyricsOn ? " is-on" : ""}" id="btn-media-cap-toggle" title="${m.overlay_enabled ? "灵动岛歌词开关（桌面歌词开启时自动隐藏）" : "开启/关闭灵动岛胶囊歌词"}">岛词</button>
+          <button type="button" class="np-btn mini media-tool-btn${m.overlay_enabled ? " is-on" : ""}" id="btn-media-overlay" title="开启/关闭独立桌面歌词浮窗">桌面词</button>
+          ${
+            m.overlay_enabled && m.overlay_locked
+              ? `<button type="button" class="np-btn mini" id="btn-media-unlock" title="解锁桌面歌词鼠标穿透">解锁</button>`
+              : ""
+          }
+          <button type="button" class="np-btn mini" id="btn-media-cfg" title="设置">${icon("settings", 11)}</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (!fullPage) bindCompactExpand(card);
+
+  card.querySelector("#media-meta-copy")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const text = m.artist ? `${m.title} - ${m.artist}` : m.title;
+    void copyTextToClipboard(text).then((ok) => {
+      if (!ok) return;
+      capMascot.react("happy");
+      headerMascot.react("happy");
+      mediaCopyToast = "已复制";
+      if (mediaCopyToastTimer !== null) {
+        window.clearTimeout(mediaCopyToastTimer);
+      }
+      if (card.isConnected) {
+        renderMediaSmtcCard(card, mod, fullPage);
+      }
+      mediaCopyToastTimer = window.setTimeout(() => {
+        mediaCopyToastTimer = null;
+        mediaCopyToast = "";
+        if (card.isConnected) {
+          renderMediaSmtcCard(card, mod, fullPage);
+        }
+      }, 1200);
+    });
+  });
+
+  card.querySelector("#btn-media-prev")?.addEventListener("click", () => {
+    void invoke("media_control", { action: "previous" });
+  });
+  card.querySelector("#btn-media-toggle")?.addEventListener("click", () => {
+    void invoke("media_control", { action: "play_pause" });
+  });
+  card.querySelector("#btn-media-next")?.addEventListener("click", () => {
+    void invoke("media_control", { action: "next" });
+  });
+  card.querySelector("#media-prog-bar")?.addEventListener("click", (e) => {
+    if (m.duration_secs <= 1) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, ((e as MouseEvent).clientX - rect.left) / rect.width));
+    void invoke("media_control", { action: "seek", value: frac * m.duration_secs });
+  });
+  card.querySelectorAll<HTMLElement>(".media-lyric-line").forEach((el) => {
+    el.addEventListener("click", () => {
+      const t = Number(el.dataset.lineTime);
+      if (Number.isFinite(t)) {
+        clearMediaUserScrollLock();
+        void invoke("media_control", { action: "seek", value: t });
+      }
+    });
+  });
+  const lyricsBox = card.querySelector<HTMLElement>(".media-lyrics-box");
+  if (lyricsBox) {
+    if (performance.now() < mediaUserScrollLockUntil && mediaUserScrollTop !== null) {
+      mediaProgrammaticScrollUntil = performance.now() + 120;
+      lyricsBox.scrollTop = mediaUserScrollTop;
+    } else {
+      scrollLyricsBoxToActive(lyricsBox, false);
+    }
+    const onUserInteract = () => markUserLyricsScroll(lyricsBox);
+    lyricsBox.addEventListener("wheel", onUserInteract, { passive: true });
+    lyricsBox.addEventListener("touchmove", onUserInteract, { passive: true });
+    lyricsBox.addEventListener("pointerdown", onUserInteract);
+    lyricsBox.addEventListener(
+      "scroll",
+      () => {
+        if (performance.now() > mediaProgrammaticScrollUntil) {
+          markUserLyricsScroll(lyricsBox);
+        }
+      },
+      { passive: true }
+    );
+  }
+
+  card.querySelector("#btn-media-trans")?.addEventListener("click", () => {
+    patchMediaSettings({ show_trans: !m.show_trans });
+  });
+  card.querySelector("#btn-media-roma")?.addEventListener("click", () => {
+    patchMediaSettings({ show_roma: !m.show_roma });
+  });
+  card.querySelector("#btn-media-mt")?.addEventListener("click", () => {
+    mediaTranslating = true;
+    renderMediaSmtcCard(card, mod, fullPage);
+    void invoke("media_lyrics_translate_current", { trackKey: m.track_key });
+  });
+  card.querySelector("#btn-media-off-minus")?.addEventListener("click", () => {
+    void invoke("media_lyrics_set_offset", { trackKey: m.track_key, offsetMs: (m.offset_ms || 0) - 500 });
+  });
+  card.querySelector("#btn-media-off-plus")?.addEventListener("click", () => {
+    void invoke("media_lyrics_set_offset", { trackKey: m.track_key, offsetMs: (m.offset_ms || 0) + 500 });
+  });
+  card.querySelector("#btn-media-lines")?.addEventListener("click", () => {
+    patchMediaSettings({ overlay_max_lines: nextMaxLines });
+  });
+  card.querySelector("#btn-media-cap-mode")?.addEventListener("click", () => {
+    if (capModeDisabled) return;
+    patchMediaSettings({ capsule_lyrics_mode: nextCapMode });
+  });
+  card.querySelector("#btn-media-cap-toggle")?.addEventListener("click", () => {
+    patchMediaSettings({ capsule_lyrics_enabled: !capLyricsOn });
+  });
+  card.querySelector("#btn-media-overlay")?.addEventListener("click", () => {
+    void invoke("lyrics_overlay_set_visible", { visible: !m.overlay_enabled });
+  });
+  card.querySelector("#btn-media-unlock")?.addEventListener("click", () => {
+    void invoke("lyrics_overlay_set_locked", { locked: false });
+  });
+  card.querySelector("#btn-media-cfg")?.addEventListener("click", () => {
+    void invoke("open_onboarding", { step: 2, section: "media-smtc" });
+  });
+  card.querySelector("#btn-media-search")?.addEventListener("click", () => {
+    mediaSearchOpen = !mediaSearchOpen;
+    if (!mediaSearchOpen) {
+      void invoke("set_island_input_active", { active: false });
+    }
+    renderMediaSmtcCard(card, mod, fullPage);
+    if (mediaSearchOpen) {
+      const inp = card.querySelector<HTMLInputElement>("#media-search-input");
+      void invoke("set_island_input_active", { active: true });
+      inp?.focus();
+    }
+  });
+  const closeSearch = () => {
+    mediaSearchOpen = false;
+    void invoke("set_island_input_active", { active: false });
+    renderMediaSmtcCard(card, mod, fullPage);
+  };
+  card.querySelector("#btn-media-close-search")?.addEventListener("click", closeSearch);
+  const searchInput = card.querySelector<HTMLInputElement>("#media-search-input");
+  searchInput?.addEventListener("focus", () => {
+    void invoke("set_island_input_active", { active: true });
+  });
+  searchInput?.addEventListener("blur", () => {
+    window.setTimeout(() => {
+      if (!hasActiveTextInput()) {
+        void invoke("set_island_input_active", { active: false });
+      }
+    }, 0);
+  });
+  const runSearch = () => {
+    const q = (searchInput?.value ?? "").trim();
+    if (!q) return;
+    mediaSearchQuery = q;
+    mediaSearchLoading = true;
+    renderMediaSmtcCard(card, mod, fullPage);
+    void invoke<LyricCandidateDto[]>("media_lyrics_search", { query: q })
+      .then((res) => {
+        mediaSearchResults = res ?? [];
+      })
+      .finally(() => {
+        mediaSearchLoading = false;
+        renderMediaSmtcCard(card, mod, fullPage);
+      });
+  };
+  card.querySelector("#btn-media-do-search")?.addEventListener("click", runSearch);
+  searchInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      runSearch();
+    } else if (e.key === "Escape") {
+      closeSearch();
+    }
+  });
+  card.querySelectorAll<HTMLButtonElement>("[data-cand-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.candIdx);
+      const picked = candList[idx];
+      if (!picked) return;
+      mediaSearchOpen = false;
+      void invoke("set_island_input_active", { active: false });
+      void invoke("media_lyrics_select_candidate", {
+        trackKey: m.track_key,
+        provider: picked.provider,
+        providerTrackId: picked.provider_track_id,
+      });
+    });
+  });
+}
+
 function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean) {
   card.classList.toggle("compact-card", !fullPage);
   if (mod.manifest.id !== "live-pay") {
@@ -6068,6 +6836,9 @@ function renderCardInto(card: HTMLElement, mod: ModuleStatus, fullPage: boolean)
       break;
     case "word-cards":
       renderWordCardsCard(card, mod, fullPage);
+      break;
+    case "media-smtc":
+      renderMediaSmtcCard(card, mod, fullPage);
       break;
     default:
       break;
@@ -6377,8 +7148,10 @@ function renderCards(onlyModuleId?: string, opts?: { skipCapsule?: boolean }) {
 const CAPSULE_HORIZ = { w: 284, h: 32 };
 const CAPSULE_VERT = { w: 36, h: 168 };
 let dynamicCapsuleHorizW = CAPSULE_HORIZ.w;
+let dynamicCapsuleHorizVisH = CAPSULE_HORIZ.h;
 let dynamicCapsuleVertH = 168;
 let sentWindowHorizW = CAPSULE_HORIZ.w;
+let sentWindowHorizH = CAPSULE_HORIZ.h + 20;
 let sentWindowVertH = CAPSULE_VERT.h;
 let pendingWindowShrink = false;
 let startupSnapUntil = 0;
@@ -6408,6 +7181,7 @@ const MODULE_PANEL_HEIGHTS: Record<string, number> = {
   "ai-agent-hud": 340,
   "live-pay": 296,
   "word-cards": 410,
+  "media-smtc": 390,
 };
 const SWELL_RATIO = { along: 1.09, thick: 1.22 };
 const SPRING_OPEN_W = { k: 330, zeta: 0.70 };
@@ -6551,9 +7325,16 @@ function isMinimalVisual(): boolean {
 
 const INPUT_HUD_SHRINK_DELTA = 18;
 
+function hasActiveLyricsBand(): boolean {
+  return !capLyricsBand.hidden && Number(capLyricsBand.dataset.rows || "0") > 0;
+}
+
 function inputHudCapsuleSize(edge: DockEdge): { w: number; h: number } {
   if (edge === "left" || edge === "right") {
     return { w: 40, h: Math.max(120, dynamicCapsuleVertH - INPUT_HUD_SHRINK_DELTA) };
+  }
+  if (hasActiveLyricsBand()) {
+    return { w: dynamicCapsuleHorizW, h: dynamicCapsuleHorizVisH };
   }
   return { w: Math.max(196, dynamicCapsuleHorizW - INPUT_HUD_SHRINK_DELTA), h: 36 };
 }
@@ -6561,17 +7342,18 @@ function inputHudCapsuleSize(edge: DockEdge): { w: number; h: number } {
 function capsuleBaseSize(edge: DockEdge): { w: number; h: number } {
   return edge === "left" || edge === "right"
     ? { w: CAPSULE_VERT.w, h: dynamicCapsuleVertH }
-    : { w: dynamicCapsuleHorizW, h: CAPSULE_HORIZ.h };
+    : { w: dynamicCapsuleHorizW, h: dynamicCapsuleHorizVisH };
 }
 
 function collapsedRestRect(edge: DockEdge): { x: number; y: number; w: number; h: number } {
   if (activeInputHud) {
     const hud = inputHudCapsuleSize(edge);
+    const keepBand = edge !== "left" && edge !== "right" && hasActiveLyricsBand();
     switch (edge) {
       case "top":
         return { x: 18 + Math.max(0, (sentWindowHorizW - hud.w) * 0.5), y: 6, w: hud.w, h: hud.h };
       case "bottom":
-        return { x: 18 + Math.max(0, (sentWindowHorizW - hud.w) * 0.5), y: 10, w: hud.w, h: hud.h };
+        return { x: 18 + Math.max(0, (sentWindowHorizW - hud.w) * 0.5), y: keepBand ? 14 : 10, w: hud.w, h: hud.h };
       case "left":
         return { x: 6, y: 18 + Math.max(0, (sentWindowVertH - hud.h) * 0.5), w: hud.w, h: hud.h };
       case "right":
@@ -6596,14 +7378,14 @@ function collapsedRestRect(edge: DockEdge): { x: number; y: number; w: number; h
         x: 18 + Math.max(0, (sentWindowHorizW - dynamicCapsuleHorizW) * 0.5),
         y: 6,
         w: dynamicCapsuleHorizW,
-        h: CAPSULE_HORIZ.h,
+        h: dynamicCapsuleHorizVisH,
       };
     case "bottom":
       return {
         x: 18 + Math.max(0, (sentWindowHorizW - dynamicCapsuleHorizW) * 0.5),
         y: 14,
         w: dynamicCapsuleHorizW,
-        h: CAPSULE_HORIZ.h,
+        h: dynamicCapsuleHorizVisH,
       };
     case "left":
       return {
@@ -6649,32 +7431,44 @@ function syncDynamicCapsuleSize(immediate = false) {
     }
   }
 
+  const bandRows = !isSide && !capLyricsBand.hidden ? Number(capLyricsBand.dataset.rows || "0") : 0;
+  let minBandW = 140;
+  let targetHorizVisH = CAPSULE_HORIZ.h;
+  if (!isSide && bandRows > 0) {
+    minBandW = 400;
+    targetHorizVisH = bandRows >= 3 ? 88 : bandRows === 2 ? 72 : 54;
+  }
   const measuredW = isSide
     ? dynamicCapsuleHorizW
-    : Math.max(140, Math.min(1080, Math.ceil(rawW + (isCompact ? 32 : 48))));
+    : Math.max(minBandW, Math.min(1080, Math.ceil(rawW + (isCompact ? 32 : 48))));
   const measuredH = isSide
     ? Math.max(128, Math.min(820, Math.ceil(rawH + 26)))
     : dynamicCapsuleVertH;
 
   const dimsChanged =
     Math.abs(measuredW - dynamicCapsuleHorizW) >= 2 ||
-    Math.abs(measuredH - dynamicCapsuleVertH) >= 2;
+    Math.abs(measuredH - dynamicCapsuleVertH) >= 2 ||
+    Math.abs(targetHorizVisH - dynamicCapsuleHorizVisH) >= 2;
 
   if (dimsChanged) {
     dynamicCapsuleHorizW = measuredW;
     dynamicCapsuleVertH = measuredH;
+    dynamicCapsuleHorizVisH = targetHorizVisH;
   }
 
   const snapNow = immediate || performance.now() < startupSnapUntil;
   const rest = collapsedRestRect(edge);
+  const targetHorizWinH = dynamicCapsuleHorizVisH + 20;
   const windowOutOfSync = isSide
     ? Math.abs(sentWindowVertH - dynamicCapsuleVertH) >= 1
-    : Math.abs(sentWindowHorizW - dynamicCapsuleHorizW) >= 1;
+    : Math.abs(sentWindowHorizW - dynamicCapsuleHorizW) >= 1 ||
+      Math.abs(sentWindowHorizH - targetHorizWinH) >= 1;
   const actualWinOutOfSync =
     morphPhase === "collapsed" &&
     (isSide
       ? window.innerHeight > 0 && window.innerHeight < dynamicCapsuleVertH + 34
-      : window.innerWidth > 0 && window.innerWidth < dynamicCapsuleHorizW + 34);
+      : (window.innerWidth > 0 && window.innerWidth < dynamicCapsuleHorizW + 34) ||
+        (window.innerHeight > 0 && window.innerHeight < dynamicCapsuleHorizVisH + 18));
   const springOutOfSync =
     morphPhase === "collapsed" &&
     (Math.abs(xSpring.target - rest.x) >= 1 ||
@@ -6704,11 +7498,13 @@ function syncDynamicCapsuleSize(immediate = false) {
 
   if (morphPhase !== "collapsed" || needsImmediateSnap) {
     sentWindowHorizW = dynamicCapsuleHorizW;
+    sentWindowHorizH = dynamicCapsuleHorizVisH + 20;
     sentWindowVertH = dynamicCapsuleVertH;
     pendingWindowShrink = false;
     void invoke("resize_island_capsule", {
       horizVisW: dynamicCapsuleHorizW,
       vertVisH: dynamicCapsuleVertH,
+      horizVisH: sentWindowHorizH,
     }).catch(() => {});
     if (needsImmediateSnap) {
       xSpring.snap(rest.x);
@@ -6729,21 +7525,26 @@ function syncDynamicCapsuleSize(immediate = false) {
 
   if (!isSide) {
     const targetW = dynamicCapsuleHorizW;
-    const growing = targetW > sentWindowHorizW;
-    if (growing || actualWinOutOfSync) {
+    const targetHWin = dynamicCapsuleHorizVisH + 20;
+    const growing = targetW > sentWindowHorizW || targetHWin > sentWindowHorizH;
+    if (growing || actualWinOutOfSync || Math.abs(targetHWin - sentWindowHorizH) >= 1) {
       if (targetW > sentWindowHorizW) {
         xSpring.pos += (targetW - sentWindowHorizW) * 0.5;
       }
       sentWindowHorizW = targetW;
+      sentWindowHorizH = targetHWin;
       pendingWindowShrink = false;
       void invoke("resize_island_capsule", {
         horizVisW: targetW,
         vertVisH: dynamicCapsuleVertH,
+        horizVisH: targetHWin,
       }).catch(() => {});
       xSpring.tune(380, 0.86);
       wSpring.tune(380, 0.86);
+      hSpring.tune(380, 0.86);
       xSpring.target = 18;
       wSpring.target = targetW;
+      hSpring.target = dynamicCapsuleHorizVisH;
       ensureMorphLoop();
     } else {
       pendingWindowShrink = sentWindowHorizW > targetW;
@@ -6889,7 +7690,7 @@ function defaultCapsuleInOpen(edge: DockEdge): { x: number; y: number } {
     case "bottom":
       return {
         x: (CANVAS_OPEN.w - dynamicCapsuleHorizW) * 0.5,
-        y: CANVAS_OPEN.h - 6 - CAPSULE_HORIZ.h,
+        y: CANVAS_OPEN.h - 6 - dynamicCapsuleHorizVisH,
       };
     case "left":
       return { x: 6, y: (CANVAS_OPEN.h - dynamicCapsuleVertH) * 0.5 };
@@ -6946,7 +7747,7 @@ function applyMorphDom() {
             : (h - base.h) / (target.h - base.h)
         );
 
-  const pillRadius = Math.min(w, h) * 0.5;
+  const pillRadius = Math.min(18, Math.min(w, h) * 0.5);
   const radius = lerp(pillRadius, 10, smoothstep(0.08, 0.72, p));
 
   morphEl.style.left = `${x.toFixed(2)}px`;
@@ -6962,12 +7763,14 @@ function applyMorphDom() {
 
   const capOpacity = 1 - smoothstep(0.04, 0.34, p);
   const opening = morphPhase === "opening" || morphPhase === "open";
+  const capBandOpacity = opening ? 0 : 1 - smoothstep(0.0, 0.08, p);
   const reveal = opening ? smoothstep(0.45, 0.96, p) : smoothstep(0.50, 0.92, p);
   const shiftDist = (1 - reveal) * -6;
   const shiftX = edge === "left" ? shiftDist : edge === "right" ? -shiftDist : 0;
   const shiftY = edge === "top" ? shiftDist : edge === "bottom" ? -shiftDist : 0;
 
   morphEl.style.setProperty("--cap-opacity", capOpacity.toFixed(3));
+  morphEl.style.setProperty("--cap-band-opacity", capBandOpacity.toFixed(3));
   morphEl.style.setProperty("--panel-opacity", reveal.toFixed(3));
   morphEl.style.setProperty("--panel-shift-x", `${shiftX.toFixed(2)}px`);
   morphEl.style.setProperty("--panel-shift-y", `${shiftY.toFixed(2)}px`);
@@ -8288,6 +9091,14 @@ async function main() {
       syncDynamicCapsuleSize(true);
     }
   });
+
+  // Local 10Hz lyric sync ticker (zero IPC overhead).
+  window.setInterval(() => {
+    const m = state?.module_data["media-smtc"] as MediaSmtcPayload | undefined;
+    if (m?.has_session && m.playback_status === "playing") {
+      syncMediaLiveDom();
+    }
+  }, 100);
 }
 
 main().catch((err) => {

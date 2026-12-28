@@ -142,6 +142,7 @@ export default defineConfig(() => {
     "taskbar-battery": path.resolve(__dirname, "src/taskbar-battery/index.html"),
     pet: path.resolve(__dirname, "src/pet/index.html"),
     "pet-menu": path.resolve(__dirname, "src/pet-menu/index.html"),
+    "lyrics-overlay": path.resolve(__dirname, "src/lyrics/index.html"),
   };
 
   const fsAllow = [__dirname, fs.realpathSync(__dirname)];

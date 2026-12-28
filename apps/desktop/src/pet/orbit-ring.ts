@@ -4,6 +4,7 @@ import type {
   AiQuotaPayload,
   ClipboardShelfPayload,
   HealthReminderPayload,
+  MediaSmtcPayload,
   PetForm,
   PetIslandMode,
   PomodoroFocusPayload,
@@ -134,6 +135,7 @@ export function createOrbitRingController(opts: {
       "pomodoro-focus",
       "clipboard-shelf",
       "ai-quota",
+      "media-smtc",
     ],
     autoRotate: true,
     burgerSizePx: 220,
@@ -214,6 +216,9 @@ export function createOrbitRingController(opts: {
       : undefined;
     const aiQuota = state.enabledModules.has("ai-quota")
       ? (state.moduleData["ai-quota"] as AiQuotaPayload | undefined)
+      : undefined;
+    const media = state.enabledModules.has("media-smtc")
+      ? (state.moduleData["media-smtc"] as MediaSmtcPayload | undefined)
       : undefined;
 
     const getAiSummary = (): { text: string; progress: number | null; alert: boolean; title: string } | null => {
@@ -398,6 +403,20 @@ export function createOrbitRingController(opts: {
             estWidth: 44,
           };
         }
+        case "media-smtc": {
+          if (!media || !media.has_session || !media.title) return null;
+          const shortTitle =
+            media.title.length > 12 ? `${media.title.slice(0, 12)}…` : media.title;
+          return {
+            id: "media-smtc",
+            moduleId: "media-smtc",
+            iconName: media.playback_status === "playing" ? "music" : "lyrics",
+            text: shortTitle,
+            marquee: media.playback_status === "playing" && media.title.length > 10,
+            alert: false,
+            estWidth: Math.min(92, 26 + shortTitle.length * 7),
+          };
+        }
         default:
           return null;
       }
@@ -534,6 +553,28 @@ export function createOrbitRingController(opts: {
             progress: sum ? sum.progress : null,
             alert: sum ? sum.alert : false,
             title: sum ? sum.title : "AI 额度监控",
+          };
+        }
+        case "media-smtc": {
+          if (!state.enabledModules.has("media-smtc")) return null;
+          const playing = Boolean(media?.has_session && media.playback_status === "playing");
+          const progress =
+            media && media.duration_secs > 1
+              ? clamp(media.position_secs / media.duration_secs, 0, 1)
+              : null;
+          const label = media?.has_session && media.title
+            ? (playing ? "▶" : "⏸")
+            : "词";
+          return {
+            id: "media-smtc",
+            moduleId: "media-smtc",
+            iconName: playing ? "music" : "lyrics",
+            value: label,
+            progress,
+            alert: false,
+            title: media?.has_session && media.title
+              ? `${media.title}${media.artist ? ` — ${media.artist}` : ""}`
+              : "媒体与歌词",
           };
         }
         default:

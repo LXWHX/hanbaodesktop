@@ -775,6 +775,84 @@ pub struct AiAgentHudPayload {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaTimelineMode {
+    #[default]
+    SmtcSynced,
+    LocalFallback,
+    Static,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LyricLineDto {
+    pub time_secs: f64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trans: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roma: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LyricCandidateDto {
+    pub provider: String,
+    pub provider_track_id: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    pub has_trans: bool,
+    pub has_roma: bool,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MediaSmtcPayload {
+    pub has_session: bool,
+    pub track_key: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub source_app: String,
+    pub playback_status: String,
+    pub is_music: bool,
+    pub is_ad_or_podcast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_data_url: Option<String>,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub position_updated_at_ms: u64,
+    pub timeline_mode: MediaTimelineMode,
+    pub offset_ms: i32,
+    pub lyrics_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyrics_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trans_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roma_source: Option<String>,
+    pub has_trans: bool,
+    pub has_roma: bool,
+    #[serde(default)]
+    pub lines: Vec<LyricLineDto>,
+    #[serde(default)]
+    pub candidates: Vec<LyricCandidateDto>,
+    pub show_trans: bool,
+    pub show_roma: bool,
+    pub capsule_lyrics_mode: String,
+    #[serde(default = "default_true")]
+    pub capsule_lyrics_enabled: bool,
+    #[serde(default)]
+    pub hide_lyrics_when_paused: bool,
+    pub overlay_enabled: bool,
+    pub overlay_locked: bool,
+    pub overlay_font_size: u32,
+    pub overlay_opacity: f32,
+    pub overlay_max_lines: u8,
+    pub updated_at_ms: u64,
+}
+
 fn default_serving_ml() -> u32 {
     250
 }

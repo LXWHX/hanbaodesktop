@@ -85,6 +85,7 @@ type SettingsSectionId =
   | "ai-agent-hud"
   | "live-pay"
   | "word-cards"
+  | "media-smtc"
   | "about";
 
 interface SidebarItem {
@@ -152,6 +153,12 @@ const FEATURE_META: Record<string, SidebarItem> = {
     iconName: "book",
     moduleId: "word-cards",
   },
+  "media-smtc": {
+    id: "media-smtc",
+    label: "媒体与歌词",
+    iconName: "lyrics",
+    moduleId: "media-smtc",
+  },
 };
 
 const LS_SAVED_CITIES = "hanbao.savedCities";
@@ -190,6 +197,7 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: "health-reminder", label: "健康提醒与提示音", sectionLabel: "健康提醒", keywords: "water sedentary sound 喝水 久坐 声音 提示音", selector: "#tog-health-sound" },
   { section: "clipboard-shelf", label: "剪贴板与暂存架", sectionLabel: "剪贴板", keywords: "clipboard shelf 排序 暂存", selector: "[data-clip-layout]" },
   { section: "ai-quota", label: "AI 额度与余额小数位", sectionLabel: "AI 额度", keywords: "ai quota decimal balance 小数 精度 排序", selector: "#sel-ai-decimals" },
+  { section: "media-smtc", label: "Spotify 媒体与实时歌词", sectionLabel: "媒体与歌词", keywords: "spotify smtc lyrics romaji translate 歌词 翻译 罗马音 桌面歌词 浮窗", selector: "#ms-policy-sel" },
   { section: "about", label: "关于与版本更新", sectionLabel: "关于", keywords: "about update 版本 更新", selector: "#sec-toast" },
 ];
 let snapshot: AppSnapshot | null = null;
@@ -323,6 +331,7 @@ function getOrderedFeatureIds(): string[] {
     "ai-agent-hud",
     "live-pay",
     "word-cards",
+    "media-smtc",
   ];
   const saved = snapshot?.config.general.page_order ?? [];
   const valid = saved.filter((id) => FEATURE_META[id]);
@@ -1184,6 +1193,7 @@ function renderSettingsMain() {
       { id: "health-sedentary", label: "久坐提醒", color: "#F59E0B", iconName: "chair", sample: "25m" },
       { id: "clipboard-shelf", label: "剪贴板", color: "#A78BFA", iconName: "clipboard", sample: "4" },
       { id: "ai-quota", label: "AI 额度", color: "#10A37F", iconName: "spark", sample: "85%" },
+      { id: "media-smtc", label: "媒体歌词", color: "#1DB954", iconName: "lyrics", sample: "▶" },
     ];
     const tunnelMetaMap = new Map(TUNNEL_META.map((m) => [m.id, m]));
     const defaultTunnelOrder = TUNNEL_META.map((m) => m.id);
@@ -4731,6 +4741,263 @@ function renderSettingsMain() {
     return;
   }
 
+  if (activeSection === "media-smtc") {
+    const mod = modMap.get("media-smtc");
+    if (!mod) return;
+    const saved = (snapshot.config.modules["media-smtc"]?.settings ?? {}) as Record<string, unknown>;
+    const policy = typeof saved.session_policy === "string" ? saved.session_policy : "music_first";
+    const capMode =
+      saved.capsule_lyrics_mode === "wide" || saved.capsule_lyrics_mode === "stacked"
+        ? "wide"
+        : "compact";
+    const showTrans = saved.show_trans !== false;
+    const showRoma = saved.show_roma !== false;
+    const autoRomaji = saved.auto_romaji !== false;
+    const autoTranslate = saved.auto_translate === true;
+    const engine = typeof saved.translate_engine === "string" ? saved.translate_engine : "free";
+    const endpoint = typeof saved.translate_endpoint === "string" ? saved.translate_endpoint : "";
+    const apiKey = typeof saved.translate_api_key === "string" ? saved.translate_api_key : "";
+    const model = typeof saved.translate_model === "string" ? saved.translate_model : "gpt-4o-mini";
+    const ovEnabled = saved.overlay_enabled === true;
+    const ovLocked = saved.overlay_locked === true;
+    const ovFontSize = typeof saved.overlay_font_size === "number" ? saved.overlay_font_size : 24;
+    const ovOpacity = typeof saved.overlay_opacity === "number" ? saved.overlay_opacity : 0.92;
+    const ovMaxLines = typeof saved.overlay_max_lines === "number" ? saved.overlay_max_lines : 2;
+    const capModeDisabled = ovMaxLines >= 2;
+    const capLyricsEnabled = saved.capsule_lyrics_enabled !== false;
+    const hideWhenPaused = saved.hide_lyrics_when_paused === true;
+
+    const commitMediaSettings = (patch: Record<string, unknown>) => {
+      const next = { ...saved, ...patch };
+      if (!snapshot) return;
+      if (!snapshot.config.modules["media-smtc"]) {
+        snapshot.config.modules["media-smtc"] = { enabled: mod.enabled, settings: next };
+      } else {
+        snapshot.config.modules["media-smtc"].settings = next;
+      }
+      void invoke("set_module_settings", { moduleId: "media-smtc", settings: next });
+      renderSettingsMain();
+    };
+
+    settingsMain.innerHTML = `
+      ${renderFeatureHeaderCard(mod, "lyrics")}
+
+      <div class="sec-card">
+        <div class="sec-card-title">播放源与胶囊歌词样式</div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">媒体会话策略</div>
+            <div class="sec-row-desc">避免刷网页视频抢占音乐歌词显示</div>
+          </div>
+          <select id="ms-policy-sel" class="np-input" style="width:168px">
+            <option value="music_first"${policy === "music_first" ? " selected" : ""}>音乐应用优先（推荐）</option>
+            <option value="spotify_only"${policy === "spotify_only" ? " selected" : ""}>仅追踪 Spotify</option>
+            <option value="auto"${policy === "auto" ? " selected" : ""}>自动跟随系统当前会话</option>
+          </select>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">灵动岛显示歌词</div>
+            <div class="sec-row-desc">关闭后灵动岛收起态不再显示歌词，展开面板仍可使用播放控制与滚动歌词</div>
+          </div>
+          ${switchHtml("ms-cap-enable", capLyricsEnabled, capLyricsEnabled ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">暂停时自动隐藏歌词</div>
+            <div class="sec-row-desc">音乐暂停时自动隐藏灵动岛胶囊歌词与桌面歌词浮窗，恢复播放后自动重新显示</div>
+          </div>
+          ${switchHtml("ms-hide-paused", hideWhenPaused, hideWhenPaused ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">歌词显示行数</div>
+            <div class="sec-row-desc">控制上下灵动岛与桌面歌词最多显示的行数（按「原文 → 翻译 → 罗马音 → 下一句」从已开启轨道填充；展开卡始终显示完整已开启轨道）</div>
+          </div>
+          <div class="np-seg">
+            <button type="button" class="np-btn mini${ovMaxLines === 1 ? " is-active" : ""}" data-ms-ov-lines="1">1 行</button>
+            <button type="button" class="np-btn mini${ovMaxLines === 2 ? " is-active" : ""}" data-ms-ov-lines="2">2 行</button>
+            <button type="button" class="np-btn mini${ovMaxLines === 3 ? " is-active" : ""}" data-ms-ov-lines="3">3 行</button>
+          </div>
+        </div>
+        <div class="sec-row"${capModeDisabled ? ' style="opacity:0.48"' : ""}>
+          <div>
+            <div class="sec-row-label">灵动岛胶囊歌词格式</div>
+            <div class="sec-row-desc">${
+              capModeDisabled
+                ? `当前为 ${ovMaxLines} 行模式，灵动岛已在靠屏幕里侧自动展开多行歌词（此项仅 1 行模式生效）`
+                : "仅 1 行模式生效：紧凑为短芯片，加宽为完整单行歌词"
+            }</div>
+          </div>
+          <div class="np-seg">
+            <button type="button" class="np-btn mini${capMode === "compact" ? " is-active" : ""}" data-ms-cap-mode="compact"${capModeDisabled ? " disabled" : ""}>紧凑</button>
+            <button type="button" class="np-btn mini${capMode === "wide" ? " is-active" : ""}" data-ms-cap-mode="wide"${capModeDisabled ? " disabled" : ""}>加宽</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-card">
+        <div class="sec-card-title">翻译与日文罗马音</div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">显示中文翻译</div>
+            <div class="sec-row-desc">独立开关，同步作用于胶囊、展开卡和桌面歌词浮窗</div>
+          </div>
+          ${switchHtml("ms-show-trans", showTrans, showTrans ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">显示日文罗马音</div>
+            <div class="sec-row-desc">独立开关，可与中文翻译任意组合显示</div>
+          </div>
+          ${switchHtml("ms-show-roma", showRoma, showRoma ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">离线自动生成罗马音</div>
+            <div class="sec-row-desc">源站缺失时由内置 ib-romaji 引擎自动注音（仅日文生效）</div>
+          </div>
+          ${switchHtml("ms-auto-roma", autoRomaji, autoRomaji ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">自动机翻无翻译曲目</div>
+            <div class="sec-row-desc">默认关闭（推荐手动点击「机翻」按需翻译并永久缓存）</div>
+          </div>
+          ${switchHtml("ms-auto-trans", autoTranslate, autoTranslate ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">翻译引擎</div>
+            <div class="sec-row-desc">优先使用 QQ / 网易云人工翻译，缺失时使用此引擎补全</div>
+          </div>
+          <select id="ms-engine-sel" class="np-input" style="width:168px">
+            <option value="free"${engine === "free" ? " selected" : ""}>免配免费翻译</option>
+            <option value="openai_compat"${engine === "openai_compat" ? " selected" : ""}>OpenAI 兼容接口</option>
+            <option value="deepl"${engine === "deepl" ? " selected" : ""}>DeepL API</option>
+            <option value="off"${engine === "off" ? " selected" : ""}>关闭机翻</option>
+          </select>
+        </div>
+        ${
+          engine === "openai_compat" || engine === "deepl"
+            ? `
+          <div class="sec-row" style="flex-direction:column;align-items:stretch;gap:6px">
+            <input id="ms-endpoint-inp" class="np-input" type="text" placeholder="${engine === "deepl" ? "可选自定义 DeepL URL（留空自动选择）" : "Base URL，如 https://api.openai.com/v1"}" value="${escapeHtml(endpoint)}" />
+            <input id="ms-key-inp" class="np-input" type="password" placeholder="API Key" value="${escapeHtml(apiKey)}" />
+            ${
+              engine === "openai_compat"
+                ? `<input id="ms-model-inp" class="np-input" type="text" placeholder="模型名，如 gpt-4o-mini" value="${escapeHtml(model)}" />`
+                : ""
+            }
+          </div>
+        `
+            : ""
+        }
+      </div>
+
+      <div class="sec-card">
+        <div class="sec-card-title">独立桌面歌词浮窗</div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">开启桌面歌词浮窗</div>
+            <div class="sec-row-desc">按需创建，关闭即销毁 WebView2 释放全部内存</div>
+          </div>
+          ${switchHtml("ms-ov-enable", ovEnabled, ovEnabled ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">锁定鼠标穿透</div>
+            <div class="sec-row-desc">开启后点击直接穿过浮窗；可在此处、灵动岛或托盘解锁</div>
+          </div>
+          ${switchHtml("ms-ov-lock", ovLocked, ovLocked ? "已锁定" : "未锁定")}
+        </div>
+        <div class="sec-row">
+          <div class="sec-row-label">字号（${ovFontSize}px）</div>
+          <input id="ms-ov-size" type="range" min="16" max="48" step="2" value="${ovFontSize}" style="width:160px" />
+        </div>
+        <div class="sec-row">
+          <div class="sec-row-label">不透明度（${Math.round(ovOpacity * 100)}%）</div>
+          <input id="ms-ov-opacity" type="range" min="35" max="100" step="5" value="${Math.round(ovOpacity * 100)}" style="width:160px" />
+        </div>
+        <div class="sec-row">
+          <div class="sec-row-desc">位置记忆支持多显示器与混合 DPI</div>
+          <div style="display:flex;gap:8px">
+            <button type="button" id="ms-ov-reset" class="np-btn mini">重置浮窗位置</button>
+            <button type="button" id="ms-clear-cache" class="np-btn mini">清理歌词缓存</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    bindFeatureHeaderToggle("media-smtc");
+    settingsMain.querySelector<HTMLSelectElement>("#ms-policy-sel")?.addEventListener("change", (e) => {
+      commitMediaSettings({ session_policy: (e.target as HTMLSelectElement).value });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ms-cap-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (capModeDisabled) return;
+        const m = btn.dataset.msCapMode;
+        if (m) commitMediaSettings({ capsule_lyrics_mode: m });
+      });
+    });
+    settingsMain.querySelector("#ms-cap-enable")?.addEventListener("click", () => {
+      commitMediaSettings({ capsule_lyrics_enabled: !capLyricsEnabled });
+    });
+    settingsMain.querySelector("#ms-hide-paused")?.addEventListener("click", () => {
+      commitMediaSettings({ hide_lyrics_when_paused: !hideWhenPaused });
+    });
+    settingsMain.querySelector("#ms-show-trans")?.addEventListener("click", () => {
+      commitMediaSettings({ show_trans: !showTrans });
+    });
+    settingsMain.querySelector("#ms-show-roma")?.addEventListener("click", () => {
+      commitMediaSettings({ show_roma: !showRoma });
+    });
+    settingsMain.querySelector("#ms-auto-roma")?.addEventListener("click", () => {
+      commitMediaSettings({ auto_romaji: !autoRomaji });
+    });
+    settingsMain.querySelector("#ms-auto-trans")?.addEventListener("click", () => {
+      commitMediaSettings({ auto_translate: !autoTranslate });
+    });
+    settingsMain.querySelector<HTMLSelectElement>("#ms-engine-sel")?.addEventListener("change", (e) => {
+      commitMediaSettings({ translate_engine: (e.target as HTMLSelectElement).value });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-endpoint-inp")?.addEventListener("change", (e) => {
+      commitMediaSettings({ translate_endpoint: (e.target as HTMLInputElement).value.trim() });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-key-inp")?.addEventListener("change", (e) => {
+      commitMediaSettings({ translate_api_key: (e.target as HTMLInputElement).value.trim() });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-model-inp")?.addEventListener("change", (e) => {
+      commitMediaSettings({ translate_model: (e.target as HTMLInputElement).value.trim() });
+    });
+    settingsMain.querySelector("#ms-ov-enable")?.addEventListener("click", () => {
+      commitMediaSettings({ overlay_enabled: !ovEnabled });
+    });
+    settingsMain.querySelector("#ms-ov-lock")?.addEventListener("click", () => {
+      commitMediaSettings({ overlay_locked: !ovLocked });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-ov-size")?.addEventListener("change", (e) => {
+      commitMediaSettings({ overlay_font_size: Number((e.target as HTMLInputElement).value) || 24 });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-ov-opacity")?.addEventListener("change", (e) => {
+      commitMediaSettings({ overlay_opacity: (Number((e.target as HTMLInputElement).value) || 92) / 100 });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ms-ov-lines]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        commitMediaSettings({ overlay_max_lines: Number(btn.dataset.msOvLines) || 2 });
+      });
+    });
+    settingsMain.querySelector("#ms-ov-reset")?.addEventListener("click", () => {
+      void invoke("lyrics_overlay_reset_position");
+      showToast("已重置桌面歌词位置");
+    });
+    settingsMain.querySelector("#ms-clear-cache")?.addEventListener("click", () => {
+      void invoke("media_clear_lyrics_cache");
+      showToast("已清理歌词缓存");
+    });
+    return;
+  }
+
   // About section
   const formatUpdateBytes = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
@@ -4874,6 +5141,7 @@ function applyTargetFromParams(step?: number, section?: string) {
       "ai-agent-hud",
       "live-pay",
       "word-cards",
+      "media-smtc",
       "about",
     ]);
     if (validIds.has(mapped as SettingsSectionId)) {

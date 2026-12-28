@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Hanbao Desktop windows",
-  "windows": ["pet", "island", "onboarding"],
+  "windows": ["pet", "island", "onboarding", "lyrics-overlay"],
   "permissions": [
     "core:default",
     "core:window:default",

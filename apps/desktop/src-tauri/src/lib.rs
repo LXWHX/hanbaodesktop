@@ -18,8 +18,8 @@ pub use state::{AppState, ChannelBus};
 use hanbao_core::AppEvent;
 use hanbao_modules::{
     placeholder_manifests, AiAgentHudModule, AiQuotaModule, ClipboardShelfModule,
-    HealthReminderModule, InputStatusModule, LivePayModule, ModuleRegistry, PomodoroFocusModule,
-    SysinfoModule, WeatherModule, WirelessBatteryModule, WordCardsModule,
+    HealthReminderModule, InputStatusModule, LivePayModule, MediaSmtcModule, ModuleRegistry,
+    PomodoroFocusModule, SysinfoModule, WeatherModule, WirelessBatteryModule, WordCardsModule,
 };
 use hanbao_platform::{
     get_window_physical_rect, install_foreground_hook, install_toggle_island_hotkey,
@@ -101,6 +101,17 @@ macro_rules! invoke_with_base {
             commands::word_cards_action,
             commands::word_cards_lookup_example,
             commands::word_cards_tts_audio,
+            commands::media_control,
+            commands::media_lyrics_set_offset,
+            commands::media_lyrics_search,
+            commands::media_lyrics_select_candidate,
+            commands::media_lyrics_refresh,
+            commands::media_lyrics_translate_current,
+            commands::media_clear_lyrics_cache,
+            commands::lyrics_overlay_set_visible,
+            commands::lyrics_overlay_set_locked,
+            commands::lyrics_overlay_begin_drag,
+            commands::lyrics_overlay_reset_position,
             commands::check_for_updates,
             commands::download_and_install_update,
             commands::quit_app,
@@ -178,6 +189,7 @@ pub fn run_with_extension_and_context<E: ProExtension>(
     let live_pay_mod = Arc::new(LivePayModule::new());
     let input_status_mod = Arc::new(InputStatusModule::new());
     let word_cards_mod = Arc::new(WordCardsModule::new(Some(storage.dir().to_path_buf())));
+    let media_smtc_mod = Arc::new(MediaSmtcModule::new());
 
     registry.register(Arc::new(SysinfoModule::new()));
     registry.register(battery_mod.clone());
@@ -190,6 +202,7 @@ pub fn run_with_extension_and_context<E: ProExtension>(
     registry.register(live_pay_mod.clone());
     registry.register(input_status_mod.clone());
     registry.register(word_cards_mod.clone());
+    registry.register(media_smtc_mod.clone());
     for manifest in placeholder_manifests() {
         registry.register_placeholder(manifest);
     }
@@ -205,6 +218,7 @@ pub fn run_with_extension_and_context<E: ProExtension>(
         live_pay_mod,
         input_status_mod,
         word_cards_mod,
+        media_smtc_mod,
     };
     let app_state = AppState::new(
         storage,
@@ -298,10 +312,12 @@ pub fn run_with_extension_and_context<E: ProExtension>(
                     .map(|c| c.modules.clone())
                     .unwrap_or_default();
                 let state_for_modules = app_state.clone();
+                let app_for_overlay = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Ok(mut reg) = state_for_modules.registry.lock() {
                         reg.apply_configs(&modules_cfg);
                     }
+                    state_for_modules.sync_lyrics_overlay_window(&app_for_overlay);
                 });
             }
 

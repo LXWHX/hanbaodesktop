@@ -1,8 +1,6 @@
 use crate::media_smtc::lrc_parser::{format_lrc, parse_lrc};
 use crate::winhttp::{self, HttpRequestOptions};
-use ib_romaji::HepburnRomanizer;
 use serde_json::Value;
-use std::sync::OnceLock;
 
 const TRANSLATE_BATCH_SIZE: usize = 40;
 
@@ -25,12 +23,7 @@ impl Default for TranslateConfig {
     }
 }
 
-fn romaji_engine() -> &'static HepburnRomanizer {
-    static ENGINE: OnceLock<HepburnRomanizer> = OnceLock::new();
-    ENGINE.get_or_init(HepburnRomanizer::default)
-}
-
-/// Returns true only if the text contains Hiragana or Katakana (prevents romanizing pure Chinese).
+/// Returns true only if the text contains Hiragana or Katakana.
 pub fn contains_japanese_kana(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
@@ -42,76 +35,25 @@ pub fn contains_japanese_kana(text: &str) -> bool {
     })
 }
 
-/// Returns true if the text contains CJK Unified Ideographs (Japanese Kanji / Chinese Han).
-pub fn contains_cjk_kanji(text: &str) -> bool {
-    text.chars()
-        .any(|c| matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}'))
+/// Returns true if the text contains Korean Hangul syllables or Jamo.
+pub fn contains_korean_hangul(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{AC00}'..='\u{D7AF}' // Hangul Syllables
+            | '\u{1100}'..='\u{11FF}' // Hangul Jamo
+            | '\u{3130}'..='\u{318F}' // Hangul Compatibility Jamo
+        )
+    })
 }
 
-/// Returns true if a single lyric line should receive Japanese romaji.
-/// Pure English lines return false; lines with kana (or kanji inside a Japanese song) return true.
-pub fn line_needs_romaji(text: &str, song_has_kana: bool) -> bool {
-    contains_japanese_kana(text) || (song_has_kana && contains_cjk_kanji(text))
-}
-
-/// Returns true when the lyric text likely contains Japanese lyrics overall.
-pub fn is_japanese_lyrics(raw_lrc: &str) -> bool {
+/// Returns true when the lyric text contains Japanese or Korean script (tracks that benefit from romaji).
+pub fn is_japanese_or_korean_lyrics(raw_lrc: &str) -> bool {
     let parsed = parse_lrc(raw_lrc);
-    let kana_lines = parsed
+    parsed
         .lines
         .iter()
-        .filter(|(_, line)| contains_japanese_kana(line))
-        .count();
-    kana_lines >= 1
-}
-
-/// Convert a single Japanese lyric line to natural Hepburn Romaji.
-pub fn romanize_japanese_line(line: &str) -> String {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let romajis = romaji_engine().romanize_vec(trimmed);
-    let mut out = String::new();
-    for (_len, piece) in romajis {
-        let s = piece.trim();
-        if s.is_empty() {
-            continue;
-        }
-        let is_punct = s.chars().all(|c| {
-            c.is_ascii_punctuation() || matches!(c, '、' | '。' | '！' | '？' | '…' | '〜' | '・')
-        });
-        if !out.is_empty() && !is_punct {
-            out.push(' ');
-        }
-        out.push_str(s);
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Generate a full romaji LRC track from `raw_lrc` when the lyrics are Japanese.
-pub fn generate_romaji_lrc(raw_lrc: &str) -> Option<String> {
-    if !is_japanese_lyrics(raw_lrc) {
-        return None;
-    }
-    let parsed = parse_lrc(raw_lrc);
-    if parsed.lines.is_empty() {
-        return None;
-    }
-    let mut roma_lines: Vec<(f64, String)> = Vec::with_capacity(parsed.lines.len());
-    for (ts, text) in parsed.lines {
-        if !line_needs_romaji(&text, true) {
-            continue;
-        }
-        let r = romanize_japanese_line(&text);
-        if !r.is_empty() && !r.eq_ignore_ascii_case(text.trim()) {
-            roma_lines.push((ts, r));
-        }
-    }
-    if roma_lines.is_empty() {
-        return None;
-    }
-    Some(format_lrc(&roma_lines))
+        .any(|(_, line)| contains_japanese_kana(line) || contains_korean_hangul(line))
 }
 
 fn is_mostly_chinese(raw_lrc: &str) -> bool {
@@ -378,34 +320,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn distinguishes_japanese_from_chinese() {
+    fn distinguishes_japanese_and_korean_from_chinese() {
         assert!(contains_japanese_kana("君のことが好きだよ"));
         assert!(contains_japanese_kana("スターライト"));
+        assert!(contains_korean_hangul("사랑해요"));
         assert!(!contains_japanese_kana("晴天周杰伦"));
         assert!(!contains_japanese_kana("Nobody Knows"));
-        assert!(is_japanese_lyrics("[00:01.00]光るなら\n[00:05.00]雨上がり"));
-        assert!(!is_japanese_lyrics("[00:01.00]窗外的麻雀\n[00:05.00]在电线杆上多嘴"));
-    }
-
-    #[test]
-    fn romanizes_japanese_and_skips_chinese() {
-        let ja = generate_romaji_lrc("[00:01.00]光るなら\n[00:05.00]君と\n");
-        assert!(ja.is_some());
-        let ja_text = ja.unwrap();
-        assert!(ja_text.contains("[00:01.000]"));
-        assert!(!ja_text.contains("光る"));
-
-        let zh = generate_romaji_lrc("[00:01.00]晴天\n[00:05.00]故事的小黄花\n");
-        assert!(zh.is_none());
-    }
-
-    #[test]
-    fn mixed_english_japanese_only_romanizes_japanese_lines() {
-        let mixed = "[00:01.00]I'm a superstar\n[00:04.00]君のもとへ fly away\n[00:07.00]光るなら\n";
-        let roma = generate_romaji_lrc(mixed).expect("should generate romaji for JP lines");
-        assert!(!roma.contains("[00:01.000]"), "pure English line should be skipped: {roma}");
-        assert!(roma.contains("[00:04.000]"), "mixed EN+JP line should be romanized: {roma}");
-        assert!(roma.contains("[00:07.000]"), "JP line should be romanized: {roma}");
+        assert!(is_japanese_or_korean_lyrics("[00:01.00]光るなら\n[00:05.00]雨上がり"));
+        assert!(is_japanese_or_korean_lyrics("[00:01.00]사랑해요\n[00:05.00]안녕"));
+        assert!(!is_japanese_or_korean_lyrics("[00:01.00]窗外的麻雀\n[00:05.00]在电线杆上多嘴"));
     }
 
     #[test]

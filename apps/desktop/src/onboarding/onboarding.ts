@@ -4752,7 +4752,6 @@ function renderSettingsMain() {
         : "compact";
     const showTrans = saved.show_trans !== false;
     const showRoma = saved.show_roma !== false;
-    const autoRomaji = saved.auto_romaji !== false;
     const autoTranslate = saved.auto_translate === true;
     const engine = typeof saved.translate_engine === "string" ? saved.translate_engine : "free";
     const endpoint = typeof saved.translate_endpoint === "string" ? saved.translate_endpoint : "";
@@ -4854,13 +4853,6 @@ function renderSettingsMain() {
         </div>
         <div class="sec-row">
           <div>
-            <div class="sec-row-label">离线自动生成罗马音</div>
-            <div class="sec-row-desc">源站缺失时由内置 ib-romaji 引擎自动注音（仅日文生效）</div>
-          </div>
-          ${switchHtml("ms-auto-roma", autoRomaji, autoRomaji ? "已开启" : "已关闭")}
-        </div>
-        <div class="sec-row">
-          <div>
             <div class="sec-row-label">自动机翻无翻译曲目</div>
             <div class="sec-row-desc">默认关闭（推荐手动点击「机翻」按需翻译并永久缓存）</div>
           </div>
@@ -4951,9 +4943,6 @@ function renderSettingsMain() {
     });
     settingsMain.querySelector("#ms-show-roma")?.addEventListener("click", () => {
       commitMediaSettings({ show_roma: !showRoma });
-    });
-    settingsMain.querySelector("#ms-auto-roma")?.addEventListener("click", () => {
-      commitMediaSettings({ auto_romaji: !autoRomaji });
     });
     settingsMain.querySelector("#ms-auto-trans")?.addEventListener("click", () => {
       commitMediaSettings({ auto_translate: !autoTranslate });

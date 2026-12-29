@@ -6544,7 +6544,7 @@ function renderMediaSmtcCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       hintParts.push("暂无中文翻译（可点「机翻」或「换词」）");
     }
     if (m.show_roma && !m.has_roma && hasKana) {
-      hintParts.push("暂无罗马音（可在设置开启自动罗马音或点「换词」）");
+      hintParts.push("暂无罗马音（可点「换词」切换其他歌词源）");
     }
     if (hintParts.length > 0) {
       hintBarHtml = `<div class="media-hint-bar"><span>${escResHtml(hintParts.join(" · "))}</span></div>`;

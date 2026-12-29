@@ -5,10 +5,7 @@ pub mod providers;
 #[cfg(windows)]
 pub mod smtc;
 
-use crate::media_smtc::enrich::{
-    generate_romaji_lrc, is_japanese_lyrics, line_needs_romaji, romanize_japanese_line,
-    translate_lrc_to_zh, TranslateConfig,
-};
+use crate::media_smtc::enrich::{translate_lrc_to_zh, TranslateConfig};
 use crate::media_smtc::lrc_parser::merge_three_tracks;
 use crate::media_smtc::normalizer::is_ad_or_podcast;
 use crate::media_smtc::providers::{
@@ -36,7 +33,6 @@ pub struct MediaSettings {
     pub hide_lyrics_when_paused: bool,
     pub show_trans: bool,
     pub show_roma: bool,
-    pub auto_romaji: bool,
     pub auto_translate: bool,
     pub translate: TranslateConfig,
     pub overlay_enabled: bool,
@@ -55,7 +51,6 @@ impl Default for MediaSettings {
             hide_lyrics_when_paused: false,
             show_trans: true,
             show_roma: true,
-            auto_romaji: true,
             auto_translate: false,
             translate: TranslateConfig::default(),
             overlay_enabled: false,
@@ -91,9 +86,6 @@ impl MediaSettings {
         }
         if let Some(v) = val.get("show_roma").and_then(|v| v.as_bool()) {
             s.show_roma = v;
-        }
-        if let Some(v) = val.get("auto_romaji").and_then(|v| v.as_bool()) {
-            s.auto_romaji = v;
         }
         if let Some(v) = val.get("auto_translate").and_then(|v| v.as_bool()) {
             s.auto_translate = v;
@@ -238,24 +230,16 @@ impl ActiveTrackState {
         self.offset_ms = 0;
     }
 
-    fn apply_raw_tracks(&mut self, auto_romaji: bool) {
+    fn apply_raw_tracks(&mut self) {
         if self.raw_lrc.trim().is_empty() {
             self.lines.clear();
             return;
-        }
-        if self.roma_lrc.is_none() && auto_romaji {
-            if let Some(roma) = generate_romaji_lrc(&self.raw_lrc) {
-                self.roma_lrc = Some(roma);
-                self.roma_source = Some("local_engine".to_string());
-            }
         }
         let (synced, mut lines) = merge_three_tracks(
             &self.raw_lrc,
             self.trans_lrc.as_deref(),
             self.roma_lrc.as_deref(),
         );
-        let song_has_kana = is_japanese_lyrics(&self.raw_lrc);
-        let mut filled_local = false;
         for line in &mut lines {
             if let Some(r) = line.roma.as_deref() {
                 let rt = r.trim();
@@ -263,20 +247,6 @@ impl ActiveTrackState {
                     line.roma = None;
                 }
             }
-            if auto_romaji
-                && song_has_kana
-                && line.roma.is_none()
-                && line_needs_romaji(&line.text, true)
-            {
-                let r = romanize_japanese_line(&line.text);
-                if !r.is_empty() && !r.eq_ignore_ascii_case(line.text.trim()) {
-                    line.roma = Some(r);
-                    filled_local = true;
-                }
-            }
-        }
-        if filled_local && self.roma_source.is_none() {
-            self.roma_source = Some("local_engine".to_string());
         }
         self.lines = lines;
         self.lyrics_status = if synced {
@@ -646,14 +616,10 @@ impl Module for MediaSmtcModule {
                             }
                             MediaCommand::UpdateSettings(next) => {
                                 let policy_changed = next.session_policy != settings.session_policy;
-                                let roma_enabled = !settings.auto_romaji && next.auto_romaji;
                                 settings = next;
                                 if policy_changed {
                                     #[cfg(windows)]
                                     let _ = smtc_action_tx.send(smtc::SmtcAction::SetPolicy(settings.session_policy.clone()));
-                                }
-                                if roma_enabled && !track.raw_lrc.is_empty() {
-                                    track.apply_raw_tracks(true);
                                 }
                                 emit(&track, has_session, &settings);
                             }
@@ -677,7 +643,7 @@ impl Module for MediaSmtcModule {
                                     track.trans_source = f.trans_source;
                                     track.roma_source = f.roma_source;
                                     track.manual_pinned = manual_pinned;
-                                    track.apply_raw_tracks(settings.auto_romaji);
+                                    track.apply_raw_tracks();
 
                                     if let Some(db) = &ctx.history_db {
                                         let _ = db.upsert_lyrics_cache(&track.to_cache_record());
@@ -715,7 +681,7 @@ impl Module for MediaSmtcModule {
                                     Ok((trans_lrc, trans_source)) => {
                                         track.trans_lrc = Some(trans_lrc);
                                         track.trans_source = Some(trans_source);
-                                        track.apply_raw_tracks(settings.auto_romaji);
+                                        track.apply_raw_tracks();
                                         if let Some(db) = &ctx.history_db {
                                             let _ = db.upsert_lyrics_cache(&track.to_cache_record());
                                         }
@@ -792,12 +758,17 @@ impl Module for MediaSmtcModule {
                                             track.provider_track_id = rec.provider_track_id;
                                             track.raw_lrc = rec.raw_lrc;
                                             track.trans_lrc = rec.trans_lrc;
-                                            track.roma_lrc = rec.roma_lrc;
+                                            if rec.roma_source.as_deref() == Some("local_engine") {
+                                                track.roma_lrc = None;
+                                                track.roma_source = None;
+                                            } else {
+                                                track.roma_lrc = rec.roma_lrc;
+                                                track.roma_source = rec.roma_source;
+                                            }
                                             track.trans_source = rec.trans_source;
-                                            track.roma_source = rec.roma_source;
                                             track.offset_ms = rec.offset_ms;
                                             track.manual_pinned = rec.manual_pinned;
-                                            track.apply_raw_tracks(settings.auto_romaji);
+                                            track.apply_raw_tracks();
                                         } else {
                                             // 600ms debounce before hitting remote lyric providers.
                                             pending_debounce = Some((
@@ -840,17 +811,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn misaligned_provider_roma_still_fills_japanese_lines_and_skips_english() {
+    fn strips_identical_or_empty_provider_roma() {
         let mut track = ActiveTrackState::default();
-        track.raw_lrc = "[00:01.00]I'm a superstar\n[00:04.00]君のもとへ fly away\n[00:07.00]光るなら\n".to_string();
-        track.roma_lrc = Some("[09:59.00]stale\n".to_string());
+        track.raw_lrc = "[00:01.00]I'm a superstar\n[00:04.00]光るなら\n".to_string();
+        track.roma_lrc = Some("[00:01.00]I'm a superstar\n[00:04.00]hikaru nara\n".to_string());
         track.roma_source = Some("provider".to_string());
 
-        track.apply_raw_tracks(true);
+        track.apply_raw_tracks();
 
-        assert_eq!(track.lines.len(), 3);
-        assert!(track.lines[0].roma.is_none(), "pure English line should have no romaji");
-        assert!(track.lines[1].roma.as_deref().is_some_and(|s| !s.is_empty()), "mixed EN+JP line should get local romaji fallback");
-        assert!(track.lines[2].roma.as_deref().is_some_and(|s| !s.is_empty()), "JP line should get local romaji fallback");
+        assert_eq!(track.lines.len(), 2);
+        assert!(track.lines[0].roma.is_none(), "identical English roma should be stripped");
+        assert_eq!(track.lines[1].roma.as_deref(), Some("hikaru nara"));
     }
 }

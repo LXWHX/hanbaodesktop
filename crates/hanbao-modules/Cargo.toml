@@ -7,10 +7,10 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
+flate2.workspace = true
 hanbao-core = { path = "../hanbao-core" }
 hanbao-platform = { path = "../hanbao-platform" }
 hanbao-storage = { path = "../hanbao-storage" }
-ib-romaji.workspace = true
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true

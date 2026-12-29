@@ -32,6 +32,18 @@ const SESSION_PRUNE_MS: u64 = 20 * 60 * 1000;
 const MAX_SESSIONS: usize = 16;
 const MAX_TOOLS_PER_SESSION: usize = 8;
 
+// Pet mood stabilization: keep CLI-driven moods in full-body form (never
+// morphing into small replica discs like `thinking`/`writing`) and enforce
+// dwell/hysteresis delays so rapid tool bursts never make Hanbao flicker.
+const AGENT_MOOD_ENTER_DELAY_MS: u64 = 1_500;
+const AGENT_MOOD_SWITCH_HOLD_MS: u64 = 5_000;
+const AGENT_MOOD_SWITCH_CONFIRM_MS: u64 = 3_000;
+const AGENT_MOOD_LEAVE_WAITING_DELAY_MS: u64 = 1_000;
+const AGENT_MOOD_EXIT_IDLE_DELAY_MS: u64 = 6_000;
+const AGENT_MOOD_EXIT_TERMINAL_DELAY_MS: u64 = 2_500;
+const AGENT_TRANSIENT_NOTIFY_CD_SECS: u64 = 15;
+const AGENT_TRANSIENT_TERMINAL_CD_SECS: u64 = 12;
+
 #[derive(Debug, Clone, Copy, Default)]
 struct SessionWindowHandle {
     hwnd: u64,
@@ -53,6 +65,10 @@ struct InnerState {
     total_approvals_today: u32,
     auto_open_bubble: bool,
     seq_counter: u64,
+    committed_pet_mood: Option<&'static str>,
+    committed_mood_since_ms: u64,
+    pending_pet_mood: Option<Option<&'static str>>,
+    pending_mood_since_ms: u64,
 }
 
 impl InnerState {
@@ -74,23 +90,18 @@ impl InnerState {
 
     fn resolve_pet_mood(&self) -> Option<&'static str> {
         if !self.pending_approvals.is_empty() {
-            return Some("notifying");
+            return Some("curious");
         }
         let mut best_rank = 0u8;
         let mut best_mood: Option<&'static str> = None;
         for sess in self.sessions.values() {
+            // Keep all CLI active moods in full-body form (`curious`, `working`,
+            // `searching`) so Hanbao never morphs between full burger and small
+            // replica discs (`thinking`/`writing`) during rapid tool switches.
             let (rank, mood) = match sess.phase {
-                AgentPhase::WaitingApproval => (5, Some("notifying")),
-                AgentPhase::ToolRunning => {
-                    let is_write = sess
-                        .active_tool
-                        .as_deref()
-                        .map(is_write_tool)
-                        .unwrap_or(false);
-                    (4, Some(if is_write { "writing" } else { "working" }))
-                }
+                AgentPhase::WaitingApproval => (5, Some("curious")),
+                AgentPhase::ToolRunning | AgentPhase::Thinking => (4, Some("working")),
                 AgentPhase::Searching => (3, Some("searching")),
-                AgentPhase::Thinking => (2, Some("thinking")),
                 AgentPhase::Idle | AgentPhase::Completed | AgentPhase::Error => (0, None),
             };
             if rank > best_rank {
@@ -99,6 +110,66 @@ impl InnerState {
             }
         }
         best_mood
+    }
+
+    fn has_recent_terminal_session(&self, now: u64) -> bool {
+        self.sessions.values().any(|s| {
+            matches!(s.phase, AgentPhase::Completed | AgentPhase::Error)
+                && now.saturating_sub(s.updated_at_ms) <= 15_000
+        })
+    }
+
+    fn resolve_stabilized_pet_mood(&mut self, now: u64) -> Option<&'static str> {
+        let raw = self.resolve_pet_mood();
+        if raw == self.committed_pet_mood {
+            self.pending_pet_mood = None;
+            self.pending_mood_since_ms = 0;
+            return self.committed_pet_mood;
+        }
+
+        // Approval/choice prompts surface immediately so the user doesn't miss them.
+        if raw == Some("curious") {
+            self.committed_pet_mood = raw;
+            self.committed_mood_since_ms = now;
+            self.pending_pet_mood = None;
+            self.pending_mood_since_ms = 0;
+            return self.committed_pet_mood;
+        }
+
+        if self.pending_pet_mood != Some(raw) {
+            self.pending_pet_mood = Some(raw);
+            self.pending_mood_since_ms = now;
+        }
+
+        let pending_elapsed = now.saturating_sub(self.pending_mood_since_ms);
+        let committed_elapsed = now.saturating_sub(self.committed_mood_since_ms);
+
+        let should_commit = match (self.committed_pet_mood, raw) {
+            (None, Some(_)) => pending_elapsed >= AGENT_MOOD_ENTER_DELAY_MS,
+            (Some("curious"), Some(_)) => pending_elapsed >= AGENT_MOOD_LEAVE_WAITING_DELAY_MS,
+            (Some(_), Some(_)) => {
+                committed_elapsed >= AGENT_MOOD_SWITCH_HOLD_MS
+                    && pending_elapsed >= AGENT_MOOD_SWITCH_CONFIRM_MS
+            }
+            (Some(_), None) => {
+                let exit_delay = if self.has_recent_terminal_session(now) {
+                    AGENT_MOOD_EXIT_TERMINAL_DELAY_MS
+                } else {
+                    AGENT_MOOD_EXIT_IDLE_DELAY_MS
+                };
+                pending_elapsed >= exit_delay
+            }
+            (None, None) => false,
+        };
+
+        if should_commit {
+            self.committed_pet_mood = raw;
+            self.committed_mood_since_ms = now;
+            self.pending_pet_mood = None;
+            self.pending_mood_since_ms = 0;
+        }
+
+        self.committed_pet_mood
     }
 
     fn record_session_window(
@@ -265,6 +336,7 @@ impl InnerState {
             format!("tool-{}", self.seq_counter)
         });
 
+        let prev_phase_opt = self.sessions.get(&key).map(|s| s.phase);
         let sess = self.sessions.entry(key.clone()).or_insert_with(|| AgentSessionDto {
             session_id: key.clone(),
             agent: ev.agent,
@@ -348,7 +420,9 @@ impl InnerState {
                         last.finished_at_ms = Some(now);
                     }
                 }
-                transient_mood = Some("celebrate");
+                if prev_phase_opt != Some(AgentPhase::Completed) {
+                    transient_mood = Some("celebrate");
+                }
             }
             AgentPhase::Error => {
                 self.pending_tool_deadlines.remove(&key);
@@ -360,7 +434,9 @@ impl InnerState {
                         last.finished_at_ms = Some(now);
                     }
                 }
-                transient_mood = Some("fail");
+                if prev_phase_opt != Some(AgentPhase::Error) {
+                    transient_mood = Some("confused");
+                }
             }
             AgentPhase::Thinking => {
                 if is_statusline && !preserve_user_choice && prev_phase == AgentPhase::WaitingApproval {
@@ -400,7 +476,9 @@ impl InnerState {
                 {
                     sess.active_tool_summary = ev.tool_summary.clone();
                 }
-                transient_mood = Some("notifying");
+                if prev_phase_opt != Some(AgentPhase::WaitingApproval) {
+                    transient_mood = Some("notifying");
+                }
             }
         }
 
@@ -439,14 +517,12 @@ fn default_base_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("hanbao"))
 }
 
-fn is_write_tool(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("write")
-        || lower.contains("edit")
-        || lower.contains("replace")
-        || lower.contains("patch")
-        || lower.contains("create")
-        || lower.contains("apply")
+fn transient_mood_cooldown_secs(tr: &str) -> u64 {
+    match tr {
+        "notifying" => AGENT_TRANSIENT_NOTIFY_CD_SECS,
+        "celebrate" | "confused" => AGENT_TRANSIENT_TERMINAL_CD_SECS,
+        _ => 5,
+    }
 }
 
 fn is_user_choice_tool(name: &str) -> bool {
@@ -795,9 +871,11 @@ struct BridgeRuntime {
 
 impl BridgeRuntime {
     fn sync_mood_and_emit(&self, transient: Option<&str>) {
+        let now = now_ms();
         let (payload, base_mood) = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.build_payload(), guard.resolve_pet_mood())
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mood = guard.resolve_stabilized_pet_mood(now);
+            (guard.build_payload(), mood)
         };
         if let Ok(val) = serde_json::to_value(&payload) {
             self.ctx.emit_data("ai-agent-hud", val);
@@ -807,7 +885,7 @@ impl BridgeRuntime {
             self.ctx.trigger_transient_mood_with_cd(
                 &format!("agent_hud_{tr}"),
                 tr,
-                2,
+                transient_mood_cooldown_secs(tr),
             );
         }
     }
@@ -922,7 +1000,7 @@ impl HudBridgeHandler for BridgeRuntime {
 
         // Non-blocking: let the CLI render its native prompt (including multi-select)
         // while Hanbao highlights the alert and lets the user click to jump back.
-        self.sync_mood_and_emit(transient.or(Some("notifying")));
+        self.sync_mood_and_emit(transient);
         None
     }
 
@@ -974,6 +1052,10 @@ impl AiAgentHudModule {
             total_approvals_today: 0,
             auto_open_bubble: true,
             seq_counter: 0,
+            committed_pet_mood: None,
+            committed_mood_since_ms: 0,
+            pending_pet_mood: None,
+            pending_mood_since_ms: 0,
         };
         Self {
             inner: Arc::new(Mutex::new(inner)),
@@ -986,16 +1068,22 @@ impl AiAgentHudModule {
     }
 
     fn emit_and_sync(&self, ctx: &ModuleContext, transient: Option<&str>) {
+        let now = now_ms();
         let (payload, mood) = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.build_payload(), guard.resolve_pet_mood())
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mood = guard.resolve_stabilized_pet_mood(now);
+            (guard.build_payload(), mood)
         };
         if let Ok(val) = serde_json::to_value(&payload) {
             ctx.emit_data("ai-agent-hud", val);
         }
         ctx.set_agent_mood(mood);
         if let Some(tr) = transient {
-            ctx.trigger_transient_mood_with_cd(&format!("agent_hud_{tr}"), tr, 2);
+            ctx.trigger_transient_mood_with_cd(
+                &format!("agent_hud_{tr}"),
+                tr,
+                transient_mood_cooldown_secs(tr),
+            );
         }
     }
 
@@ -1595,6 +1683,20 @@ impl Module for AiAgentHudModule {
 
                         if changed {
                             runtime.sync_mood_and_emit(transient);
+                        } else {
+                            let matured_mood = inner.lock().ok().and_then(|mut guard| {
+                                if guard.pending_pet_mood.is_some() {
+                                    let before = guard.committed_pet_mood;
+                                    let after = guard.resolve_stabilized_pet_mood(now);
+                                    if after != before {
+                                        return Some(after);
+                                    }
+                                }
+                                None
+                            });
+                            if let Some(mood) = matured_mood {
+                                ctx.set_agent_mood(mood);
+                            }
                         }
                     }
                 }
@@ -1608,6 +1710,8 @@ impl Module for AiAgentHudModule {
                 guard.server_running = false;
                 guard.server_port = 0;
                 guard.pending_approvals.clear();
+                guard.committed_pet_mood = None;
+                guard.pending_pet_mood = None;
             }
             let _ = fs::remove_file(&port_file);
             ctx.set_agent_mood(None);
@@ -2152,5 +2256,68 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(ev_oc_err.phase, AgentPhase::Error);
+    }
+
+    #[test]
+    fn cli_pet_mood_stays_full_body_and_applies_hysteresis() {
+        let mut state = InnerState::default();
+        let t0 = 1_000_000u64;
+
+        let make_ev = |phase: AgentPhase, tool: Option<&str>, ts: u64| NormalizedAgentEvent {
+            session_id: "cc-stable-1".to_string(),
+            agent: AgentKind::ClaudeCode,
+            title: None,
+            cwd: Some("E:\\repo".to_string()),
+            phase,
+            thought: None,
+            tool_id: None,
+            tool_name: tool.map(str::to_string),
+            tool_summary: None,
+            tool_status: None,
+            pending_wait_ms: None,
+            timestamp_ms: ts,
+        };
+
+        // Thinking and write-tool running both map to full-body `working` (never replica `thinking`/`writing`).
+        state.apply_normalized_event(make_ev(AgentPhase::Thinking, None, t0));
+        assert_eq!(state.resolve_pet_mood(), Some("working"));
+        // Before enter delay (1.5s), pet stays in idle (None).
+        assert_eq!(state.resolve_stabilized_pet_mood(t0), None);
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 1_000), None);
+        // After enter delay, commits `working`.
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 1_600), Some("working"));
+
+        // Write tool still resolves to full-body `working` with zero state switch.
+        state.apply_normalized_event(make_ev(AgentPhase::ToolRunning, Some("edit_file"), t0 + 2_000));
+        assert_eq!(state.resolve_pet_mood(), Some("working"));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 2_000), Some("working"));
+
+        // Brief Searching burst (< 3s) does NOT flip mood away from `working`.
+        state.apply_normalized_event(make_ev(AgentPhase::Searching, Some("grep"), t0 + 2_500));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 2_500), Some("working"));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 4_500), Some("working"));
+        state.apply_normalized_event(make_ev(AgentPhase::Thinking, None, t0 + 4_800));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 4_800), Some("working"));
+
+        // Sustained Searching after `working` has dwelled >= 5s DOES transition smoothly.
+        state.apply_normalized_event(make_ev(AgentPhase::Searching, Some("grep"), t0 + 7_000));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 7_000), Some("working"));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 9_500), Some("working"));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 10_100), Some("searching"));
+
+        // Brief Idle blip (< 6s) does NOT drop active mood immediately.
+        state.apply_normalized_event(make_ev(AgentPhase::Idle, None, t0 + 11_000));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 11_000), Some("searching"));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 15_000), Some("searching"));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 17_200), None);
+
+        // WaitingApproval surfaces immediately as full-body `curious`, and only emits
+        // `notifying` transient on the edge transition (not on repeated ticks).
+        let tr1 = state.apply_normalized_event(make_ev(AgentPhase::WaitingApproval, Some("Bash"), t0 + 18_000));
+        assert_eq!(tr1, Some("notifying"));
+        assert_eq!(state.resolve_stabilized_pet_mood(t0 + 18_000), Some("curious"));
+
+        let tr2 = state.apply_normalized_event(make_ev(AgentPhase::WaitingApproval, Some("Bash"), t0 + 19_000));
+        assert_eq!(tr2, None);
     }
 }

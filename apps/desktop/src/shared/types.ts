@@ -1066,5 +1066,13 @@ export interface MediaSmtcPayload {
   overlay_font_size: number;
   overlay_opacity: number;
   overlay_max_lines: number;
+  overlay_bg_style?: "none" | "glass" | "solid" | string;
+  overlay_bg_color?: string;
+  overlay_bg_opacity?: number;
+  overlay_font_family?: string;
+  overlay_text_color?: string;
+  overlay_sub_color?: string;
+  overlay_stroke_width?: number;
+  overlay_stroke_color?: string;
   updated_at_ms: number;
 }

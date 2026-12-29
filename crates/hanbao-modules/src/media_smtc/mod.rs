@@ -40,6 +40,14 @@ pub struct MediaSettings {
     pub overlay_font_size: u32,
     pub overlay_opacity: f32,
     pub overlay_max_lines: u8,
+    pub overlay_bg_style: String,
+    pub overlay_bg_color: String,
+    pub overlay_bg_opacity: f32,
+    pub overlay_font_family: String,
+    pub overlay_text_color: String,
+    pub overlay_sub_color: String,
+    pub overlay_stroke_width: f32,
+    pub overlay_stroke_color: String,
 }
 
 impl Default for MediaSettings {
@@ -58,6 +66,14 @@ impl Default for MediaSettings {
             overlay_font_size: 24,
             overlay_opacity: 0.92,
             overlay_max_lines: 2,
+            overlay_bg_style: "none".to_string(),
+            overlay_bg_color: "#14181e".to_string(),
+            overlay_bg_opacity: 0.62,
+            overlay_font_family: "system".to_string(),
+            overlay_text_color: "#ffffff".to_string(),
+            overlay_sub_color: String::new(),
+            overlay_stroke_width: 1.5,
+            overlay_stroke_color: "#000000".to_string(),
         }
     }
 }
@@ -118,6 +134,49 @@ impl MediaSettings {
         }
         if let Some(v) = val.get("overlay_max_lines").and_then(|v| v.as_u64()) {
             s.overlay_max_lines = (v as u8).clamp(1, 3);
+        }
+        if let Some(v) = val.get("overlay_bg_style").and_then(|v| v.as_str()) {
+            if matches!(v, "none" | "glass" | "solid") {
+                s.overlay_bg_style = v.to_string();
+            }
+        }
+        if let Some(v) = val.get("overlay_bg_color").and_then(|v| v.as_str()) {
+            let t = v.trim();
+            if t.starts_with('#') && (t.len() == 4 || t.len() == 7) {
+                s.overlay_bg_color = t.to_string();
+            }
+        }
+        if let Some(v) = val.get("overlay_bg_opacity").and_then(|v| v.as_f64()) {
+            s.overlay_bg_opacity = (v as f32).clamp(0.1, 0.95);
+        }
+        if let Some(v) = val.get("overlay_font_family").and_then(|v| v.as_str()) {
+            if matches!(
+                v,
+                "system" | "yahei" | "simhei" | "kaiti" | "songti" | "fangsong" | "rounded" | "mono"
+            ) {
+                s.overlay_font_family = v.to_string();
+            }
+        }
+        if let Some(v) = val.get("overlay_text_color").and_then(|v| v.as_str()) {
+            let t = v.trim();
+            if t.starts_with('#') && (t.len() == 4 || t.len() == 7) {
+                s.overlay_text_color = t.to_string();
+            }
+        }
+        if let Some(v) = val.get("overlay_sub_color").and_then(|v| v.as_str()) {
+            let t = v.trim();
+            if t.is_empty() || (t.starts_with('#') && (t.len() == 4 || t.len() == 7)) {
+                s.overlay_sub_color = t.to_string();
+            }
+        }
+        if let Some(v) = val.get("overlay_stroke_width").and_then(|v| v.as_f64()) {
+            s.overlay_stroke_width = (v as f32).clamp(0.0, 4.0);
+        }
+        if let Some(v) = val.get("overlay_stroke_color").and_then(|v| v.as_str()) {
+            let t = v.trim();
+            if t.starts_with('#') && (t.len() == 4 || t.len() == 7) {
+                s.overlay_stroke_color = t.to_string();
+            }
         }
         s
     }
@@ -299,6 +358,14 @@ impl ActiveTrackState {
             overlay_font_size: settings.overlay_font_size,
             overlay_opacity: settings.overlay_opacity,
             overlay_max_lines: settings.overlay_max_lines,
+            overlay_bg_style: settings.overlay_bg_style.clone(),
+            overlay_bg_color: settings.overlay_bg_color.clone(),
+            overlay_bg_opacity: settings.overlay_bg_opacity,
+            overlay_font_family: settings.overlay_font_family.clone(),
+            overlay_text_color: settings.overlay_text_color.clone(),
+            overlay_sub_color: settings.overlay_sub_color.clone(),
+            overlay_stroke_width: settings.overlay_stroke_width,
+            overlay_stroke_color: settings.overlay_stroke_color.clone(),
             updated_at_ms: now_ms(),
         }
     }

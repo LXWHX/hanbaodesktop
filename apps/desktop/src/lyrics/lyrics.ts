@@ -43,6 +43,94 @@ let media: MediaSmtcPayload | null = null;
 let mediaSettings: Record<string, unknown> = {};
 let lastRenderedKey = "";
 
+const FONT_STACKS: Record<string, string> = {
+  system: '"Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans", sans-serif',
+  yahei: '"Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+  simhei: '"SimHei", "Microsoft YaHei UI", sans-serif',
+  kaiti: '"KaiTi", "STKaiti", "Kaiti SC", serif',
+  songti: '"SimSun", "NSimSun", "Songti SC", serif',
+  fangsong: '"FangSong", "STFangsong", serif',
+  rounded: '"YouYuan", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+  mono: '"Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace',
+};
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.trim().replace(/^#/, "");
+  let r = 20;
+  let g = 24;
+  let b = 30;
+  if (clean.length === 3) {
+    const pr = parseInt(clean[0] + clean[0], 16);
+    const pg = parseInt(clean[1] + clean[1], 16);
+    const pb = parseInt(clean[2] + clean[2], 16);
+    if (!Number.isNaN(pr)) r = pr;
+    if (!Number.isNaN(pg)) g = pg;
+    if (!Number.isNaN(pb)) b = pb;
+  } else if (clean.length === 6) {
+    const pr = parseInt(clean.slice(0, 2), 16);
+    const pg = parseInt(clean.slice(2, 4), 16);
+    const pb = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(pr)) r = pr;
+    if (!Number.isNaN(pg)) g = pg;
+    if (!Number.isNaN(pb)) b = pb;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0.05, Math.min(1, alpha)).toFixed(2)})`;
+}
+
+function applyAppearanceStyles() {
+  const m = media;
+  const bgStyle =
+    (typeof mediaSettings.overlay_bg_style === "string" ? mediaSettings.overlay_bg_style : null) ??
+    m?.overlay_bg_style ??
+    "none";
+  const bgColor =
+    (typeof mediaSettings.overlay_bg_color === "string" ? mediaSettings.overlay_bg_color : null) ??
+    m?.overlay_bg_color ??
+    "#14181e";
+  const bgOpacity =
+    (typeof mediaSettings.overlay_bg_opacity === "number" ? mediaSettings.overlay_bg_opacity : null) ??
+    m?.overlay_bg_opacity ??
+    0.62;
+  const fontKey =
+    (typeof mediaSettings.overlay_font_family === "string" ? mediaSettings.overlay_font_family : null) ??
+    m?.overlay_font_family ??
+    "system";
+  const textColor =
+    (typeof mediaSettings.overlay_text_color === "string" ? mediaSettings.overlay_text_color : null) ??
+    m?.overlay_text_color ??
+    "#ffffff";
+  const subColor =
+    (typeof mediaSettings.overlay_sub_color === "string" ? mediaSettings.overlay_sub_color : null) ??
+    m?.overlay_sub_color ??
+    "";
+  const strokeWidth =
+    (typeof mediaSettings.overlay_stroke_width === "number" ? mediaSettings.overlay_stroke_width : null) ??
+    m?.overlay_stroke_width ??
+    1.5;
+  const strokeColor =
+    (typeof mediaSettings.overlay_stroke_color === "string" ? mediaSettings.overlay_stroke_color : null) ??
+    m?.overlay_stroke_color ??
+    "#000000";
+
+  const clampedStroke = Math.max(0, Math.min(4, Number(strokeWidth) || 0));
+  root.style.setProperty("--lyrics-font-family", FONT_STACKS[fontKey] ?? FONT_STACKS.system);
+  root.style.setProperty("--lyrics-text-color", textColor || "#ffffff");
+  if (subColor) {
+    root.style.setProperty("--lyrics-sub-color", subColor);
+    root.style.setProperty("--lyrics-roma-color", subColor);
+  } else {
+    root.style.removeProperty("--lyrics-sub-color");
+    root.style.removeProperty("--lyrics-roma-color");
+  }
+  root.style.setProperty("--lyrics-stroke-width", `${clampedStroke}px`);
+  root.style.setProperty("--lyrics-stroke-sub-width", `${(clampedStroke * 0.72).toFixed(2)}px`);
+  root.style.setProperty("--lyrics-stroke-color", strokeColor || "#000000");
+  root.style.setProperty("--lyrics-bg-rgba", hexToRgba(bgColor, Number(bgOpacity) || 0.62));
+
+  lyricsLines.classList.toggle("bg-glass", bgStyle === "glass");
+  lyricsLines.classList.toggle("bg-solid", bgStyle === "solid");
+}
+
 function syncTheme() {
   const effective = resolveEffectivePalette(basePalette, equippedGamePalette);
   applyBurgerTheme(effective);
@@ -187,6 +275,7 @@ function renderLyrics() {
   root.classList.toggle("is-locked", Boolean(m.overlay_locked));
   root.style.setProperty("--lyrics-font-size", `${Math.max(16, Math.min(48, m.overlay_font_size || 24))}px`);
   root.style.setProperty("--lyrics-opacity", String(Math.max(0.35, Math.min(1, m.overlay_opacity || 0.92))));
+  applyAppearanceStyles();
 
   const isPlaying = m.playback_status === "playing";
   btnToggle.innerHTML = icon(isPlaying ? "pause" : "play", 14);
@@ -278,6 +367,7 @@ async function bootstrap() {
         basePalette = env.payload.config.pet.palette;
         mediaSettings = { ...(env.payload.config.modules["media-smtc"]?.settings ?? {}) };
         syncTheme();
+        applyAppearanceStyles();
         break;
     }
   };

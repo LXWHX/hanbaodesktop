@@ -4762,9 +4762,43 @@ function renderSettingsMain() {
     const ovFontSize = typeof saved.overlay_font_size === "number" ? saved.overlay_font_size : 24;
     const ovOpacity = typeof saved.overlay_opacity === "number" ? saved.overlay_opacity : 0.92;
     const ovMaxLines = typeof saved.overlay_max_lines === "number" ? saved.overlay_max_lines : 2;
+    const ovBgStyle =
+      saved.overlay_bg_style === "glass" || saved.overlay_bg_style === "solid"
+        ? saved.overlay_bg_style
+        : "none";
+    const ovBgColor = typeof saved.overlay_bg_color === "string" && /^#[0-9a-fA-F]{3,6}$/.test(saved.overlay_bg_color) ? saved.overlay_bg_color : "#14181e";
+    const ovBgOpacity = typeof saved.overlay_bg_opacity === "number" ? Math.max(0.1, Math.min(0.95, saved.overlay_bg_opacity)) : 0.62;
+    const ovFontFamily = typeof saved.overlay_font_family === "string" ? saved.overlay_font_family : "system";
+    const ovTextColor = typeof saved.overlay_text_color === "string" && /^#[0-9a-fA-F]{3,6}$/.test(saved.overlay_text_color) ? saved.overlay_text_color : "#ffffff";
+    const ovSubColor = typeof saved.overlay_sub_color === "string" && /^#[0-9a-fA-F]{3,6}$/.test(saved.overlay_sub_color) ? saved.overlay_sub_color : "";
+    const ovStrokeWidth = typeof saved.overlay_stroke_width === "number" ? Math.max(0, Math.min(4, saved.overlay_stroke_width)) : 1.5;
+    const ovStrokeColor = typeof saved.overlay_stroke_color === "string" && /^#[0-9a-fA-F]{3,6}$/.test(saved.overlay_stroke_color) ? saved.overlay_stroke_color : "#000000";
     const capModeDisabled = ovMaxLines >= 2;
     const capLyricsEnabled = saved.capsule_lyrics_enabled !== false;
     const hideWhenPaused = saved.hide_lyrics_when_paused === true;
+    const fontPreviewMap: Record<string, string> = {
+      system: '"Segoe UI", "Microsoft YaHei UI", sans-serif',
+      yahei: '"Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+      simhei: '"SimHei", "Microsoft YaHei UI", sans-serif',
+      kaiti: '"KaiTi", "STKaiti", serif',
+      songti: '"SimSun", "NSimSun", serif',
+      fangsong: '"FangSong", "STFangsong", serif',
+      rounded: '"YouYuan", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+      mono: '"Cascadia Mono", Consolas, monospace',
+    };
+    const previewBgHex = ovBgColor.replace(/^#/, "");
+    const rawR = parseInt(previewBgHex.length === 3 ? previewBgHex[0] + previewBgHex[0] : previewBgHex.slice(0, 2), 16);
+    const rawG = parseInt(previewBgHex.length === 3 ? previewBgHex[1] + previewBgHex[1] : previewBgHex.slice(2, 4), 16);
+    const rawB = parseInt(previewBgHex.length === 3 ? previewBgHex[2] + previewBgHex[2] : previewBgHex.slice(4, 6), 16);
+    const pR = Number.isNaN(rawR) ? 20 : rawR;
+    const pG = Number.isNaN(rawG) ? 24 : rawG;
+    const pB = Number.isNaN(rawB) ? 30 : rawB;
+    const previewBoxBg =
+      ovBgStyle === "none"
+        ? "transparent"
+        : `rgba(${pR}, ${pG}, ${pB}, ${ovBgOpacity.toFixed(2)})`;
+    const previewBoxBorder = ovBgStyle === "none" ? "none" : "1px solid rgba(255,255,255,0.16)";
+    const previewBoxBlur = ovBgStyle === "glass" ? "backdrop-filter:blur(10px);" : "";
 
     const commitMediaSettings = (patch: Record<string, unknown>) => {
       const next = { ...saved, ...patch };
@@ -4904,16 +4938,98 @@ function renderSettingsMain() {
           ${switchHtml("ms-ov-lock", ovLocked, ovLocked ? "已锁定" : "未锁定")}
         </div>
         <div class="sec-row">
-          <div class="sec-row-label">字号（${ovFontSize}px）</div>
+          <div class="sec-row-label">字号（<span id="ms-ov-size-val">${ovFontSize}</span>px）</div>
           <input id="ms-ov-size" type="range" min="16" max="48" step="2" value="${ovFontSize}" style="width:160px" />
         </div>
         <div class="sec-row">
-          <div class="sec-row-label">不透明度（${Math.round(ovOpacity * 100)}%）</div>
+          <div class="sec-row-label">整体不透明度（<span id="ms-ov-opacity-val">${Math.round(ovOpacity * 100)}</span>%）</div>
           <input id="ms-ov-opacity" type="range" min="35" max="100" step="5" value="${Math.round(ovOpacity * 100)}" style="width:160px" />
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">歌词背景</div>
+            <div class="sec-row-desc">选择透明悬浮、毛玻璃或纯色胶囊底框</div>
+          </div>
+          <div class="np-seg">
+            <button type="button" class="np-btn mini${ovBgStyle === "none" ? " is-active" : ""}" data-ms-ov-bg="none">无背景</button>
+            <button type="button" class="np-btn mini${ovBgStyle === "glass" ? " is-active" : ""}" data-ms-ov-bg="glass">毛玻璃</button>
+            <button type="button" class="np-btn mini${ovBgStyle === "solid" ? " is-active" : ""}" data-ms-ov-bg="solid">纯色底</button>
+          </div>
+        </div>
+        ${
+          ovBgStyle !== "none"
+            ? `
+        <div class="sec-row">
+          <div class="sec-row-label">背景颜色与不透明度（<span id="ms-ov-bg-op-val">${Math.round(ovBgOpacity * 100)}</span>%）</div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <input id="ms-ov-bg-color" type="color" value="${escapeHtml(ovBgColor)}" style="width:30px;height:26px;padding:0;border:1px solid var(--np-line);border-radius:6px;background:transparent;cursor:pointer" />
+            <input id="ms-ov-bg-opacity" type="range" min="10" max="95" step="5" value="${Math.round(ovBgOpacity * 100)}" style="width:124px" />
+          </div>
+        </div>
+        `
+            : ""
+        }
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">歌词字体</div>
+            <div class="sec-row-desc">应用于桌面歌词浮窗的原文、翻译与罗马音</div>
+          </div>
+          <select id="ms-ov-font-sel" class="np-input" style="width:168px">
+            <option value="system"${ovFontFamily === "system" ? " selected" : ""}>系统默认</option>
+            <option value="yahei"${ovFontFamily === "yahei" ? " selected" : ""}>微软雅黑</option>
+            <option value="simhei"${ovFontFamily === "simhei" ? " selected" : ""}>黑体</option>
+            <option value="kaiti"${ovFontFamily === "kaiti" ? " selected" : ""}>楷体</option>
+            <option value="songti"${ovFontFamily === "songti" ? " selected" : ""}>宋体</option>
+            <option value="fangsong"${ovFontFamily === "fangsong" ? " selected" : ""}>仿宋</option>
+            <option value="rounded"${ovFontFamily === "rounded" ? " selected" : ""}>幼圆 / 圆体</option>
+            <option value="mono"${ovFontFamily === "mono" ? " selected" : ""}>等宽字体</option>
+          </select>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">主歌词颜色</div>
+            <div class="sec-row-desc">可点选常用色或自定义取色</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${["#ffffff", "#fef08a", "#7dd3fc", "#f9a8d4", "#86efac"]
+              .map(
+                (c) =>
+                  `<button type="button" data-ms-ov-text-preset="${c}" title="${c}" style="width:18px;height:18px;border-radius:50%;border:2px solid ${ovTextColor.toLowerCase() === c ? "var(--accent, #5eb5a6)" : "rgba(148,163,184,0.45)"};background:${c};cursor:pointer;padding:0"></button>`
+              )
+              .join("")}
+            <input id="ms-ov-text-color" type="color" value="${escapeHtml(ovTextColor)}" style="width:30px;height:26px;padding:0;border:1px solid var(--np-line);border-radius:6px;background:transparent;cursor:pointer" />
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">副歌词颜色</div>
+            <div class="sec-row-desc">翻译 / 罗马音 / 下一句颜色（留空则自动跟随主题色）</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <input id="ms-ov-sub-color" type="color" value="${escapeHtml(ovSubColor || "#5eb5a6")}" style="width:30px;height:26px;padding:0;border:1px solid var(--np-line);border-radius:6px;background:transparent;cursor:pointer" />
+            <button type="button" id="ms-ov-sub-auto" class="np-btn mini${!ovSubColor ? " is-active" : ""}">跟随主题</button>
+          </div>
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-label">文字描边（<span id="ms-ov-stroke-val">${ovStrokeWidth.toFixed(1)}</span>px）</div>
+            <div class="sec-row-desc">调整外描边粗细与颜色，提升浅色壁纸下的可读性（0 为无描边）</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <input id="ms-ov-stroke-color" type="color" value="${escapeHtml(ovStrokeColor)}" style="width:30px;height:26px;padding:0;border:1px solid var(--np-line);border-radius:6px;background:transparent;cursor:pointer" />
+            <input id="ms-ov-stroke-width" type="range" min="0" max="4" step="0.5" value="${ovStrokeWidth}" style="width:124px" />
+          </div>
+        </div>
+        <div style="margin-top:8px;padding:12px 14px;border-radius:12px;background:linear-gradient(135deg,#2b3545 0%,#465a72 50%,#28303d 100%);display:flex;justify-content:center;align-items:center">
+          <div style="display:inline-flex;flex-direction:column;align-items:center;gap:2px;padding:${ovBgStyle === "none" ? "2px 8px" : "7px 18px 8px"};border-radius:12px;background:${previewBoxBg};border:${previewBoxBorder};${previewBoxBlur}opacity:${ovOpacity};font-family:${fontPreviewMap[ovFontFamily] ?? fontPreviewMap.system};text-align:center">
+            <div style="font-size:${Math.max(15, Math.min(26, Math.round(ovFontSize * 0.85)))}px;font-weight:700;line-height:1.25;color:${escapeHtml(ovTextColor)};paint-order:stroke fill;-webkit-text-stroke:${ovStrokeWidth}px ${escapeHtml(ovStrokeColor)};text-shadow:0 2px 6px rgba(0,0,0,0.8)">此刻风吹过夏夜的街角</div>
+            <div style="font-size:${Math.max(11, Math.min(16, Math.round(ovFontSize * 0.56)))}px;font-weight:600;line-height:1.22;color:${escapeHtml(ovSubColor || "var(--accent, #5eb5a6)")};paint-order:stroke fill;-webkit-text-stroke:${(ovStrokeWidth * 0.72).toFixed(2)}px ${escapeHtml(ovStrokeColor)};text-shadow:0 1px 3px rgba(0,0,0,0.85)">桌面歌词样式实时预览 · Hanbao Lyrics</div>
+          </div>
         </div>
         <div class="sec-row">
           <div class="sec-row-desc">位置记忆支持多显示器与混合 DPI</div>
           <div style="display:flex;gap:8px">
+            <button type="button" id="ms-ov-style-reset" class="np-btn mini">恢复默认样式</button>
             <button type="button" id="ms-ov-reset" class="np-btn mini">重置浮窗位置</button>
             <button type="button" id="ms-clear-cache" class="np-btn mini">清理歌词缓存</button>
           </div>
@@ -4965,11 +5081,80 @@ function renderSettingsMain() {
     settingsMain.querySelector("#ms-ov-lock")?.addEventListener("click", () => {
       commitMediaSettings({ overlay_locked: !ovLocked });
     });
-    settingsMain.querySelector<HTMLInputElement>("#ms-ov-size")?.addEventListener("change", (e) => {
-      commitMediaSettings({ overlay_font_size: Number((e.target as HTMLInputElement).value) || 24 });
+    const ovSizeEl = settingsMain.querySelector<HTMLInputElement>("#ms-ov-size");
+    const ovSizeValEl = settingsMain.querySelector<HTMLElement>("#ms-ov-size-val");
+    ovSizeEl?.addEventListener("input", () => {
+      if (ovSizeValEl) ovSizeValEl.textContent = ovSizeEl.value;
     });
-    settingsMain.querySelector<HTMLInputElement>("#ms-ov-opacity")?.addEventListener("change", (e) => {
-      commitMediaSettings({ overlay_opacity: (Number((e.target as HTMLInputElement).value) || 92) / 100 });
+    ovSizeEl?.addEventListener("change", () => {
+      commitMediaSettings({ overlay_font_size: Number(ovSizeEl.value) || 24 });
+    });
+    const ovOpacityEl = settingsMain.querySelector<HTMLInputElement>("#ms-ov-opacity");
+    const ovOpacityValEl = settingsMain.querySelector<HTMLElement>("#ms-ov-opacity-val");
+    ovOpacityEl?.addEventListener("input", () => {
+      if (ovOpacityValEl) ovOpacityValEl.textContent = ovOpacityEl.value;
+    });
+    ovOpacityEl?.addEventListener("change", () => {
+      commitMediaSettings({ overlay_opacity: (Number(ovOpacityEl.value) || 92) / 100 });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ms-ov-bg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const v = btn.dataset.msOvBg;
+        if (v) commitMediaSettings({ overlay_bg_style: v });
+      });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-ov-bg-color")?.addEventListener("change", (e) => {
+      commitMediaSettings({ overlay_bg_color: (e.target as HTMLInputElement).value || "#14181e" });
+    });
+    const ovBgOpEl = settingsMain.querySelector<HTMLInputElement>("#ms-ov-bg-opacity");
+    const ovBgOpValEl = settingsMain.querySelector<HTMLElement>("#ms-ov-bg-op-val");
+    ovBgOpEl?.addEventListener("input", () => {
+      if (ovBgOpValEl) ovBgOpValEl.textContent = ovBgOpEl.value;
+    });
+    ovBgOpEl?.addEventListener("change", () => {
+      commitMediaSettings({ overlay_bg_opacity: (Number(ovBgOpEl.value) || 62) / 100 });
+    });
+    settingsMain.querySelector<HTMLSelectElement>("#ms-ov-font-sel")?.addEventListener("change", (e) => {
+      commitMediaSettings({ overlay_font_family: (e.target as HTMLSelectElement).value || "system" });
+    });
+    settingsMain.querySelectorAll<HTMLButtonElement>("[data-ms-ov-text-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const c = btn.dataset.msOvTextPreset;
+        if (c) commitMediaSettings({ overlay_text_color: c });
+      });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-ov-text-color")?.addEventListener("change", (e) => {
+      commitMediaSettings({ overlay_text_color: (e.target as HTMLInputElement).value || "#ffffff" });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-ov-sub-color")?.addEventListener("change", (e) => {
+      commitMediaSettings({ overlay_sub_color: (e.target as HTMLInputElement).value || "" });
+    });
+    settingsMain.querySelector("#ms-ov-sub-auto")?.addEventListener("click", () => {
+      commitMediaSettings({ overlay_sub_color: "" });
+    });
+    const ovStrokeWEl = settingsMain.querySelector<HTMLInputElement>("#ms-ov-stroke-width");
+    const ovStrokeValEl = settingsMain.querySelector<HTMLElement>("#ms-ov-stroke-val");
+    ovStrokeWEl?.addEventListener("input", () => {
+      if (ovStrokeValEl) ovStrokeValEl.textContent = Number(ovStrokeWEl.value).toFixed(1);
+    });
+    ovStrokeWEl?.addEventListener("change", () => {
+      commitMediaSettings({ overlay_stroke_width: Number(ovStrokeWEl.value) || 0 });
+    });
+    settingsMain.querySelector<HTMLInputElement>("#ms-ov-stroke-color")?.addEventListener("change", (e) => {
+      commitMediaSettings({ overlay_stroke_color: (e.target as HTMLInputElement).value || "#000000" });
+    });
+    settingsMain.querySelector("#ms-ov-style-reset")?.addEventListener("click", () => {
+      commitMediaSettings({
+        overlay_bg_style: "none",
+        overlay_bg_color: "#14181e",
+        overlay_bg_opacity: 0.62,
+        overlay_font_family: "system",
+        overlay_text_color: "#ffffff",
+        overlay_sub_color: "",
+        overlay_stroke_width: 1.5,
+        overlay_stroke_color: "#000000",
+      });
+      showToast("已恢复默认桌面歌词样式");
     });
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-ms-ov-lines]").forEach((btn) => {
       btn.addEventListener("click", () => {

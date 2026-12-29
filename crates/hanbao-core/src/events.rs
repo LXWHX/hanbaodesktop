@@ -850,7 +850,51 @@ pub struct MediaSmtcPayload {
     pub overlay_font_size: u32,
     pub overlay_opacity: f32,
     pub overlay_max_lines: u8,
+    #[serde(default = "default_overlay_bg_style")]
+    pub overlay_bg_style: String,
+    #[serde(default = "default_overlay_bg_color")]
+    pub overlay_bg_color: String,
+    #[serde(default = "default_overlay_bg_opacity")]
+    pub overlay_bg_opacity: f32,
+    #[serde(default = "default_overlay_font_family")]
+    pub overlay_font_family: String,
+    #[serde(default = "default_overlay_text_color")]
+    pub overlay_text_color: String,
+    #[serde(default)]
+    pub overlay_sub_color: String,
+    #[serde(default = "default_overlay_stroke_width")]
+    pub overlay_stroke_width: f32,
+    #[serde(default = "default_overlay_stroke_color")]
+    pub overlay_stroke_color: String,
     pub updated_at_ms: u64,
+}
+
+fn default_overlay_bg_style() -> String {
+    "none".to_string()
+}
+
+fn default_overlay_bg_color() -> String {
+    "#14181e".to_string()
+}
+
+fn default_overlay_bg_opacity() -> f32 {
+    0.62
+}
+
+fn default_overlay_font_family() -> String {
+    "system".to_string()
+}
+
+fn default_overlay_text_color() -> String {
+    "#ffffff".to_string()
+}
+
+fn default_overlay_stroke_width() -> f32 {
+    1.5
+}
+
+fn default_overlay_stroke_color() -> String {
+    "#000000".to_string()
 }
 
 fn default_serving_ml() -> u32 {

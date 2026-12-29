@@ -232,6 +232,11 @@ pub fn run_with_extension_and_context<E: ProExtension>(
     let ext = Arc::new(ext);
     let ext_setup = ext.clone();
     let ext_exit = ext.clone();
+    let must_force_update = if app_state.distribution_meta.force_update_on_startup {
+        updater::check_for_updates_on_startup(&app_state)
+    } else {
+        false
+    };
     #[cfg(feature = "pet-window")]
     let pet_behavior_cancel = tokio_util::sync::CancellationToken::new();
     #[cfg(feature = "pet-window")]
@@ -239,6 +244,11 @@ pub fn run_with_extension_and_context<E: ProExtension>(
 
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(upd) = app.get_webview_window("force-update") {
+                let _ = upd.show();
+                let _ = upd.set_focus();
+                return;
+            }
             #[cfg(feature = "pet-window")]
             if let Some(pet) = app.get_webview_window("pet") {
                 let _ = pet.show();
@@ -273,6 +283,35 @@ pub fn run_with_extension_and_context<E: ProExtension>(
                 Err(err) => {
                     warn!("failed to acquire family single-instance mutex: {err}");
                 }
+            }
+
+            if must_force_update {
+                if let Some(pet) = app.get_webview_window("pet") {
+                    let _ = pet.hide();
+                }
+                let win = tauri::WebviewWindowBuilder::new(
+                    &handle,
+                    "force-update",
+                    tauri::WebviewUrl::App("src/updater/index.html".into()),
+                )
+                .title("汉堡桌宠 · 发现新版本")
+                .inner_size(460.0, 340.0)
+                .center()
+                .resizable(false)
+                .visible(true)
+                .build()?;
+                let app_close = handle.clone();
+                win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { .. } = event {
+                        app_close.exit(0);
+                    }
+                });
+                let handle_dl = handle.clone();
+                let state_dl = app_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    updater::download_and_install_update(handle_dl, state_dl).await;
+                });
+                return Ok(());
             }
 
             #[cfg(feature = "pet-window")]

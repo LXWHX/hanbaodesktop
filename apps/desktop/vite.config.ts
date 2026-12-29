@@ -143,6 +143,7 @@ export default defineConfig(() => {
     pet: path.resolve(__dirname, "src/pet/index.html"),
     "pet-menu": path.resolve(__dirname, "src/pet-menu/index.html"),
     "lyrics-overlay": path.resolve(__dirname, "src/lyrics/index.html"),
+    updater: path.resolve(__dirname, "src/updater/index.html"),
   };
 
   const fsAllow = [__dirname, fs.realpathSync(__dirname)];

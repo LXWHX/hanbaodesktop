@@ -201,6 +201,7 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: "about", label: "关于与版本更新", sectionLabel: "关于", keywords: "about update 版本 更新", selector: "#sec-toast" },
 ];
 let snapshot: AppSnapshot | null = null;
+let isProEdition = false;
 let previewBot: PetRenderer | null = null;
 let equippedGamePalette: string | null = null;
 let latestGameSnap: PetGameSnapshot | null = null;
@@ -5179,44 +5180,38 @@ function renderSettingsMain() {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
   const upd = snapshot.update;
-  const curVer = upd?.current_version || "1.0.2";
+  const curVer = upd?.current_version || "1.2.1";
   const updStatus = upd?.status ?? "idle";
 
-  let updDesc = "自动检测新版发布包，点击即可下载安装并清理旧版本";
-  let updExtra = "";
-  let updActionHtml = `<button id="btn-check-update" class="np-btn">${icon("refresh", 12)} 检查更新</button>`;
+  const changelogSubtitle = isProEdition
+    ? "启动时自动检测并强制更新至最新版本"
+    : "版本更新记录";
+  const releaseNotesRaw = upd?.release_notes?.trim() ?? "";
+  let updDesc = changelogSubtitle;
+  let updExtra = `<div class="update-notes-box" style="white-space:pre-wrap;word-break:break-word;max-height:180px;overflow-y:auto;">${escapeHtml(releaseNotesRaw || "启动时自动同步最新版本与更新日志，当前已是最新版本。")}</div>`;
+  let updActionHtml = "";
 
-  if (updStatus === "checking") {
-    updDesc = "正在连接 GitHub Releases 检查更新…";
-    updActionHtml = `<button id="btn-check-update" class="np-btn" disabled>检查中…</button>`;
-  } else if (updStatus === "available" && upd?.latest_version) {
+  if (updStatus === "available" && upd?.latest_version) {
     const sizeText = upd.asset_size ? ` · ${formatUpdateBytes(upd.asset_size)}` : "";
     updDesc = `发现新版本 v${escapeHtml(upd.latest_version)}${sizeText}`;
     if (upd.error) {
-      updExtra += `<div class="sec-row-desc" style="color:var(--np-warn);margin-top:4px">${escapeHtml(upd.error)}</div>`;
+      updExtra = `<div class="sec-row-desc" style="color:var(--np-warn);margin-top:4px">${escapeHtml(upd.error)}</div>` + updExtra;
     }
-    if (upd.release_notes) {
-      updExtra += `<div class="update-notes-box">${escapeHtml(upd.release_notes)}</div>`;
-    }
-    updActionHtml = `<button id="btn-download-update" class="np-btn is-primary" style="display:inline-flex;align-items:center;gap:6px"><span class="nav-update-dot" style="box-shadow:none"></span> 立即下载并更新</button>`;
+    updActionHtml = `<button id="btn-download-update" class="np-btn is-primary" style="display:inline-flex;align-items:center;gap:6px"><span class="nav-update-dot" style="box-shadow:none"></span> 立即更新并重启</button>`;
   } else if (updStatus === "downloading") {
     const total = upd?.total_bytes || upd?.asset_size || 0;
     const dl = upd?.downloaded_bytes || 0;
     const pct = total > 0 ? Math.min(100, Math.round((dl / total) * 100)) : 0;
     const bytesLabel = total > 0 ? `${formatUpdateBytes(dl)} / ${formatUpdateBytes(total)}` : formatUpdateBytes(dl);
     updDesc = `正在下载新版本安装包 (${pct}% · ${bytesLabel})`;
-    updExtra = `<div class="update-progress-track"><div class="update-progress-fill" style="width:${pct}%"></div></div>`;
+    updExtra += `<div class="update-progress-track"><div class="update-progress-fill" style="width:${pct}%"></div></div>`;
     updActionHtml = `<button class="np-btn" disabled>下载中…</button>`;
   } else if (updStatus === "installing") {
     updDesc = "下载完成，正在自动替换更新并清理旧版本，程序即将重启…";
-    updExtra = `<div class="update-progress-track"><div class="update-progress-fill" style="width:100%"></div></div>`;
+    updExtra += `<div class="update-progress-track"><div class="update-progress-fill" style="width:100%"></div></div>`;
     updActionHtml = `<button class="np-btn" disabled>正在安装…</button>`;
-  } else if (updStatus === "up_to_date") {
-    updDesc = `当前已是最新版本 (v${escapeHtml(curVer)})`;
-    updActionHtml = `<button id="btn-check-update" class="np-btn">${icon("refresh", 12)} 检查更新</button>`;
-  } else if (updStatus === "error") {
-    updDesc = upd?.error ? `检查失败：${escapeHtml(upd.error)}` : "检查更新失败，请稍后重试";
-    updActionHtml = `<button id="btn-check-update" class="np-btn">${icon("refresh", 12)} 重试检查</button>`;
+  } else if (updStatus === "error" && upd?.error) {
+    updDesc = `更新提示：${escapeHtml(upd.error)}`;
   }
 
   settingsMain.innerHTML = `
@@ -5230,15 +5225,15 @@ function renderSettingsMain() {
         <span class="np-tag is-live">v${escapeHtml(curVer)}</span>
       </div>
       <div class="sec-row" style="align-items:flex-start">
-        <div style="flex:1;min-width:0;padding-right:12px">
+        <div style="flex:1;min-width:0;padding-right:${updActionHtml ? "12px" : "0"}">
           <div class="sec-row-title" style="display:flex;align-items:center;gap:6px">
-            <span>软件更新</span>
+            <span>更新日志</span>
             ${updStatus === "available" ? `<span class="np-tag is-live">NEW</span>` : ""}
           </div>
           <div class="sec-row-desc">${updDesc}</div>
           ${updExtra}
         </div>
-        <div style="flex-shrink:0">${updActionHtml}</div>
+        ${updActionHtml ? `<div style="flex-shrink:0">${updActionHtml}</div>` : ""}
       </div>
       <div class="sec-row">
         <div>
@@ -5256,9 +5251,6 @@ function renderSettingsMain() {
       </div>
     </div>
   `;
-  settingsMain.querySelector("#btn-check-update")?.addEventListener("click", () => {
-    void invoke("check_for_updates");
-  });
   settingsMain.querySelector("#btn-download-update")?.addEventListener("click", () => {
     void invoke("download_and_install_update");
   });
@@ -5506,6 +5498,7 @@ async function main() {
     has_pet_game: false,
     has_wardrobe: false,
   }));
+  isProEdition = Boolean(caps.has_pro_pet);
   if (caps.has_pet_game) {
     let snap: PetGameSnapshot | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {

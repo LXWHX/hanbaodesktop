@@ -5180,7 +5180,7 @@ function renderSettingsMain() {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
   const upd = snapshot.update;
-  const curVer = upd?.current_version || "1.2.1";
+  const curVer = upd?.current_version || "1.1.4";
   const updStatus = upd?.status ?? "idle";
 
   const changelogSubtitle = isProEdition

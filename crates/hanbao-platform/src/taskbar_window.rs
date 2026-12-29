@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
     MA_NOACTIVATE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT,
+    SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT,
     WM_SHOWWINDOW, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW,
     WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
@@ -242,6 +242,7 @@ unsafe extern "system" fn taskbar_subclass_proc(
 ) -> LRESULT {
     match msg {
         WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+        WM_ERASEBKGND => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wp, LPARAM(-1)),
         WM_NCPAINT => LRESULT(0),
@@ -333,6 +334,7 @@ pub fn position_taskbar_widget_left_of_chevron(
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )?;
     }
+    let _ = crate::island_window::sync_island_webview_size(hwnd_raw);
 
     Ok(Some(anchor.is_light_taskbar))
 }

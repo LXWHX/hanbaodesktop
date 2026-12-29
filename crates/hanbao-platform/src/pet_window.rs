@@ -5,7 +5,9 @@ use thiserror::Error;
 use tracing::{debug, warn};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY,
+    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_EXCLUDED_FROM_PEEK, DWMWA_NCRENDERING_POLICY, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SetWindowRgn, HRGN, MONITORINFO,
@@ -20,7 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTTRANSPARENT,
     HWND_TOPMOST, MA_NOACTIVATE, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_SHOWWINDOW,
+    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT,
+    WM_SHOWWINDOW,
     WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_ACCEPTFILES, WS_EX_APPWINDOW,
     WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
@@ -272,6 +275,33 @@ unsafe fn enforce_pet_styles_raw(hwnd: HWND) {
         &ncrp as *const _ as *const core::ffi::c_void,
         std::mem::size_of_val(&ncrp) as u32,
     );
+    let excluded: i32 = 1;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_EXCLUDED_FROM_PEEK,
+        &excluded as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&excluded) as u32,
+    );
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        &excluded as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&excluded) as u32,
+    );
+    let corner = DWMWCP_DONOTROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&corner) as u32,
+    );
+    let no_border = DWMWA_COLOR_NONE;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR,
+        &no_border as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&no_border) as u32,
+    );
 
     let flags = if changed {
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
@@ -291,6 +321,7 @@ unsafe extern "system" fn pet_subclass_proc(
 ) -> LRESULT {
     match msg {
         WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+        WM_ERASEBKGND => LRESULT(1),
         WM_NCHITTEST => {
             if let Some(cfg) = get_pet_orbit_hit_test_config(hwnd.0 as isize) {
                 let sx = (lp.0 & 0xFFFF) as i16 as i32;
@@ -447,6 +478,7 @@ pub fn show_pet_window_noactivate(hwnd_raw: isize) -> Result<(), PlatformError> 
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         enforce_pet_styles_raw(hwnd);
     }
+    let _ = crate::island_window::sync_island_webview_size(hwnd_raw);
     Ok(())
 }
 
@@ -500,18 +532,45 @@ pub fn set_pet_logical_rect_noactivate(
     let scale = (dpi as f64) / 96.0;
     let phys_w = ((logical_w.max(120) as f64) * scale).round() as i32;
     let phys_h = ((logical_h.max(120) as f64) * scale).round() as i32;
+    let work = get_monitor_work_area_at_window_center(hwnd_raw)
+        .or_else(|_| get_monitor_work_area(hwnd_raw))
+        .ok();
+    let cur = get_window_physical_rect(hwnd_raw).ok();
+    let pos = match (cur, work) {
+        (Some((ox, oy, ow, oh)), Some(w)) => {
+            let cx = ox + ow / 2;
+            let cy = oy + oh / 2;
+            let nx = (cx - phys_w / 2).clamp(w.left, (w.right - phys_w).max(w.left));
+            let ny = (cy - phys_h / 2).clamp(w.top, (w.bottom - phys_h).max(w.top));
+            Some((nx, ny))
+        }
+        _ => None,
+    };
     unsafe {
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            phys_w,
-            phys_h,
-            SWP_NOMOVE | SWP_NOACTIVATE,
-        )?;
+        if let Some((nx, ny)) = pos {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                nx,
+                ny,
+                phys_w,
+                phys_h,
+                SWP_NOACTIVATE,
+            )?;
+        } else {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                phys_w,
+                phys_h,
+                SWP_NOMOVE | SWP_NOACTIVATE,
+            )?;
+        }
         let _ = SetWindowRgn(hwnd, HRGN::default(), true);
     }
+    let _ = crate::island_window::sync_island_webview_size(hwnd_raw);
     Ok(())
 }
 
@@ -673,6 +732,7 @@ pub fn move_pet_window_physical_noactivate(
         target_phys_size,
         target_phys_size,
     )?;
+    let _ = crate::island_window::sync_island_webview_size(hwnd_raw);
 
     Ok((clamped_x, clamped_y, work))
 }

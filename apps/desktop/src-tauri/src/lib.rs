@@ -255,6 +255,7 @@ pub fn run_with_extension_and_context<E: ProExtension>(
         .invoke_handler(build_invoke_handler())
         .setup(move |app| {
             let handle = app.handle().clone();
+            app_state.set_app_handle(handle.clone());
 
             // Cross-edition single-instance guard (Community & Pro share this mutex)
             match hanbao_platform::acquire_family_single_instance() {

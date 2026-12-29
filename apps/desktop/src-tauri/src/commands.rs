@@ -124,6 +124,11 @@ pub async fn set_module_enabled(
     if module_id == "wireless-battery" {
         state.sync_taskbar_battery_window();
     } else if module_id == "media-smtc" {
+        if !enabled {
+            state
+                .lyrics_overlay_has_content
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         state.sync_lyrics_overlay_window(&app);
         state.sync_tray_checks();
     }

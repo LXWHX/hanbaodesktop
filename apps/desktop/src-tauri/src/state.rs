@@ -25,7 +25,7 @@ use hanbao_platform::{
     set_pet_orbit_hit_test_config, set_pet_topmost_noactivate, set_pet_window_input_focus,
     set_window_exclude_from_capture,
     set_window_physical_bounds_noactivate, show_island_window_noactivate,
-    show_pet_window_noactivate, show_window_noactivate, sync_island_webview_size, window_dpi, ForegroundHookHandle,
+    show_pet_window_noactivate, show_lyrics_window_noactivate, sync_island_webview_size, window_dpi, ForegroundHookHandle,
     GlobalHotkeyHandle, MonitorWorkArea, OrbitHitTestConfig, CAPSULE_HORIZ_H, CAPSULE_HORIZ_MAX_H,
     CAPSULE_HORIZ_MAX_VIS_W, CAPSULE_HORIZ_VIS_W, CAPSULE_PAD_ALONG, CAPSULE_VERT_MAX_VIS_H,
     CAPSULE_VERT_VIS_H, ISLAND_OPEN_H, ISLAND_OPEN_W, LYRICS_OVERLAY_DEFAULT_H,
@@ -35,7 +35,7 @@ use hanbao_storage::Storage;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Channel;
 use tauri::{
     AppHandle, DragDropEvent, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -192,9 +192,11 @@ pub struct AppState {
     pub capsule_horiz_vis_w: Mutex<f64>,
     pub capsule_horiz_h: Mutex<f64>,
     pub capsule_vert_vis_h: Mutex<f64>,
+    pub app_handle: OnceLock<AppHandle>,
     pub lyrics_overlay_hwnd: Mutex<isize>,
     pub lyrics_overlay_drag_active: AtomicBool,
     pub lyrics_overlay_building: AtomicBool,
+    pub lyrics_overlay_has_content: AtomicBool,
     pub lyrics_overlay_anchor: Mutex<Option<(i32, i32)>>,
     pub lyrics_overlay_ratio_x: Mutex<f64>,
     pub lyrics_overlay_ratio_y: Mutex<f64>,
@@ -302,9 +304,11 @@ impl AppState {
             capsule_horiz_vis_w: Mutex::new(CAPSULE_HORIZ_VIS_W),
             capsule_horiz_h: Mutex::new(CAPSULE_HORIZ_H),
             capsule_vert_vis_h: Mutex::new(CAPSULE_VERT_VIS_H),
+            app_handle: OnceLock::new(),
             lyrics_overlay_hwnd: Mutex::new(0),
             lyrics_overlay_drag_active: AtomicBool::new(false),
             lyrics_overlay_building: AtomicBool::new(false),
+            lyrics_overlay_has_content: AtomicBool::new(false),
             lyrics_overlay_anchor: Mutex::new(lyrics_overlay_anchor),
             lyrics_overlay_ratio_x: Mutex::new(lyrics_overlay_ratio_x),
             lyrics_overlay_ratio_y: Mutex::new(lyrics_overlay_ratio_y),
@@ -608,6 +612,46 @@ impl AppState {
         })
     }
 
+    pub fn desired_lyrics_overlay_logical_size(&self) -> (f64, f64) {
+        let (font_size, max_lines, has_bg) = self
+            .config
+            .lock()
+            .map(|c| {
+                let s = c.modules.get("media-smtc").map(|m| &m.settings);
+                let fs = s
+                    .and_then(|v| v.get("overlay_font_size"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(24.0)
+                    .clamp(16.0, 48.0);
+                let ml = s
+                    .and_then(|v| v.get("overlay_max_lines"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(2)
+                    .clamp(1, 3);
+                let bg = s
+                    .and_then(|v| v.get("overlay_bg_style"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|st| st != "none");
+                (fs, ml, bg)
+            })
+            .unwrap_or((24.0, 2, false));
+
+        // Toolbar (36px + 6px gap) + root padding (16px) + optional bg padding (20px) + safety (16px)
+        let toolbar_and_chrome = 36.0 + 6.0 + 16.0 + if has_bg { 20.0 } else { 0.0 } + 16.0;
+        let mut lines_h = font_size * 1.32;
+        if max_lines >= 2 {
+            lines_h += font_size * 0.72 * 1.28 + 4.0;
+        }
+        if max_lines >= 3 {
+            lines_h += font_size * 0.56 * 1.28 + 4.0;
+        }
+        let logical_h = (toolbar_and_chrome + lines_h)
+            .max(LYRICS_OVERLAY_DEFAULT_H)
+            .ceil()
+            .clamp(124.0, 320.0);
+        (LYRICS_OVERLAY_DEFAULT_W, logical_h)
+    }
+
     pub fn position_lyrics_overlay(&self) {
         let hwnd = self.lyrics_overlay_hwnd.lock().map(|h| *h).unwrap_or(0);
         if hwnd == 0 {
@@ -616,20 +660,71 @@ impl AppState {
         let work = self.lyrics_overlay_work_area();
         let rx = self.lyrics_overlay_ratio_x.lock().map(|v| *v).unwrap_or(0.5);
         let ry = self.lyrics_overlay_ratio_y.lock().map(|v| *v).unwrap_or(0.88);
-        let (px, py, pw, ph) = compute_lyrics_overlay_physical_rect(
-            work,
-            rx,
-            ry,
-            LYRICS_OVERLAY_DEFAULT_W,
-            LYRICS_OVERLAY_DEFAULT_H,
-        );
+        let (lw, lh) = self.desired_lyrics_overlay_logical_size();
+        let (px, py, pw, ph) = compute_lyrics_overlay_physical_rect(work, rx, ry, lw, lh);
         let _ = set_window_physical_bounds_noactivate(hwnd, px, py, pw, ph);
+        let _ = sync_island_webview_size(hwnd);
+    }
+
+    pub fn set_app_handle(&self, app: AppHandle) {
+        let _ = self.app_handle.set(app);
+    }
+
+    fn payload_has_lyrics_content(payload: &serde_json::Value) -> bool {
+        let has_session = payload
+            .get("has_session")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !has_session {
+            return false;
+        }
+        let hide_when_paused = payload
+            .get("hide_lyrics_when_paused")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if hide_when_paused {
+            let status = payload
+                .get("playback_status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if status != "playing" {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Apply lyrics-overlay click-through and show/hide state.
+    /// Must be called on the Win32 main UI thread.
+    fn apply_lyrics_overlay_visibility(&self, app: &AppHandle) {
+        let (still_want, cur_locked) = self.lyrics_overlay_flags();
+        if !still_want {
+            return;
+        }
+        let cur_hide_game = self.fullscreen_hidden.load(Ordering::SeqCst);
+        let cur_has_content = self.lyrics_overlay_has_content.load(Ordering::SeqCst);
+        let cur_should_show = cur_has_content && !cur_hide_game;
+        let hwnd = self.lyrics_overlay_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if hwnd != 0 {
+            let _ = set_lyrics_click_through(hwnd, cur_locked || !cur_should_show);
+            if cur_should_show {
+                self.position_lyrics_overlay();
+                let _ = show_lyrics_window_noactivate(hwnd);
+            } else {
+                let _ = hide_window_raw(hwnd);
+            }
+        } else if !cur_should_show {
+            if let Some(win) = app.get_webview_window("lyrics-overlay") {
+                let _ = win.hide();
+            }
+        }
     }
 
     /// Lazy on-demand lifecycle for the desktop lyrics overlay window.
     /// Never pre-created at startup; destroyed via `close()` when disabled.
+    /// All Win32 subclassing and visibility/click-through mutations run on the main UI thread.
     pub fn sync_lyrics_overlay_window(self: &Arc<Self>, app: &AppHandle) {
-        let (want_visible, locked) = self.lyrics_overlay_flags();
+        let (want_visible, _) = self.lyrics_overlay_flags();
         let hide_for_game = self.fullscreen_hidden.load(Ordering::SeqCst);
 
         if !want_visible {
@@ -644,19 +739,12 @@ impl AppState {
             return;
         }
 
-        if let Some(win) = app.get_webview_window("lyrics-overlay") {
-            let hwnd = self.lyrics_overlay_hwnd.lock().map(|h| *h).unwrap_or(0);
-            if hwnd != 0 {
-                let _ = set_lyrics_click_through(hwnd, locked);
-                if hide_for_game {
-                    let _ = hide_window_raw(hwnd);
-                } else {
-                    self.position_lyrics_overlay();
-                    let _ = show_window_noactivate(hwnd);
-                }
-            } else if hide_for_game {
-                let _ = win.hide();
-            }
+        if app.get_webview_window("lyrics-overlay").is_some() {
+            let state = self.clone();
+            let app_ui = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                state.apply_lyrics_overlay_visibility(&app_ui);
+            });
             return;
         }
 
@@ -675,13 +763,22 @@ impl AppState {
         let state = self.clone();
         let app_clone = app.clone();
         tauri::async_runtime::spawn(async move {
+            let work = state.lyrics_overlay_work_area();
+            let rx = state.lyrics_overlay_ratio_x.lock().map(|v| *v).unwrap_or(0.5);
+            let ry = state.lyrics_overlay_ratio_y.lock().map(|v| *v).unwrap_or(0.88);
+            let (lw, lh) = state.desired_lyrics_overlay_logical_size();
+            let (px, py, _, _) = compute_lyrics_overlay_physical_rect(work, rx, ry, lw, lh);
+            let scale = work.scale();
+            let lx = (px as f64) / scale;
+            let ly = (py as f64) / scale;
             let res = WebviewWindowBuilder::new(
                 &app_clone,
                 "lyrics-overlay",
                 WebviewUrl::App("src/lyrics/index.html".into()),
             )
             .title("")
-            .inner_size(LYRICS_OVERLAY_DEFAULT_W, LYRICS_OVERLAY_DEFAULT_H)
+            .position(lx, ly)
+            .inner_size(lw, lh)
             .transparent(true)
             .decorations(false)
             .shadow(false)
@@ -693,39 +790,66 @@ impl AppState {
 
             match res {
                 Ok(win) => {
-                    if let Some(hwnd) = hwnd_from_window(&win) {
-                        if let Ok(mut slot) = state.lyrics_overlay_hwnd.lock() {
-                            *slot = hwnd;
-                        }
-                        let (_, cur_locked) = state.lyrics_overlay_flags();
-                        let _ = configure_lyrics_window(hwnd, cur_locked);
-                        state.position_lyrics_overlay();
-                        let (still_want, _) = state.lyrics_overlay_flags();
-                        if still_want && !state.fullscreen_hidden.load(Ordering::SeqCst) {
-                            let _ = show_window_noactivate(hwnd);
-                        } else if !still_want {
-                            let _ = win.close();
-                            if let Ok(mut slot) = state.lyrics_overlay_hwnd.lock() {
-                                *slot = 0;
-                            }
-                            state.bus.unregister_channel("lyrics-overlay");
-                        }
-                    }
                     let state_ev = state.clone();
-                    win.on_window_event(move |ev| {
-                        if matches!(ev, WindowEvent::Destroyed) {
+                    let app_ev = app_clone.clone();
+                    win.on_window_event(move |ev| match ev {
+                        WindowEvent::Destroyed => {
                             if let Ok(mut slot) = state_ev.lyrics_overlay_hwnd.lock() {
                                 *slot = 0;
                             }
                             state_ev.bus.unregister_channel("lyrics-overlay");
                         }
+                        WindowEvent::ScaleFactorChanged { .. } => {
+                            if !state_ev.lyrics_overlay_drag_active.load(Ordering::SeqCst) {
+                                let st = state_ev.clone();
+                                let _ = app_ev.run_on_main_thread(move || {
+                                    st.position_lyrics_overlay();
+                                });
+                            }
+                        }
+                        _ => {}
                     });
+                    let state_ui = state.clone();
+                    let win_ui = win.clone();
+                    let ui_res = app_clone.run_on_main_thread(move || {
+                        if let Some(hwnd) = hwnd_from_window(&win_ui) {
+                            if let Ok(mut slot) = state_ui.lyrics_overlay_hwnd.lock() {
+                                *slot = hwnd;
+                            }
+                            let (still_want, cur_locked) = state_ui.lyrics_overlay_flags();
+                            let cur_has_content =
+                                state_ui.lyrics_overlay_has_content.load(Ordering::SeqCst);
+                            let cur_should_show = still_want
+                                && cur_has_content
+                                && !state_ui.fullscreen_hidden.load(Ordering::SeqCst);
+                            let _ = configure_lyrics_window(hwnd, cur_locked || !cur_should_show);
+                            state_ui.apply_capture_exclusion();
+                            state_ui.position_lyrics_overlay();
+                            if cur_should_show {
+                                let _ = show_lyrics_window_noactivate(hwnd);
+                            } else if !still_want {
+                                let _ = win_ui.close();
+                                if let Ok(mut slot) = state_ui.lyrics_overlay_hwnd.lock() {
+                                    *slot = 0;
+                                }
+                                state_ui.bus.unregister_channel("lyrics-overlay");
+                            } else {
+                                let _ = hide_window_raw(hwnd);
+                            }
+                        }
+                        state_ui
+                            .lyrics_overlay_building
+                            .store(false, Ordering::SeqCst);
+                    });
+                    if ui_res.is_err() {
+                        state.lyrics_overlay_building.store(false, Ordering::SeqCst);
+                    }
                 }
                 Err(err) => {
                     warn!("failed to create lyrics-overlay window: {err}");
+                    state.lyrics_overlay_building.store(false, Ordering::SeqCst);
                 }
             }
-            state.lyrics_overlay_building.store(false, Ordering::SeqCst);
         });
     }
 
@@ -751,14 +875,32 @@ impl AppState {
             return;
         };
         let state = self.clone();
+        let (lw, lh) = self.desired_lyrics_overlay_logical_size();
+        let grab_rx = ((cx0 - start_x) as f64 / (w.max(1) as f64)).clamp(0.0, 1.0);
+        let grab_ry = ((cy0 - start_y) as f64 / (h.max(1) as f64)).clamp(0.0, 1.0);
         std::thread::Builder::new()
             .name("hanbao-lyrics-drag".to_string())
             .spawn(move || {
+                let mut cur_w = w;
+                let mut cur_h = h;
                 while is_primary_mouse_down() {
                     if let Some((cx, cy)) = cursor_screen_physical() {
-                        let nx = start_x + (cx - cx0);
-                        let ny = start_y + (cy - cy0);
-                        let _ = set_window_physical_bounds_noactivate(hwnd, nx, ny, w, h);
+                        let mut size_changed = false;
+                        if let Ok(mon) = get_monitor_work_area_at_point(cx, cy) {
+                            let (_, _, target_w, target_h) =
+                                compute_lyrics_overlay_physical_rect(mon, 0.5, 0.5, lw, lh);
+                            if target_w != cur_w || target_h != cur_h {
+                                cur_w = target_w;
+                                cur_h = target_h;
+                                size_changed = true;
+                            }
+                        }
+                        let nx = cx - (grab_rx * cur_w as f64).round() as i32;
+                        let ny = cy - (grab_ry * cur_h as f64).round() as i32;
+                        let _ = set_window_physical_bounds_noactivate(hwnd, nx, ny, cur_w, cur_h);
+                        if size_changed {
+                            let _ = sync_island_webview_size(hwnd);
+                        }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(8));
                 }
@@ -773,9 +915,11 @@ impl AppState {
                             bottom: 1040,
                             dpi: 96,
                         });
+                    let (_, _, target_w, target_h) =
+                        compute_lyrics_overlay_physical_rect(work, 0.5, 0.5, lw, lh);
                     let margin = (24.0 * work.scale()).round() as i32;
-                    let avail_w = (work.width() - fw).max(1) as f64;
-                    let avail_h = (work.height() - fh - margin).max(1) as f64;
+                    let avail_w = (work.width() - target_w).max(1) as f64;
+                    let avail_h = (work.height() - target_h - margin).max(1) as f64;
                     let rx = ((fx - work.left) as f64 / avail_w).clamp(0.0, 1.0);
                     let ry = ((fy - work.top) as f64 / avail_h).clamp(0.0, 1.0);
                     if let Ok(mut slot) = state.lyrics_overlay_anchor.lock() {
@@ -788,6 +932,14 @@ impl AppState {
                         *slot = ry;
                     }
                     state.persist_runtime();
+                    if let Some(app) = state.app_handle.get() {
+                        let st = state.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            st.position_lyrics_overlay();
+                        });
+                    } else {
+                        state.position_lyrics_overlay();
+                    }
                 }
                 state.lyrics_overlay_drag_active.store(false, Ordering::SeqCst);
             })
@@ -842,11 +994,37 @@ impl AppState {
         }
     }
 
-    pub fn sync_from_event(&self, event: &AppEvent) {
-        if let AppEvent::PetMoodChanged { mood, .. } = event {
-            if let Ok(mut m) = self.mood.lock() {
-                *m = mood.clone();
+    pub fn sync_from_event(self: &Arc<Self>, event: &AppEvent) {
+        match event {
+            AppEvent::PetMoodChanged { mood, .. } => {
+                if let Ok(mut m) = self.mood.lock() {
+                    *m = mood.clone();
+                }
             }
+            AppEvent::ModuleDataUpdated { module_id, payload } if module_id == "media-smtc" => {
+                let has_content = Self::payload_has_lyrics_content(payload);
+                let prev = self
+                    .lyrics_overlay_has_content
+                    .swap(has_content, Ordering::SeqCst);
+                if prev != has_content {
+                    if let Some(app) = self.app_handle.get() {
+                        let app_ui = app.clone();
+                        let state_ui = self.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let (want_enabled, _) = state_ui.lyrics_overlay_flags();
+                            if !want_enabled {
+                                return;
+                            }
+                            if app_ui.get_webview_window("lyrics-overlay").is_some() {
+                                state_ui.apply_lyrics_overlay_visibility(&app_ui);
+                            } else {
+                                state_ui.sync_lyrics_overlay_window(&app_ui);
+                            }
+                        });
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1079,6 +1257,10 @@ impl AppState {
         if tb_hwnd != 0 {
             let _ = set_window_exclude_from_capture(tb_hwnd, exclude);
         }
+        let ov_hwnd = self.lyrics_overlay_hwnd.lock().map(|h| *h).unwrap_or(0);
+        if ov_hwnd != 0 {
+            let _ = set_window_exclude_from_capture(ov_hwnd, exclude);
+        }
     }
 
     pub fn tick_oled_shift(&self, elapsed_secs: u64) {
@@ -1295,11 +1477,22 @@ impl AppState {
                 }
             }
             if !should_hide_for_game {
-                let (want_ov, _) = self.lyrics_overlay_flags();
+                let (want_ov, cur_locked) = self.lyrics_overlay_flags();
+                let has_content = self.lyrics_overlay_has_content.load(Ordering::SeqCst);
                 let ov_hwnd = self.lyrics_overlay_hwnd.lock().map(|h| *h).unwrap_or(0);
                 if want_ov && ov_hwnd != 0 {
-                    self.position_lyrics_overlay();
-                    let _ = show_window_noactivate(ov_hwnd);
+                    if let Some(app) = self.app_handle.get() {
+                        let app_ui = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            app_ui
+                                .state::<Arc<AppState>>()
+                                .apply_lyrics_overlay_visibility(&app_ui);
+                        });
+                    } else if has_content {
+                        let _ = set_lyrics_click_through(ov_hwnd, cur_locked);
+                        self.position_lyrics_overlay();
+                        let _ = show_lyrics_window_noactivate(ov_hwnd);
+                    }
                 }
             }
             self.sync_mouse_passthrough();
@@ -1564,14 +1757,18 @@ impl AppState {
         .build()
         {
             Ok(win) => {
-                if let Some(hwnd) = hwnd_from_window(&win) {
-                    if let Ok(mut slot) = self.island_hwnd.lock() {
-                        *slot = hwnd;
+                let state_cfg = self.clone();
+                let win_cfg = win.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(hwnd) = hwnd_from_window(&win_cfg) {
+                        if let Ok(mut slot) = state_cfg.island_hwnd.lock() {
+                            *slot = hwnd;
+                        }
+                        let _ = configure_island_window(hwnd);
+                        state_cfg.apply_capture_exclusion();
+                        let _ = state_cfg.position_island_for_state(false);
                     }
-                    let _ = configure_island_window(hwnd);
-                    self.apply_capture_exclusion();
-                    let _ = self.position_island_for_state(false);
-                }
+                });
                 let state_ev = self.clone();
                 let app_ev = app.clone();
                 let win_ev = win.clone();
@@ -2458,13 +2655,17 @@ impl AppState {
             let state_c = self.clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(island) = state_c.build_island_window_sync(&app_c) {
-                    state_c.position_island_for_state(open_panel);
-                    if let Some(hwnd) = hwnd_from_window(&island) {
-                        let _ = show_island_window_noactivate(hwnd);
-                        state_c.position_island_for_state(open_panel);
-                    } else {
-                        let _ = island.show();
-                    }
+                    let state_ui = state_c.clone();
+                    let island_ui = island.clone();
+                    let _ = app_c.run_on_main_thread(move || {
+                        state_ui.position_island_for_state(open_panel);
+                        if let Some(hwnd) = hwnd_from_window(&island_ui) {
+                            let _ = show_island_window_noactivate(hwnd);
+                            state_ui.position_island_for_state(open_panel);
+                        } else {
+                            let _ = island_ui.show();
+                        }
+                    });
                 }
             });
         }

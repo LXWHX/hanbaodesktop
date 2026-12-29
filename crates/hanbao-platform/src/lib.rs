@@ -33,7 +33,8 @@ pub use island_window::{
 };
 pub use lyrics_window::{
     compute_lyrics_overlay_physical_rect, configure_lyrics_window, set_lyrics_click_through,
-    LYRICS_OVERLAY_DEFAULT_H, LYRICS_OVERLAY_DEFAULT_W, LYRICS_OVERLAY_MARGIN_DP,
+    show_lyrics_window_noactivate, LYRICS_OVERLAY_DEFAULT_H, LYRICS_OVERLAY_DEFAULT_W,
+    LYRICS_OVERLAY_MARGIN_DP,
 };
 pub use pet_window::{
     clear_pet_region, compute_capsule_in_open_offset, compute_capsule_in_open_offset_with_capsule,

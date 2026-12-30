@@ -243,10 +243,7 @@ async function main() {
 
   function syncBurgerSizing() {
     stage.classList.toggle("is-orbit-mode", petIslandMode === "orbit");
-    stage.style.setProperty(
-      "--burger-size",
-      petIslandMode === "orbit" ? `${burgerSizePx}px` : "100%"
-    );
+    stage.style.setProperty("--burger-size", `${burgerSizePx}px`);
   }
 
   let bot: PetRenderer | null = null;

@@ -34,7 +34,7 @@ use hanbao_platform::{
 use hanbao_storage::Storage;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::Channel;
 use tauri::{
@@ -221,6 +221,7 @@ pub struct AppState {
     pub pet_auto_hidden: AtomicBool,
     pub passthrough_active: AtomicBool,
     pub pet_custom_rect_active: AtomicBool,
+    pub pet_window_extra_pad_px: AtomicI32,
     pub oled_shift_px: Mutex<(i32, i32)>,
     pub tray_items: Mutex<Option<TrayCheckItems>>,
     pub update_status: Mutex<UpdateStatusDto>,
@@ -333,6 +334,7 @@ impl AppState {
             pet_auto_hidden: AtomicBool::new(false),
             passthrough_active: AtomicBool::new(false),
             pet_custom_rect_active: AtomicBool::new(false),
+            pet_window_extra_pad_px: AtomicI32::new(0),
             oled_shift_px: Mutex::new((0, 0)),
             tray_items: Mutex::new(None),
             update_status: Mutex::new(UpdateStatusDto::default()),
@@ -471,11 +473,29 @@ impl AppState {
 
     pub fn pet_window_logical_size(&self) -> i32 {
         let burger = self.pet_logical_size();
-        if self.is_orbit_mode() {
+        let base = if self.is_orbit_mode() {
             ((Self::orbit_ring_radius(burger) + 28.0) * 2.0).round() as i32
         } else {
             burger
+        };
+        let extra = self.pet_window_extra_pad_px.load(Ordering::SeqCst).clamp(0, 200);
+        base + extra
+    }
+
+    pub fn set_pet_window_extra_pad(&self, pad_px: i32) {
+        let clamped = pad_px.clamp(0, 200);
+        let prev = self.pet_window_extra_pad_px.swap(clamped, Ordering::SeqCst);
+        if prev != clamped && !self.pet_custom_rect_active.load(Ordering::SeqCst) {
+            self.sync_pet_window_geometry_preserve_center();
         }
+    }
+
+    pub fn pet_monitor_logical_work_size(&self) -> (i32, i32) {
+        let work = self.current_work_area();
+        let scale = work.scale().max(1.0);
+        let w = ((work.right - work.left) as f64 / scale).round() as i32;
+        let h = ((work.bottom - work.top) as f64 / scale).round() as i32;
+        (w.max(640), h.max(480))
     }
 
     fn apply_orbit_hit_test_config(&self, hwnd: isize) {

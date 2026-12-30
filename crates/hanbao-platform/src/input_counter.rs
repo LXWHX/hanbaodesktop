@@ -12,31 +12,137 @@ use std::sync::Arc;
 mod imp {
     use super::*;
     use std::ffi::c_void;
-    use std::sync::atomic::AtomicIsize;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64};
     use std::sync::mpsc;
     use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
     use tracing::warn;
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::core::{w, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::Input::{
         GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
         RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
     };
+    use windows::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
-        TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, RI_KEY_BREAK,
-        RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN,
-        RI_MOUSE_WHEEL, RI_MOUSE_HWHEEL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY,
-        WM_INPUT, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+        GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, PostMessageW,
+        PostQuitMessage, RegisterClassW, SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA,
+        HWND_MESSAGE, MSG, RI_KEY_BREAK, RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN,
+        RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_WHEEL, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_INPUT, WNDCLASSW,
     };
 
     const WHEEL_DELTA: i32 = 120;
+    const RAW_SILENCE_FALLBACK_MS: u64 = 450;
+    const RAW_KEY_STATE_RESET_GAP_MS: u64 = 2000;
+    const MOUSE_FALLBACK_VKS: [i32; 3] = [0x01, 0x02, 0x04];
+
+    fn is_tracked_keyboard_vk(vk: i32) -> bool {
+        matches!(vk, 0x08..=0xFE) && !matches!(vk, 0x10 | 0x11 | 0x12 | 0xE7 | 0xFF)
+    }
+
+    fn foreground_may_block_raw_input() -> bool {
+        unsafe {
+            if let Ok(state) = SHQueryUserNotificationState() {
+                if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY {
+                    return true;
+                }
+            }
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return false;
+            }
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 {
+                return false;
+            }
+            let proc_handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(h) => h,
+                Err(_) => return true, // Access denied / protected anti-cheat process
+            };
+
+            let mut is_explorer = false;
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(
+                proc_handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok()
+                && len > 0
+            {
+                let full = String::from_utf16_lossy(&buf[..len as usize]);
+                if let Some(name) = Path::new(&full).file_name().and_then(|n| n.to_str()) {
+                    is_explorer = name.eq_ignore_ascii_case("explorer.exe");
+                }
+            }
+
+            if !is_explorer {
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mon_info = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(hmon, &mut mon_info).as_bool() {
+                        let m = mon_info.rcMonitor;
+                        if rect.left <= m.left
+                            && rect.top <= m.top
+                            && rect.right >= m.right
+                            && rect.bottom >= m.bottom
+                        {
+                            let _ = CloseHandle(proc_handle);
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            let mut token = windows::Win32::Foundation::HANDLE::default();
+            if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token).is_err() {
+                let _ = CloseHandle(proc_handle);
+                return true; // Access denied / elevated process
+            }
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut ret_len = 0u32;
+            let elevated = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some((&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>()),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            )
+            .is_ok()
+                && elevation.TokenIsElevated != 0;
+            let _ = CloseHandle(token);
+            let _ = CloseHandle(proc_handle);
+            elevated
+        }
+    }
 
     struct RawInputState {
         key_count: Arc<AtomicU32>,
         click_count: Arc<AtomicU32>,
+        origin: Instant,
+        last_raw_input_ms: Arc<AtomicU64>,
         keys_down: [bool; 256],
         wheel_accum: i32,
     }
@@ -45,15 +151,21 @@ mod imp {
         key_count: Arc<AtomicU32>,
         click_count: Arc<AtomicU32>,
         hwnd: AtomicIsize,
+        stop_flag: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
+        fallback_thread: Option<JoinHandle<()>>,
     }
 
     impl InputCounterHandle {
         pub fn start() -> Result<Self, String> {
             let key_count = Arc::new(AtomicU32::new(0));
             let click_count = Arc::new(AtomicU32::new(0));
+            let origin = Instant::now();
+            let last_raw_input_ms = Arc::new(AtomicU64::new(0));
+            let stop_flag = Arc::new(AtomicBool::new(false));
             let kc = key_count.clone();
             let cc = click_count.clone();
+            let last_raw_for_sink = last_raw_input_ms.clone();
             let (tx, rx) = mpsc::sync_channel::<Result<isize, String>>(1);
 
             let thread = std::thread::Builder::new()
@@ -105,6 +217,8 @@ mod imp {
                     let mut state = Box::new(RawInputState {
                         key_count: kc,
                         click_count: cc,
+                        origin,
+                        last_raw_input_ms: last_raw_for_sink,
                         keys_down: [false; 256],
                         wheel_accum: 0,
                     });
@@ -152,22 +266,96 @@ mod imp {
                 })
                 .map_err(|e| format!("failed to spawn raw input thread: {e}"))?;
 
-            match rx.recv() {
-                Ok(Ok(hwnd)) => Ok(Self {
-                    key_count,
-                    click_count,
-                    hwnd: AtomicIsize::new(hwnd),
-                    thread: Some(thread),
-                }),
+            let hwnd = match rx.recv() {
+                Ok(Ok(hwnd)) => hwnd,
                 Ok(Err(err)) => {
                     let _ = thread.join();
-                    Err(err)
+                    return Err(err);
                 }
                 Err(_) => {
                     let _ = thread.join();
-                    Err("raw input thread exited before initialization".to_string())
+                    return Err("raw input thread exited before initialization".to_string());
                 }
-            }
+            };
+
+            let fb_kc = key_count.clone();
+            let fb_cc = click_count.clone();
+            let fb_last_raw = last_raw_input_ms.clone();
+            let fb_stop = stop_flag.clone();
+            let fallback_thread = std::thread::Builder::new()
+                .name("hanbao-raw-input-fallback".to_string())
+                .spawn(move || {
+                    let mut prev_down = [false; 256];
+                    let mut primed = false;
+                    let mut may_block = false;
+                    let mut check_tick: u32 = 0;
+
+                    while !fb_stop.load(Ordering::Acquire) {
+                        if !may_block || check_tick % 10 == 0 {
+                            may_block = foreground_may_block_raw_input();
+                        }
+                        check_tick = check_tick.wrapping_add(1);
+
+                        if !may_block {
+                            primed = false;
+                            std::thread::sleep(Duration::from_millis(250));
+                            continue;
+                        }
+
+                        let now_ms = origin.elapsed().as_millis() as u64;
+                        let raw_silent = now_ms
+                            .saturating_sub(fb_last_raw.load(Ordering::Relaxed))
+                            >= RAW_SILENCE_FALLBACK_MS;
+
+                        let mut added_clicks = 0u32;
+                        let mut added_keys = 0u32;
+
+                        unsafe {
+                            for &vk in &MOUSE_FALLBACK_VKS {
+                                let down = (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+                                let idx = vk as usize;
+                                if primed && down && !prev_down[idx] && raw_silent {
+                                    added_clicks = added_clicks.saturating_add(1);
+                                }
+                                prev_down[idx] = down;
+                            }
+                            for vk in 0x08..=0xFE {
+                                if !is_tracked_keyboard_vk(vk) {
+                                    continue;
+                                }
+                                let down = (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+                                let idx = vk as usize;
+                                if primed && down && !prev_down[idx] && raw_silent {
+                                    added_keys = added_keys.saturating_add(1);
+                                }
+                                prev_down[idx] = down;
+                            }
+                        }
+
+                        if !primed {
+                            primed = true;
+                        } else {
+                            if added_clicks > 0 {
+                                fb_cc.fetch_add(added_clicks, Ordering::Relaxed);
+                            }
+                            if added_keys > 0 {
+                                fb_kc.fetch_add(added_keys, Ordering::Relaxed);
+                            }
+                        }
+
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                })
+                .ok();
+
+            Ok(Self {
+                key_count,
+                click_count,
+                hwnd: AtomicIsize::new(hwnd),
+                stop_flag,
+                thread: Some(thread),
+                fallback_thread,
+            })
         }
 
         pub fn take_counts(&self) -> (u32, u32) {
@@ -177,6 +365,7 @@ mod imp {
         }
 
         pub fn stop(&mut self) {
+            self.stop_flag.store(true, Ordering::Release);
             let raw_hwnd = self.hwnd.swap(0, Ordering::AcqRel);
             if raw_hwnd != 0 {
                 unsafe {
@@ -187,6 +376,9 @@ mod imp {
                 }
             }
             if let Some(handle) = self.thread.take() {
+                let _ = handle.join();
+            }
+            if let Some(handle) = self.fallback_thread.take() {
                 let _ = handle.join();
             }
         }
@@ -221,6 +413,11 @@ mod imp {
                     );
                     if read != u32::MAX && read >= header_size {
                         if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+                            let now_ms = state.origin.elapsed().as_millis() as u64;
+                            let prev_ms = state.last_raw_input_ms.swap(now_ms, Ordering::Relaxed);
+                            if now_ms.saturating_sub(prev_ms) > RAW_KEY_STATE_RESET_GAP_MS {
+                                state.keys_down = [false; 256];
+                            }
                             let kb = raw.data.keyboard;
                             let vkey = kb.VKey;
                             if vkey != 0xFF {
@@ -233,6 +430,8 @@ mod imp {
                                 }
                             }
                         } else if raw.header.dwType == RIM_TYPEMOUSE.0 {
+                            let now_ms = state.origin.elapsed().as_millis() as u64;
+                            let _ = state.last_raw_input_ms.swap(now_ms, Ordering::Relaxed);
                             let flags = raw.data.mouse.Anonymous.Anonymous.usButtonFlags as u32;
                             let mut clicks = 0u32;
                             if (flags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0 {

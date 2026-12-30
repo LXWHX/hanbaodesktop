@@ -22,7 +22,17 @@ const THUMB_MAX_DIM: u32 = 128;
 const MUSIC_APP_KEYWORDS: &[&str] = &[
     "spotify",
     "cloudmusic",
+    "netease",
+    "orpheus",
     "qqmusic",
+    "qq music",
+    "qishui",
+    "soda",
+    "bodian",
+    "anylisten",
+    "any-listen",
+    "billypro",
+    "billy",
     "applemusic",
     "apple music",
     "musicbee",
@@ -32,13 +42,35 @@ const MUSIC_APP_KEYWORDS: &[&str] = &[
     "yesplaymusic",
     "kugou",
     "kuwo",
+    "kwmusic",
+    "migu",
+    "qianqian",
+    "listen1",
+    "splayer",
+    "algermusic",
+    "alger",
+    "hyplayer",
+    "saltplayer",
+    "salt",
+    "cider",
+    "feishin",
+    "dopamine",
+    "roon",
+    "audirvana",
+    "qobuz",
     "tidal",
     "deezer",
     "groove",
     "zunemusic",
     "melon",
+    "amazon music",
+    "amazonmusic",
+    "soundcloud",
     "youtube music",
     "youtubemusic",
+    "bilibilimusic",
+    "potplayer",
+    "vlc",
 ];
 
 #[derive(Debug, Clone)]
@@ -134,6 +166,141 @@ fn is_music_app(source_app: &str) -> bool {
     MUSIC_APP_KEYWORDS.iter().any(|k| low.contains(k))
 }
 
+fn is_any_listen_app(source_app: &str) -> bool {
+    let low = source_app.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "cn.toside.anylisten.desktop" | "any-listen.exe" | "any-listen" | "any listen"
+    ) || low.contains("anylisten")
+        || low.contains("any-listen")
+}
+
+/// Session-level prior sample used to preserve Any Listen track info and freeze paused timelines.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PrevSample {
+    pub(crate) source_app: String,
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) album: String,
+    pub(crate) duration_secs: f64,
+    #[allow(dead_code)]
+    pub(crate) is_music: bool,
+    pub(crate) is_video: bool,
+    pub(crate) playing: bool,
+    pub(crate) raw_pos: Option<f64>,
+    pub(crate) raw_updated_ms: u64,
+    pub(crate) sampled_at_ms: u64,
+    pub(crate) position_secs: f64,
+}
+
+impl PrevSample {
+    /// Restore real (title, artist) when Any Listen writes rolling lyrics into Title
+    /// and puts "Title - Artist" / "Artist - Title" into Artist.
+    pub(crate) fn restore_any_listen_track(
+        source_app: &str,
+        title: &mut String,
+        artist: &mut String,
+        album: &str,
+        duration_secs: f64,
+        is_video: bool,
+        playing: bool,
+        raw_pos: Option<f64>,
+        raw_updated_ms: u64,
+        prev: &PrevSample,
+    ) -> bool {
+        if !is_any_listen_app(source_app)
+            || source_app != prev.source_app
+            || album != prev.album
+            || is_video
+            || prev.is_video
+            || (duration_secs > 0.0
+                && prev.duration_secs > 0.0
+                && (duration_secs - prev.duration_secs).abs() > 1.0)
+        {
+            return false;
+        }
+        let joined = |a: &str, b: &str| {
+            artist
+                .strip_prefix(a)
+                .and_then(|rest| rest.strip_prefix(" - "))
+                == Some(b)
+        };
+        if !prev.artist.is_empty()
+            && (joined(&prev.title, &prev.artist) || joined(&prev.artist, &prev.title))
+        {
+            *title = prev.title.clone();
+            *artist = prev.artist.clone();
+            return true;
+        }
+        // Joining mid-track: wait until the lyric line changes within the same timeline.
+        if !playing
+            || !prev.playing
+            || *title == prev.title
+            || *artist != prev.artist
+            || duration_secs <= 0.0
+            || duration_secs != prev.duration_secs
+            || raw_updated_ms == 0
+            || raw_updated_ms != prev.raw_updated_ms
+            || !raw_pos.is_some_and(|s| (0.0..=duration_secs).contains(&s))
+            || raw_pos != prev.raw_pos
+        {
+            return false;
+        }
+        let Some((real_title, real_artist)) = artist.split_once(" - ") else {
+            return false;
+        };
+        if real_title.trim().is_empty()
+            || real_artist.trim().is_empty()
+            || real_artist.contains(" - ")
+        {
+            return false;
+        }
+        *title = real_title.trim().to_string();
+        *artist = real_artist.trim().to_string();
+        true
+    }
+
+    /// When a player only toggles play/pause without updating timeline event time or position,
+    /// advance using the previous frame's playing state so pause duration doesn't leak into lyrics.
+    pub(crate) fn continue_timeline(
+        source_app: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_secs: f64,
+        is_music: bool,
+        raw_pos: Option<f64>,
+        raw_updated_ms: u64,
+        now_ms: u64,
+        prev: &PrevSample,
+    ) -> Option<f64> {
+        let (raw, old) = (raw_pos?, prev.raw_pos?);
+        if raw_updated_ms == 0
+            || raw_updated_ms != prev.raw_updated_ms
+            || !is_music
+            || source_app != prev.source_app
+            || title != prev.title
+            || artist != prev.artist
+            || album != prev.album
+            || (duration_secs - prev.duration_secs).abs() > 0.5
+        {
+            return None;
+        }
+        let next = if (raw - old).abs() > 0.001 {
+            raw
+        } else if prev.playing {
+            prev.position_secs + now_ms.saturating_sub(prev.sampled_at_ms) as f64 / 1000.0
+        } else {
+            prev.position_secs
+        };
+        Some(if duration_secs > 0.0 {
+            next.clamp(0.0, duration_secs)
+        } else {
+            next.max(0.0)
+        })
+    }
+}
+
 fn is_spotify_app(source_app: &str) -> bool {
     source_app.to_ascii_lowercase().contains("spotify")
 }
@@ -183,7 +350,12 @@ fn pick_session(
             .SourceAppUserModelId()
             .map(|s| s.to_string_lossy())
             .unwrap_or_default();
-        if is_music_app(&aumid) {
+        let cur_is_music = cur
+            .GetPlaybackInfo()
+            .and_then(|info| info.PlaybackType())
+            .and_then(|r| r.Value())
+            .is_ok_and(|pt| pt == MediaPlaybackType::Music);
+        if is_music_app(&aumid) || cur_is_music {
             return Some(cur.clone());
         }
     }
@@ -196,11 +368,20 @@ fn pick_session(
                     .SourceAppUserModelId()
                     .map(|s| s.to_string_lossy())
                     .unwrap_or_default();
-                let playing = sess
+                let (playing, pt_music) = sess
                     .GetPlaybackInfo()
-                    .and_then(|info| info.PlaybackStatus())
-                    .is_ok_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-                if is_music_app(&aumid) {
+                    .map(|info| {
+                        let st = info.PlaybackStatus().is_ok_and(|s| {
+                            s == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                        });
+                        let is_m = info
+                            .PlaybackType()
+                            .and_then(|r| r.Value())
+                            .is_ok_and(|pt| pt == MediaPlaybackType::Music);
+                        (st, is_m)
+                    })
+                    .unwrap_or((false, false));
+                if is_music_app(&aumid) || pt_music {
                     if playing {
                         return Some(sess);
                     }
@@ -219,8 +400,23 @@ fn pick_session(
 
 fn read_scaled_cover_data_url(
     session: &GlobalSystemMediaTransportControlsSession,
+    expected_title: &str,
+    expected_artist: Option<&str>,
 ) -> Option<String> {
     let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+    let actual_title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
+    if actual_title != expected_title {
+        return None;
+    }
+    if let Some(exp_artist) = expected_artist {
+        let actual_artist = props
+            .Artist()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        if actual_artist != exp_artist {
+            return None;
+        }
+    }
     let thumb = props.Thumbnail().ok()?;
     let stream = thumb.OpenReadAsync().ok()?.get().ok()?;
     let orig_size = stream.Size().unwrap_or(0);
@@ -368,9 +564,11 @@ fn read_snapshot(
     policy: &str,
     cached_cover: &mut (String, Option<String>),
     fb_clock: &mut FallbackClock,
+    prev_sample: &mut Option<PrevSample>,
 ) -> SmtcSnapshot {
     let Some(session) = pick_session(manager, policy) else {
         fb_clock.reset("", now_unix_ms());
+        *prev_sample = None;
         return SmtcSnapshot::default();
     };
 
@@ -396,7 +594,7 @@ fn read_snapshot(
     let is_music = !is_video
         && (playback_type_opt == Some(MediaPlaybackType::Music) || is_music_app(&source_app));
 
-    let (title, artist, album) = match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
+    let (mut title, mut artist, album) = match session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
         Ok(props) => (
             props.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
             props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
@@ -408,19 +606,43 @@ fn read_snapshot(
         Err(_) => (String::new(), String::new(), String::new()),
     };
 
+    let raw_title = title.clone();
+    let raw_artist = artist.clone();
+
     let now_ms = now_unix_ms();
-    let (raw_pos, raw_end, raw_updated_ms) = match session.GetTimelineProperties() {
+    let (raw_pos, raw_end, raw_updated_ms, has_raw_pos) = match session.GetTimelineProperties() {
         Ok(tl) => {
-            let pos = tl.Position().map(|d| ticks_to_secs(d.Duration)).unwrap_or(0.0);
+            let pos_opt = tl.Position().map(|d| ticks_to_secs(d.Duration)).ok();
             let end = tl.EndTime().map(|d| ticks_to_secs(d.Duration)).unwrap_or(0.0);
             let updated = tl
                 .LastUpdatedTime()
                 .ok()
                 .and_then(|dt| filetime_ticks_to_unix_ms(dt.UniversalTime))
                 .unwrap_or(0);
-            (pos, end, updated)
+            (pos_opt.unwrap_or(0.0), end, updated, pos_opt)
         }
-        Err(_) => (0.0, 0.0, 0),
+        Err(_) => (0.0, 0.0, 0, None),
+    };
+
+    let is_playing = playback_status == "playing";
+    let is_any_listen = is_any_listen_app(&source_app);
+    let any_listen_same = if is_any_listen {
+        prev_sample.as_ref().is_some_and(|prev| {
+            PrevSample::restore_any_listen_track(
+                &source_app,
+                &mut title,
+                &mut artist,
+                &album,
+                raw_end,
+                is_video,
+                is_playing,
+                has_raw_pos,
+                raw_updated_ms,
+                prev,
+            )
+        })
+    } else {
+        false
     };
 
     let track_key = if title.trim().is_empty() {
@@ -429,13 +651,35 @@ fn read_snapshot(
         build_track_key(&title, &artist, raw_end)
     };
 
+    if any_listen_same && !track_key.is_empty() && cached_cover.0 != track_key && cached_cover.1.is_some() {
+        cached_cover.0 = track_key.clone();
+    }
+
     if track_key != fb_clock.track_key {
         fb_clock.reset(&track_key, now_ms);
     }
 
-    let is_playing = playback_status == "playing";
+    let continued_pos = prev_sample.as_ref().and_then(|prev| {
+        PrevSample::continue_timeline(
+            &source_app,
+            &title,
+            &artist,
+            &album,
+            raw_end,
+            is_music,
+            has_raw_pos,
+            raw_updated_ms,
+            now_ms,
+            prev,
+        )
+    });
+
     let (position_secs, duration_secs, position_updated_at_ms, timeline_mode) =
-        if raw_end > 1.0 && raw_updated_ms > 0 {
+        if let Some(pos) = continued_pos {
+            fb_clock.accumulated_secs = pos;
+            fb_clock.last_playing_tick_ms = is_playing.then_some(now_ms);
+            (pos, raw_end, now_ms, MediaTimelineMode::SmtcSynced)
+        } else if raw_end > 1.0 && raw_updated_ms > 0 {
             if is_playing && raw_pos <= 0.001 {
                 let since = *fb_clock.zero_pos_since_ms.get_or_insert(now_ms);
                 if now_ms.saturating_sub(since) >= 2200 && now_ms.saturating_sub(raw_updated_ms) >= 2200 {
@@ -460,12 +704,31 @@ fn read_snapshot(
     let cover_data_url = if !track_key.is_empty() && cached_cover.0 == track_key {
         cached_cover.1.clone()
     } else if !track_key.is_empty() {
-        let fetched = read_scaled_cover_data_url(&session);
+        let fetched = read_scaled_cover_data_url(
+            &session,
+            &raw_title,
+            is_any_listen.then_some(raw_artist.as_str()),
+        );
         *cached_cover = (track_key.clone(), fetched.clone());
         fetched
     } else {
         None
     };
+
+    *prev_sample = Some(PrevSample {
+        source_app: source_app.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
+        album: album.clone(),
+        duration_secs,
+        is_music,
+        is_video,
+        playing: is_playing,
+        raw_pos: has_raw_pos,
+        raw_updated_ms,
+        sampled_at_ms: now_ms,
+        position_secs,
+    });
 
     SmtcSnapshot {
         has_session: true,
@@ -541,6 +804,7 @@ pub fn run_smtc_thread(
     let mut policy = initial_policy;
     let mut cached_cover: (String, Option<String>) = (String::new(), None);
     let mut fb_clock = FallbackClock::default();
+    let mut prev_sample: Option<PrevSample> = None;
     let mut last_sig = String::new();
 
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -550,6 +814,7 @@ pub fn run_smtc_thread(
                 SmtcAction::SetPolicy(next) => {
                     policy = next;
                     cached_cover.0.clear();
+                    prev_sample = None;
                     force_emit = true;
                 }
                 other => {
@@ -560,7 +825,13 @@ pub fn run_smtc_thread(
             }
         }
 
-        let snap = read_snapshot(&manager, &policy, &mut cached_cover, &mut fb_clock);
+        let snap = read_snapshot(
+            &manager,
+            &policy,
+            &mut cached_cover,
+            &mut fb_clock,
+            &mut prev_sample,
+        );
         let sig = format!(
             "{}|{}|{}|{}|{:.1}|{:.1}|{}|{:?}",
             snap.has_session,
@@ -581,5 +852,155 @@ pub fn run_smtc_thread(
         }
 
         std::thread::sleep(std::time::Duration::from_millis(450));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_popular_music_players() {
+        for app in [
+            "Spotify.exe",
+            "cloudmusic.exe",
+            "QQMusic.exe",
+            "SodaMusic.exe",
+            "qishui.exe",
+            "KuGou.exe",
+            "kwmusic.exe",
+            "bodian_pc.exe",
+            "cn.toside.anylisten.desktop",
+            "BillyPro.exe",
+            "lx-music-desktop.exe",
+            "AppleMusic.exe",
+            "YesPlayMusic.exe",
+            "MusicBee.exe",
+            "foobar2000.exe",
+            "AIMP.exe",
+            "SaltPlayer.exe",
+            "migu.exe",
+        ] {
+            assert!(is_music_app(app), "expected music app: {app}");
+        }
+    }
+
+    #[test]
+    fn any_listen_restores_track_and_invalidates_on_song_change() {
+        let prev = PrevSample {
+            source_app: "cn.toside.anylisten.desktop".into(),
+            title: "测试曲目".into(),
+            artist: "测试歌手".into(),
+            album: "专辑".into(),
+            duration_secs: 180.0,
+            is_music: true,
+            is_video: false,
+            playing: true,
+            raw_pos: Some(30.0),
+            raw_updated_ms: 100,
+            sampled_at_ms: 1000,
+            position_secs: 30.0,
+        };
+        let mut t = "rolling lyric line".to_string();
+        let mut a = "测试曲目 - 测试歌手".to_string();
+        assert!(PrevSample::restore_any_listen_track(
+            "cn.toside.anylisten.desktop",
+            &mut t,
+            &mut a,
+            "专辑",
+            180.0,
+            false,
+            true,
+            Some(30.0),
+            100,
+            &prev
+        ));
+        assert_eq!(t, "测试曲目");
+        assert_eq!(a, "测试歌手");
+
+        let mut next_t = "...".to_string();
+        let mut next_a = "另一首歌 - 测试歌手".to_string();
+        assert!(!PrevSample::restore_any_listen_track(
+            "cn.toside.anylisten.desktop",
+            &mut next_t,
+            &mut next_a,
+            "专辑",
+            180.0,
+            false,
+            true,
+            Some(30.0),
+            100,
+            &prev
+        ));
+    }
+
+    #[test]
+    fn pause_freezes_timeline_and_seek_updates_immediately() {
+        let prev_paused = PrevSample {
+            source_app: "Spotify.exe".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: "Alb".into(),
+            duration_secs: 200.0,
+            is_music: true,
+            is_video: false,
+            playing: false,
+            raw_pos: Some(40.0),
+            raw_updated_ms: 5000,
+            sampled_at_ms: 6000,
+            position_secs: 42.5,
+        };
+        // Same raw_pos & paused -> stays at 42.5
+        assert_eq!(
+            PrevSample::continue_timeline(
+                "Spotify.exe",
+                "Song",
+                "Artist",
+                "Alb",
+                200.0,
+                true,
+                Some(40.0),
+                5000,
+                16000,
+                &prev_paused
+            ),
+            Some(42.5)
+        );
+        // Seeked raw_pos -> jumps to 95.0
+        assert_eq!(
+            PrevSample::continue_timeline(
+                "Spotify.exe",
+                "Song",
+                "Artist",
+                "Alb",
+                200.0,
+                true,
+                Some(95.0),
+                5000,
+                16000,
+                &prev_paused
+            ),
+            Some(95.0)
+        );
+        // Playing advances smoothly
+        let prev_playing = PrevSample {
+            playing: true,
+            ..prev_paused
+        };
+        assert_eq!(
+            PrevSample::continue_timeline(
+                "Spotify.exe",
+                "Song",
+                "Artist",
+                "Alb",
+                200.0,
+                true,
+                Some(40.0),
+                5000,
+                8000,
+                &prev_playing
+            ),
+            Some(44.5)
+        );
     }
 }

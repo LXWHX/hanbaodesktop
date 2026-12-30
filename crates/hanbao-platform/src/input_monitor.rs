@@ -219,14 +219,46 @@ pub struct SwitchKeys {
 }
 
 impl SwitchKeys {
-    pub fn key(&mut self, vk: u32, down: bool, context: (usize, usize), now: Instant) {
-        let bit = match vk {
+    pub fn modifier(vk: u32) -> u8 {
+        match vk {
             0x10 | 0xa0 | 0xa1 => 1,
             0x11 | 0xa2 | 0xa3 => 2,
             0x12 | 0xa4 | 0xa5 => 4,
             0x5b | 0x5c => 8,
             _ => 0,
+        }
+    }
+
+    /// Record a key event without querying foreground/focus windows on ordinary typing keys.
+    /// Queries `context` only when a modifier changes or Space is pressed while Win is held,
+    /// and never holds the mutex during the Win32 query.
+    pub fn record(
+        keys: &Mutex<Self>,
+        vk: u32,
+        down: bool,
+        context: impl FnOnce() -> (usize, usize),
+        now: Instant,
+    ) -> Option<bool> {
+        let context = if Self::modifier(vk) != 0 {
+            context()
+        } else {
+            if !down {
+                return None;
+            }
+            if vk == 0x20 && keys.try_lock().ok()?.held == 8 {
+                context()
+            } else {
+                (0, 0)
+            }
         };
+        let mut guard = keys.try_lock().ok()?;
+        let before = guard.pending;
+        guard.key(vk, down, context, now);
+        (before != guard.pending).then_some(guard.pending.is_some())
+    }
+
+    pub fn key(&mut self, vk: u32, down: bool, context: (usize, usize), now: Instant) {
+        let bit = Self::modifier(vk);
         if bit == 0 {
             if down {
                 self.pending = if vk == 0x20 && self.held == 8 {
@@ -292,28 +324,30 @@ unsafe extern "system" fn on_ll_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
         let event = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         if !event.flags.contains(LLKHF_INJECTED) {
             let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            let foreground = GetForegroundWindow();
-            let thread = GetWindowThreadProcessId(foreground, None);
-            let mut info = GUITHREADINFO {
-                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
+            let context = || {
+                let foreground = GetForegroundWindow();
+                let thread = GetWindowThreadProcessId(foreground, None);
+                let mut info = GUITHREADINFO {
+                    cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                    ..Default::default()
+                };
+                let focus =
+                    if GetGUIThreadInfo(thread, &mut info).is_ok() && !info.hwndFocus.0.is_null() {
+                        info.hwndFocus
+                    } else {
+                        foreground
+                    };
+                (foreground.0 as usize, focus.0 as usize)
             };
-            let focus = if GetGUIThreadInfo(thread, &mut info).is_ok() && !info.hwndFocus.0.is_null()
-            {
-                info.hwndFocus
-            } else {
-                foreground
-            };
-            if let Ok(mut keys) = shared_switch_keys().lock() {
-                keys.key(
-                    event.vkCode,
-                    down,
-                    (foreground.0 as usize, focus.0 as usize),
-                    Instant::now(),
-                );
-                if keys.pending.is_some() {
-                    SWITCH_AT.store(GetTickCount64(), Ordering::Relaxed);
-                }
+            if let Some(pending) = SwitchKeys::record(
+                shared_switch_keys(),
+                event.vkCode,
+                down,
+                context,
+                Instant::now(),
+            ) {
+                let at = if pending { GetTickCount64() } else { 0 };
+                SWITCH_AT.store(at, Ordering::Relaxed);
             }
         }
     }
@@ -616,5 +650,34 @@ mod tests {
         keys.key(0xa0, true, ctx, now);
         keys.key(0xa0, false, ctx, now);
         assert!(!keys.allows((2, 22), now));
+    }
+
+    #[test]
+    fn normal_typing_skips_foreground_queries_and_cancels_shift() {
+        let keys = Mutex::new(SwitchKeys::default());
+        let context = || {
+            assert!(keys.try_lock().is_ok());
+            (1, 11)
+        };
+        let press = |vk, down| {
+            SwitchKeys::record(
+                &keys,
+                vk,
+                down,
+                || panic!("ordinary typing key must not query foreground window"),
+                Instant::now(),
+            )
+        };
+        assert_eq!(SwitchKeys::record(&keys, 0xa0, true, context, Instant::now()), Some(true));
+        assert_eq!(press(0x41, true), Some(false));
+        for vk in [0x41, 0x20, 0x31, 0x0d, 0x70] {
+            for down in [true, false] {
+                assert_eq!(press(vk, down), None);
+            }
+        }
+        assert_eq!(SwitchKeys::record(&keys, 0xa0, false, context, Instant::now()), None);
+        SwitchKeys::record(&keys, 0x5b, true, context, Instant::now());
+        assert_eq!(SwitchKeys::record(&keys, 0x20, true, context, Instant::now()), Some(true));
+        assert!(keys.lock().unwrap().allows((1, 11), Instant::now()));
     }
 }

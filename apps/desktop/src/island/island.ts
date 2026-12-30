@@ -148,6 +148,86 @@ const headerMascot = new MascotFace(headerMascotSvg);
 let state: AppSnapshot | null = null;
 let hoverExpandTimer: number | null = null;
 let pendingHoverModuleId: string | null = null;
+const selectedShelfIds = new Set<number>();
+
+// Hover page navigation guard (MIT pattern from xiaotang-daozai hover_navigation.rs):
+// 200ms dwell, ignores stationary cursor after switches/manual clicks so panel animations don't skip pages.
+const HOVER_NAV_DWELL_MS = 200;
+let hoverNavTimer: number | null = null;
+let hoverNavPendingId: string | null = null;
+let hoverNavSelectedAt: { x: number; y: number } | null = null;
+
+function resetHoverNav() {
+  if (hoverNavTimer !== null) {
+    window.clearTimeout(hoverNavTimer);
+    hoverNavTimer = null;
+  }
+  hoverNavPendingId = null;
+}
+
+function markHoverNavManual(x?: number, y?: number) {
+  resetHoverNav();
+  hoverNavSelectedAt = typeof x === "number" && typeof y === "number" ? { x, y } : null;
+}
+
+function scheduleHoverNav(targetId: string, x: number, y: number, onTrigger: (id: string) => void) {
+  if (!state?.config.general.hover_page_nav) {
+    resetHoverNav();
+    return;
+  }
+  if (hoverNavSelectedAt) {
+    const dist = Math.hypot(x - hoverNavSelectedAt.x, y - hoverNavSelectedAt.y);
+    if (dist < 2) return;
+    hoverNavSelectedAt = null;
+  }
+  if (targetId === activePageModuleId) {
+    resetHoverNav();
+    return;
+  }
+  if (hoverNavPendingId === targetId && hoverNavTimer !== null) return;
+  resetHoverNav();
+  hoverNavPendingId = targetId;
+  hoverNavTimer = window.setTimeout(() => {
+    const id = hoverNavPendingId;
+    hoverNavTimer = null;
+    hoverNavPendingId = null;
+    if (!id || !state?.config.general.hover_page_nav) return;
+    hoverNavSelectedAt = { x, y };
+    onTrigger(id);
+  }, HOVER_NAV_DWELL_MS);
+}
+
+function formatMediaSourceLabel(sourceApp: string): string {
+  const low = sourceApp.toLowerCase();
+  if (!low) return "SMTC";
+  if (low.includes("spotify")) return "SPOTIFY";
+  if (low.includes("cloudmusic") || low.includes("netease") || low.includes("orpheus")) return "网易云";
+  if (low.includes("qqmusic") || low.includes("qq music")) return "QQ音乐";
+  if (low.includes("qishui") || low.includes("soda")) return "汽水音乐";
+  if (low.includes("kugou")) return "酷狗";
+  if (low.includes("kuwo") || low.includes("kwmusic")) return "酷我";
+  if (low.includes("bodian")) return "波点";
+  if (low.includes("anylisten") || low.includes("any-listen")) return "ANY LISTEN";
+  if (low.includes("billy")) return "BILLYPRO";
+  if (low.includes("applemusic") || low.includes("apple music")) return "APPLE MUSIC";
+  if (low.includes("lx-music")) return "LX MUSIC";
+  if (low.includes("yesplaymusic")) return "YESPLAY";
+  if (low.includes("musicbee")) return "MUSICBEE";
+  if (low.includes("foobar")) return "FOOBAR2000";
+  if (low.includes("aimp")) return "AIMP";
+  if (low.includes("salt")) return "SALT";
+  if (low.includes("migu")) return "咪咕";
+  if (low.includes("cider")) return "CIDER";
+  if (low.includes("feishin")) return "FEISHIN";
+  if (low.includes("dopamine")) return "DOPAMINE";
+  if (low.includes("tidal")) return "TIDAL";
+  if (low.includes("deezer")) return "DEEZER";
+  if (low.includes("youtube music") || low.includes("youtubemusic")) return "YT MUSIC";
+  if (low.includes("soundcloud")) return "SOUNDCLOUD";
+  if (low.includes("potplayer")) return "POTPLAYER";
+  if (low.includes("vlc")) return "VLC";
+  return sourceApp.replace(/\.exe$/i, "").toUpperCase().slice(0, 10);
+}
 let lastCapsulePointerDownModId: string | null = null;
 let leaveCollapseTimer: number | null = null;
 let pinnedOpen = false;
@@ -3593,7 +3673,7 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
                     : ""
                 : "";
               return `
-            <div class="shelf-card" data-shelf-id="${s.id}" data-shelf-open="${escapeHtml(s.path)}" title="${escapeHtml(s.path)}">
+            <div class="shelf-card${selectedShelfIds.has(s.id) ? " is-selected" : ""}" data-shelf-id="${s.id}" data-shelf-open="${escapeHtml(s.path)}" data-shelf-is-dir="${s.is_dir ? "1" : "0"}" title="${escapeHtml(s.path)}（Ctrl+点击多选，拖动主体复制拖出）">
               <span class="shelf-drag-handle" data-shelf-drag-handle="${s.id}" title="按住拖动排序（Esc 取消）">${icon("grip", 9)}</span>
               <span style="color:var(--np-accent)">${icon(s.is_dir ? "folder" : "file", 15)}</span>
               <div class="shelf-card-name">${escapeHtml(s.name)}</div>
@@ -3760,15 +3840,75 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
     });
   });
 
+  // Prune stale selected IDs when shelf updates.
+  const validShelfIds = new Set(shelf.map((s) => s.id));
+  for (const id of Array.from(selectedShelfIds)) {
+    if (!validShelfIds.has(id)) selectedShelfIds.delete(id);
+  }
+
+  let suppressShelfClick = false;
   card.querySelectorAll<HTMLElement>("[data-shelf-open]").forEach((tile) => {
     tile.addEventListener("click", (e) => {
       if ((e.target as HTMLElement).closest("button, .shelf-drag-handle")) return;
+      if (suppressShelfClick) {
+        suppressShelfClick = false;
+        return;
+      }
+      const sid = Number(tile.dataset.shelfId);
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && Number.isFinite(sid)) {
+        e.stopPropagation();
+        if (selectedShelfIds.has(sid)) selectedShelfIds.delete(sid);
+        else selectedShelfIds.add(sid);
+        tile.classList.toggle("is-selected", selectedShelfIds.has(sid));
+        return;
+      }
       const path = tile.dataset.shelfOpen;
       if (path) void invoke("shelf_open_item", { path });
     });
+
+    // Drag card body (>6px) to copy-drag selected files (in shelf order) or single file to external apps.
+    tile.addEventListener("pointerdown", (startEv) => {
+      if (startEv.button !== 0) return;
+      if ((startEv.target as HTMLElement).closest("button, .shelf-drag-handle")) return;
+      const sid = Number(tile.dataset.shelfId);
+      const startX = startEv.clientX;
+      const startY = startEv.clientY;
+      let launched = false;
+
+      const stopListen = () => {
+        window.removeEventListener("pointermove", onBodyMove);
+        window.removeEventListener("pointerup", stopListen);
+        window.removeEventListener("pointercancel", stopListen);
+      };
+
+      const onBodyMove = (mv: PointerEvent) => {
+        if (launched) return;
+        if (Math.hypot(mv.clientX - startX, mv.clientY - startY) < 6) return;
+        launched = true;
+        suppressShelfClick = true;
+        stopListen();
+        const orderedCards = Array.from(
+          card.querySelectorAll<HTMLElement>(".shelf-card[data-shelf-id]")
+        );
+        const dragPaths =
+          selectedShelfIds.has(sid) && selectedShelfIds.size > 0
+            ? orderedCards
+                .filter((el) => selectedShelfIds.has(Number(el.dataset.shelfId)))
+                .map((el) => el.dataset.shelfOpen || "")
+                .filter(Boolean)
+            : [tile.dataset.shelfOpen || ""].filter(Boolean);
+        if (dragPaths.length > 0) {
+          void invoke("shelf_start_drag", { paths: dragPaths });
+        }
+      };
+
+      window.addEventListener("pointermove", onBodyMove);
+      window.addEventListener("pointerup", stopListen);
+      window.addEventListener("pointercancel", stopListen);
+    });
   });
 
-  // Pointer drag-to-reorder on shelf card handles
+  // Pointer drag-to-reorder on shelf card handles (nearest-card snapping, edge scroll, Esc/blur cancel)
   const shelfGrid = card.querySelector<HTMLElement>(".shelf-grid-compact");
   if (shelfGrid) {
     shelfGrid.querySelectorAll<HTMLElement>("[data-shelf-drag-handle]").forEach((handle) => {
@@ -3794,6 +3934,35 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
           }
         };
 
+        const pickNearestCard = (x: number, y: number): HTMLElement | null => {
+          const el = document.elementFromPoint(x, y);
+          const direct = el?.closest<HTMLElement>(".shelf-card[data-shelf-id]") ?? null;
+          if (direct && shelfGrid.contains(direct)) {
+            return direct === srcCard ? null : direct;
+          }
+          const gridRect = shelfGrid.getBoundingClientRect();
+          if (
+            x < gridRect.left - 24 ||
+            x > gridRect.right + 24 ||
+            y < gridRect.top - 24 ||
+            y > gridRect.bottom + 24
+          ) {
+            return null;
+          }
+          let best: HTMLElement | null = null;
+          let bestDist = Infinity;
+          shelfGrid.querySelectorAll<HTMLElement>(".shelf-card[data-shelf-id]").forEach((cand) => {
+            if (cand === srcCard) return;
+            const r = cand.getBoundingClientRect();
+            const dist = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = cand;
+            }
+          });
+          return best;
+        };
+
         const runEdgeScroll = () => {
           const r = shelfGrid.getBoundingClientRect();
           const edge = 24;
@@ -3813,16 +3982,16 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onCancel);
           window.removeEventListener("keydown", onKey);
+          window.removeEventListener("blur", onCancel);
         };
 
         const onMove = (mv: PointerEvent) => {
           lastClientX = mv.clientX;
           lastClientY = mv.clientY;
-          const el = document.elementFromPoint(mv.clientX, mv.clientY);
-          const candidate = el?.closest<HTMLElement>(".shelf-card[data-shelf-id]") ?? null;
+          const candidate = pickNearestCard(mv.clientX, mv.clientY);
           if (candidate === targetCard) return;
           clearTarget();
-          if (candidate && candidate !== srcCard && shelfGrid.contains(candidate)) {
+          if (candidate) {
             targetCard = candidate;
             targetCard.classList.add("is-drop-target");
           }
@@ -3841,11 +4010,11 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
         const onUp = (up: PointerEvent) => {
           const gridRect = shelfGrid.getBoundingClientRect();
           const insideGrid =
-            up.clientX >= gridRect.left - 16 &&
-            up.clientX <= gridRect.right + 16 &&
-            up.clientY >= gridRect.top - 16 &&
-            up.clientY <= gridRect.bottom + 16;
-          const destCard = targetCard;
+            up.clientX >= gridRect.left - 24 &&
+            up.clientX <= gridRect.right + 24 &&
+            up.clientY >= gridRect.top - 24 &&
+            up.clientY <= gridRect.bottom + 24;
+          const destCard = targetCard ?? (insideGrid ? pickNearestCard(up.clientX, up.clientY) : null);
           cleanup();
           if (!insideGrid || !destCard) return;
           const cardsArr = Array.from(shelfGrid.querySelectorAll<HTMLElement>(".shelf-card[data-shelf-id]"));
@@ -3863,6 +4032,7 @@ function renderClipboardShelfCard(card: HTMLElement, mod: ModuleStatus, fullPage
         window.addEventListener("pointerup", onUp);
         window.addEventListener("pointercancel", onCancel);
         window.addEventListener("keydown", onKey);
+        window.addEventListener("blur", onCancel);
       });
     });
   }
@@ -6393,7 +6563,7 @@ function renderMediaSmtcCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
       </div>
       <div class="media-lyric-empty" style="padding:36px 12px">
         <div style="font-weight:700;margin-bottom:4px">暂未检测到音乐播放</div>
-        <div>打开 Spotify、网易云或 QQ 音乐播放歌曲后自动显示歌词与控制</div>
+        <div>打开 Spotify、网易云、QQ 音乐、汽水、酷狗、酷我、波点、Any Listen 等播放器后自动显示歌词与控制</div>
       </div>
     `;
     card.querySelector("#btn-media-cfg")?.addEventListener("click", () => {
@@ -6458,11 +6628,7 @@ function renderMediaSmtcCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   const activeIdx = m.lyrics_status === "synced" ? mediaActiveLineIdx(m, pos) : -1;
   mediaLastActiveIdx = activeIdx;
 
-  const sourceLabel = m.source_app.toLowerCase().includes("spotify")
-    ? "SPOTIFY"
-    : m.source_app
-      ? m.source_app.replace(/\.exe$/i, "").toUpperCase().slice(0, 10)
-      : "SMTC";
+  const sourceLabel = formatMediaSourceLabel(m.source_app);
   const capMode: "compact" | "wide" =
     m.capsule_lyrics_mode === "wide" || m.capsule_lyrics_mode === "stacked"
       ? "wide"
@@ -6475,8 +6641,8 @@ function renderMediaSmtcCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   const capLyricsOn = m.capsule_lyrics_enabled !== false;
 
   const coverHtml = m.cover_data_url
-    ? `<img class="media-cover" src="${escResHtml(m.cover_data_url)}" alt="cover" />`
-    : `<div class="media-cover">${icon("music", 18)}</div>`;
+    ? `<img class="media-cover is-clickable" id="media-cover-activate" src="${escResHtml(m.cover_data_url)}" alt="cover" title="点击唤起当前播放器" />`
+    : `<div class="media-cover is-clickable" id="media-cover-activate" title="点击唤起当前播放器">${icon("music", 18)}</div>`;
 
   let lyricsInner = "";
   if (m.is_ad_or_podcast || m.lyrics_status === "skipped") {
@@ -6567,7 +6733,7 @@ function renderMediaSmtcCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
           <div class="media-sub">
             <span style="overflow:hidden;text-overflow:ellipsis">${escResHtml(m.artist || m.album || "未知歌手")}</span>
             <span class="media-badge">${escResHtml(sourceLabel)}</span>
-            ${m.timeline_mode === "local_fallback" ? `<span class="media-badge" title="Spotify 未返回实时进度，使用本地计时">本地计时</span>` : ""}
+            ${m.timeline_mode === "local_fallback" ? `<span class="media-badge" title="当前播放器未返回实时进度，使用本地计时">本地计时</span>` : ""}
             ${mediaCopyToast ? `<span class="media-badge" style="color:var(--np-accent);border-color:var(--np-accent)">${escResHtml(mediaCopyToast)}</span>` : ""}
           </div>
         </div>
@@ -6622,6 +6788,13 @@ function renderMediaSmtcCard(card: HTMLElement, mod: ModuleStatus, fullPage: boo
   `;
 
   if (!fullPage) bindCompactExpand(card);
+
+  card.querySelector("#media-cover-activate")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (m.source_app) {
+      void invoke("media_activate_player", { sourceApp: m.source_app });
+    }
+  });
 
   card.querySelector("#media-meta-copy")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -8547,6 +8720,7 @@ async function main() {
   sidebarRail.addEventListener("click", (e) => {
     const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-rail-id]");
     const tid = btn?.dataset.railId;
+    markHoverNavManual(e.clientX, e.clientY);
     if (tid && tid !== activePageModuleId) {
       islandAutoExpandedForAgent = false;
       activePageModuleId = tid;
@@ -8554,16 +8728,53 @@ async function main() {
       renderCards(undefined, { skipCapsule: true });
     }
   });
+  sidebarRail.addEventListener("pointermove", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-rail-id]");
+    const tid = btn?.dataset.railId;
+    if (!tid) {
+      resetHoverNav();
+      return;
+    }
+    scheduleHoverNav(tid, e.clientX, e.clientY, (id) => {
+      islandAutoExpandedForAgent = false;
+      activePageModuleId = id;
+      rememberActivePage(id);
+      renderCards(undefined, { skipCapsule: true });
+    });
+  });
+  sidebarRail.addEventListener("pointerleave", () => {
+    resetHoverNav();
+    hoverNavSelectedAt = null;
+  });
 
   tabsStrip.addEventListener("click", (e) => {
     const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-strip-id]");
     const tid = btn?.dataset.stripId;
+    markHoverNavManual(e.clientX, e.clientY);
     if (tid && tid !== activePageModuleId) {
       islandAutoExpandedForAgent = false;
       activePageModuleId = tid;
       rememberActivePage(tid);
       renderCards(undefined, { skipCapsule: true });
     }
+  });
+  tabsStrip.addEventListener("pointermove", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-strip-id]");
+    const tid = btn?.dataset.stripId;
+    if (!tid) {
+      resetHoverNav();
+      return;
+    }
+    scheduleHoverNav(tid, e.clientX, e.clientY, (id) => {
+      islandAutoExpandedForAgent = false;
+      activePageModuleId = id;
+      rememberActivePage(id);
+      renderCards(undefined, { skipCapsule: true });
+    });
+  });
+  tabsStrip.addEventListener("pointerleave", () => {
+    resetHoverNav();
+    hoverNavSelectedAt = null;
   });
 
   function detectCapsuleHoverModule(target: EventTarget | null): string | null {

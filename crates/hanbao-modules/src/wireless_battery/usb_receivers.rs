@@ -204,6 +204,21 @@ pub fn lookup_usb_receiver(
         .filter(|s| !s.is_empty() && !is_generic_receiver_product(s));
 
     let resolved_name = match specific_product {
+        Some(prod) if vid == 0x320F && pid == 0x5088 && prod.eq_ignore_ascii_case("VGN V98 PRO 2.4G Dongle") => {
+            "VGN V98 Pro 2.4G 接收器".to_string()
+        }
+        Some(prod) if vid == 0x046D && pid == 0xC54D => {
+            match prod.to_ascii_lowercase().as_str() {
+                "pro x superlight 2" | "g pro x superlight 2" => {
+                    "罗技 G PRO X SUPERLIGHT 2".to_string()
+                }
+                "pro x superlight 2 dex" | "g pro x superlight 2 dex" => {
+                    "罗技 G PRO X SUPERLIGHT 2 DEX".to_string()
+                }
+                _ if entry.shared => format!("{} · {}", entry.name, prod),
+                _ => entry.name.to_string(),
+            }
+        }
         Some(prod) if entry.shared => {
             if prod.to_ascii_lowercase().contains(&entry.name.to_ascii_lowercase()) {
                 prod.to_string()
@@ -262,6 +277,14 @@ mod tests {
         assert_eq!(
             lookup_usb_receiver(0x2D99, 0xE049, None),
             Some(("漫步者花再 Halo Space 2.4G 耳机接收器".to_string(), "headphones"))
+        );
+        assert_eq!(
+            lookup_usb_receiver(0x320F, 0x5088, Some("VGN V98 PRO 2.4G Dongle")),
+            Some(("VGN V98 Pro 2.4G 接收器".to_string(), "keyboard"))
+        );
+        assert_eq!(
+            lookup_usb_receiver(0x046D, 0xC54D, Some("PRO X SUPERLIGHT 2 DEX")),
+            Some(("罗技 G PRO X SUPERLIGHT 2 DEX".to_string(), "mouse"))
         );
     }
 

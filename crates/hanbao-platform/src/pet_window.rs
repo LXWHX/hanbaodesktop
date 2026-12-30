@@ -176,7 +176,7 @@ pub enum PlatformError {
     Win32(#[from] windows::core::Error),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorWorkArea {
     pub left: i32,
     pub top: i32,
@@ -664,6 +664,98 @@ unsafe fn monitor_work_area_from_hmonitor(hmon: windows::Win32::Graphics::Gdi::H
         bottom: info.rcWork.bottom,
         dpi: if dpi_x == 0 { 96 } else { dpi_x },
     })
+}
+
+/// Enumerate connected monitor work areas in physical screen coordinates.
+pub fn enumerate_monitor_work_areas() -> Vec<MonitorWorkArea> {
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+
+    unsafe extern "system" fn cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(data.0 as *mut Vec<MonitorWorkArea>);
+        if let Ok(area) = monitor_work_area_from_hmonitor(hmon) {
+            out.push(area);
+        }
+        BOOL(1)
+    }
+
+    let mut out = Vec::<MonitorWorkArea>::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM((&mut out as *mut _) as isize));
+    }
+    out
+}
+
+/// Coalesces display re-enumeration on a dedicated background thread so remote desktop
+/// switches never block the UI, and preserves the last valid layout on transient empty reads.
+pub struct DisplayRefresh {
+    request: std::sync::mpsc::SyncSender<bool>,
+    result: std::sync::mpsc::Receiver<Vec<MonitorWorkArea>>,
+    active: bool,
+    invalidate: bool,
+}
+
+impl DisplayRefresh {
+    pub fn start(initial: &[MonitorWorkArea], wake: impl Fn() + Send + 'static) -> Self {
+        let (request, rx) = std::sync::mpsc::sync_channel(1);
+        let (tx, result) = std::sync::mpsc::sync_channel(1);
+        let mut previous = initial.to_vec();
+        std::thread::Builder::new()
+            .name("hanbao-displays".into())
+            .spawn(move || {
+                while let Ok(invalidate) = rx.recv() {
+                    let next = enumerate_monitor_work_areas();
+                    let changed = !next.is_empty() && next != previous;
+                    if changed {
+                        previous.clone_from(&next);
+                    }
+                    if tx.send(next).is_err() {
+                        break;
+                    }
+                    if changed || invalidate {
+                        wake();
+                    }
+                }
+            })
+            .ok();
+        Self {
+            request,
+            result,
+            active: false,
+            invalidate: false,
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        displays: &mut Vec<MonitorWorkArea>,
+        due: bool,
+        changed: bool,
+    ) -> bool {
+        self.invalidate |= changed;
+        let mut updated = false;
+        if self.active {
+            if let Ok(next) = self.result.try_recv() {
+                self.active = false;
+                // Discard stale results if another display change arrived during enumeration.
+                if !self.invalidate && !next.is_empty() && *displays != next {
+                    *displays = next;
+                    updated = true;
+                }
+            }
+        }
+        if !self.active && (due || self.invalidate) && self.request.try_send(self.invalidate).is_ok()
+        {
+            self.active = true;
+            self.invalidate = false;
+        }
+        updated
+    }
 }
 
 /// Returns the monitor work area (`rcWork`) and DPI for the monitor hosting `hwnd_raw`.
@@ -1293,5 +1385,45 @@ mod tests {
             assert!((dx - (ISLAND_OPEN_W - vis_w) * 0.5).abs() < 1e-6);
             assert!((dy - 6.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn display_refresh_keeps_last_layout_and_coalesces_changes_while_busy() {
+        let (request, requests) = std::sync::mpsc::sync_channel(1);
+        let (tx, result) = std::sync::mpsc::sync_channel(1);
+        let mut refresh = DisplayRefresh {
+            request,
+            result,
+            active: false,
+            invalidate: false,
+        };
+        let first = MonitorWorkArea { left: 0, top: 0, right: 1920, bottom: 1080, dpi: 96 };
+        let next = MonitorWorkArea { dpi: 144, ..first };
+        let mut displays = vec![first];
+
+        assert!(!refresh.update(&mut displays, true, false));
+        assert_eq!(requests.try_recv(), Ok(false));
+
+        for _ in 0..100 {
+            assert!(!refresh.update(&mut displays, true, true));
+        }
+        assert!(requests.try_recv().is_err());
+
+        // Result arrived while invalidated -> discarded and triggers one fresh re-query.
+        tx.try_send(vec![next]).unwrap();
+        assert!(!refresh.update(&mut displays, false, false));
+        assert_eq!(requests.try_recv(), Ok(true));
+
+        // Empty transient list keeps previous valid layout.
+        tx.try_send(Vec::new()).unwrap();
+        assert!(!refresh.update(&mut displays, true, false));
+        assert_eq!(displays, vec![first]);
+        assert_eq!(requests.try_recv(), Ok(false));
+
+        // Valid fresh result updates layout.
+        tx.try_send(vec![next]).unwrap();
+        assert!(refresh.update(&mut displays, false, false));
+        assert_eq!(displays, vec![next]);
+        assert!(requests.try_recv().is_err());
     }
 }

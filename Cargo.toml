@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.4"
+version = "1.1.5"
 edition = "2021"
 license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
 
@@ -26,7 +26,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 sysinfo = "0.33"
+windows-core = "0.58"
 windows = { version = "0.58", features = [
+  "implement",
   "Foundation",
   "Foundation_Collections",
   "Data_Pdf",
@@ -58,17 +60,21 @@ windows = { version = "0.58", features = [
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
+  "Win32_Storage_Packaging_Appx",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_DataExchange",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_IO",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
+  "Win32_System_Ole",
   "Win32_System_Performance",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_System_WinRT",
   "Win32_UI_Accessibility",

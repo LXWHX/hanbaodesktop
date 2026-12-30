@@ -308,6 +308,13 @@ pub fn shelf_reorder(ids: Vec<i64>, state: State<'_, Arc<AppState>>) -> Result<(
 }
 
 #[tauri::command]
+pub async fn shelf_start_drag(paths: Vec<String>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || hanbao_platform::start_files_drag_copy(&paths))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn shelf_open_item(path: String) -> Result<(), String> {
     shell_open_path(&path)
 }
@@ -592,6 +599,9 @@ pub fn update_general_settings(
         }
         if let Some(v) = patch.get("hover_open_module").and_then(|x| x.as_bool()) {
             g.hover_open_module = v;
+        }
+        if let Some(v) = patch.get("hover_page_nav").and_then(|x| x.as_bool()) {
+            g.hover_page_nav = v;
         }
         if let Some(v) = patch.get("caps_lock_hud").and_then(|x| x.as_bool()) {
             g.caps_lock_hud = v;
@@ -1244,6 +1254,13 @@ pub fn media_control(
 ) -> Result<(), String> {
     state.media_smtc_mod.control(action, value);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn media_activate_player(source_app: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || hanbao_platform::activate_player_window(&source_app))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

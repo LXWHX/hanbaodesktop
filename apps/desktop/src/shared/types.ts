@@ -218,6 +218,7 @@ export interface GeneralConfig {
   mouse_passthrough_key?: string;
   fullscreen_game_guard?: boolean;
   hover_open_module?: boolean;
+  hover_page_nav?: boolean;
   clipboard_shelf_layout?: ClipboardShelfLayout;
   caps_lock_hud?: boolean;
   input_language_hud?: boolean;

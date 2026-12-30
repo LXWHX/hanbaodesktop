@@ -543,6 +543,8 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub hover_open_module: bool,
     #[serde(default)]
+    pub hover_page_nav: bool,
+    #[serde(default)]
     pub clipboard_shelf_layout: ClipboardShelfLayout,
     #[serde(default = "default_true")]
     pub caps_lock_hud: bool,
@@ -657,6 +659,7 @@ impl Default for GeneralConfig {
             mouse_passthrough_key: default_passthrough_key(),
             fullscreen_game_guard: true,
             hover_open_module: false,
+            hover_page_nav: false,
             clipboard_shelf_layout: ClipboardShelfLayout::Vertical,
             caps_lock_hud: true,
             input_language_hud: true,

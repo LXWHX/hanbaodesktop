@@ -65,6 +65,7 @@ macro_rules! invoke_with_base {
             commands::shelf_add_paths,
             commands::shelf_remove_item,
             commands::shelf_reorder,
+            commands::shelf_start_drag,
             commands::shelf_open_item,
             commands::shelf_reveal_item,
             commands::shelf_clear_all,
@@ -102,6 +103,7 @@ macro_rules! invoke_with_base {
             commands::word_cards_lookup_example,
             commands::word_cards_tts_audio,
             commands::media_control,
+            commands::media_activate_player,
             commands::media_lyrics_set_offset,
             commands::media_lyrics_search,
             commands::media_lyrics_select_candidate,
@@ -521,13 +523,23 @@ pub fn run_with_extension_and_context<E: ProExtension>(
                 }
             });
 
-            // Background update checker (initial check after 8s, then every 6 hours)
+            // Background update checker (initial check after 8s, then every 30m for auto-update editions / 6h otherwise)
             let state_upd = app_state.clone();
+            let handle_upd = handle.clone();
+            let upd_interval = if app_state.distribution_meta.force_update_on_startup {
+                std::time::Duration::from_secs(30 * 60)
+            } else {
+                std::time::Duration::from_secs(6 * 3600)
+            };
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(8)).await;
                 loop {
-                    updater::check_for_updates(state_upd.clone(), true).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                    updater::check_and_auto_update_in_background(
+                        handle_upd.clone(),
+                        state_upd.clone(),
+                    )
+                    .await;
+                    tokio::time::sleep(upd_interval).await;
                 }
             });
 

@@ -262,6 +262,7 @@ impl CompxAtkProvider {
                     } else {
                         p.eq_ignore_ascii_case("ATK V75X 2.4G Dongle")
                             || p.eq_ignore_ascii_case("VGN N75 PRO 2.4G Dongle")
+                            || p.eq_ignore_ascii_case("VGN V98 PRO 2.4G Dongle")
                     }
                 })
                 .collect();
@@ -269,14 +270,26 @@ impl CompxAtkProvider {
                 continue;
             }
             let prod_str = matching[0].product_string.trim();
-            let (key, name) = if prod_str.to_ascii_lowercase().contains("vgn n75") {
+            let is_v98_pro = prod_str.eq_ignore_ascii_case("VGN V98 PRO 2.4G Dongle");
+            let (key, name) = if is_v98_pro {
+                ("atk_keyboard:320f:5088:vgn-v98-pro".to_string(), "VGN V98 Pro".to_string())
+            } else if prod_str.to_ascii_lowercase().contains("vgn n75") {
                 ("atk_keyboard:320f:5088:vgn-n75-pro".to_string(), "VGN N75 PRO".to_string())
             } else {
                 ("atk_keyboard:320f:5088".to_string(), "ATK V75X".to_string())
             };
             present_keys.insert(key.clone());
+            // Clear stale reading if the same key ever reports a different device name.
+            if self.cached.get(&key).is_some_and(|c| c.sample.name != name) {
+                self.cached.remove(&key);
+            }
             let seq = self.next_seq();
-            if let Some((percent, charging)) = probe_atk_keyboard(&matching, seq) {
+            let probe_res = if is_v98_pro {
+                probe_v98_pro_keyboard(&matching, seq)
+            } else {
+                probe_atk_keyboard(&matching, seq)
+            };
+            if let Some((percent, charging)) = probe_res {
                 insert_preferring_charging(
                     &mut results,
                     RawBatterySample {
@@ -286,7 +299,11 @@ impl CompxAtkProvider {
                         percent,
                         charging,
                         connected: true,
-                        source: "ATK Keyboard HID".to_string(),
+                        source: if is_v98_pro {
+                            "VGN Evision HID".to_string()
+                        } else {
+                            "ATK Keyboard HID".to_string()
+                        },
                         native_est_mins: None,
                         priority: 92,
                     },
@@ -589,9 +606,89 @@ fn probe_atk_keyboard(cols: &[&HidDeviceInfo], seq: u16) -> Option<(u8, bool)> {
     None
 }
 
+pub fn make_v98_pro_request(seq: u16, report_len: usize) -> Vec<u8> {
+    let mut frame = vec![0u8; report_len.max(32)];
+    frame[0] = ATK_KB_REPORT_ID;
+    frame[1] = (seq & 0xFF) as u8;
+    frame[2] = (seq >> 8) as u8;
+    frame[3] = ATK_KB_CMD_BATTERY;
+    frame[4] = 6;
+    frame
+}
+
+pub fn parse_v98_pro_reply(resp: &[u8], seq: u16) -> Option<(u8, bool)> {
+    if resp.len() < 10 {
+        return None;
+    }
+    if resp[0] != ATK_KB_REPORT_ID
+        || resp[1] != (seq & 0xFF) as u8
+        || resp[2] != (seq >> 8) as u8
+        || resp[3] != ATK_KB_CMD_BATTERY
+        || !matches!(resp[4], 0 | 6)
+        || resp[5..7] != [0, 0]
+        || resp[7] >= 0xFE
+        || resp[8] > 100
+        || resp[9] > 2
+        || (resp[8] == 0 && resp[9] == 0)
+    {
+        return None;
+    }
+    Some((resp[8], resp[9] != 0))
+}
+
+fn probe_v98_pro_keyboard(cols: &[&HidDeviceInfo], seq: u16) -> Option<(u8, bool)> {
+    if cols.len() != 1 {
+        return None;
+    }
+    let target = cols[0];
+    if !matches!(target.input_report_len, 32 | 64)
+        || target.input_report_len != target.output_report_len
+    {
+        return None;
+    }
+    let handle = HidHandle::open_rw(&target.path)?;
+    let req = make_v98_pro_request(seq, target.output_report_len);
+    handle.drain_input(target.input_report_len, 4);
+    if !handle.write_report(&req, 200) {
+        return None;
+    }
+    for _ in 0..8 {
+        let Some(resp) = handle.read_report(target.input_report_len, 180) else {
+            break;
+        };
+        if resp.len() == target.input_report_len {
+            if let Some(parsed) = parse_v98_pro_reply(&resp, seq) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v98_pro_accepts_only_matching_battery_replies() {
+        let req = make_v98_pro_request(0x0007, 64);
+        assert_eq!(req.len(), 64);
+        assert_eq!(&req[..5], &[4, 7, 0, 0x1A, 6]);
+
+        let mut reply = [0u8; 64];
+        reply[..5].copy_from_slice(&[4, 0, 0, 0x1A, 6]);
+        assert_eq!(parse_v98_pro_reply(&reply, 0), None);
+        reply[8] = 93;
+        assert_eq!(parse_v98_pro_reply(&reply, 0), Some((93, false)));
+        assert_eq!(parse_v98_pro_reply(&reply[..9], 0), None);
+        reply[9] = 2;
+        assert_eq!(parse_v98_pro_reply(&reply[..32], 0), Some((93, true)));
+        for (idx, val) in [(0, 5), (1, 1), (3, 0x1B), (4, 5), (7, 0xFF), (8, 101), (9, 3)] {
+            let mut invalid = reply;
+            invalid[idx] = val;
+            assert_eq!(parse_v98_pro_reply(&invalid, 0), None);
+        }
+    }
 
     #[test]
     fn compx_frame_and_parse_roundtrip() {

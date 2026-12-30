@@ -4318,6 +4318,10 @@
       border-color: var(--np-accent) !important;
       box-shadow: 0 0 0 2px color-mix(in srgb, var(--np-accent) 40%, transparent);
     }
+    .shelf-card.is-selected {
+      border-color: var(--np-accent);
+      background: color-mix(in srgb, var(--np-accent) 12%, var(--np-surface));
+    }
     /* Media & Lyrics (media-smtc) */
     .cap-media-chip {
       display: inline-flex;
@@ -4511,6 +4515,14 @@
       align-items: center;
       justify-content: center;
       color: var(--np-ink-muted);
+    }
+    .media-cover.is-clickable {
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease;
+    }
+    .media-cover.is-clickable:hover {
+      border-color: var(--np-accent);
+      transform: scale(1.04);
     }
     .media-meta {
       flex: 1 1 auto;

@@ -703,6 +703,14 @@ fn probe_sub2api(base: &str, key: &str, timeout_ms: i32) -> Result<AiQuotaSnapsh
                     }
                 }
             }
+            // Prioritize 5h and 7d period windows ahead of daily/other windows for dual rings.
+            snap.windows.sort_by_key(|w| match w.seconds {
+                Some(18_000) => 0,
+                Some(604_800) => 1,
+                Some(86_400) => 2,
+                Some(_) => 3,
+                None => 4,
+            });
         }
     } else if mode == "unrestricted" {
         if let Some(sub) = val.get("subscription") {

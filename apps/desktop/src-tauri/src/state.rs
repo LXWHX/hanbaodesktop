@@ -1443,6 +1443,7 @@ impl AppState {
                     .unwrap_or(false);
                 if island_hwnd != 0 {
                     let _ = set_island_input_focus(island_hwnd, false);
+                    let _ = set_island_click_through(island_hwnd, true);
                     let _ = hide_window_raw(island_hwnd);
                 }
                 let ov_hwnd = self.lyrics_overlay_hwnd.lock().map(|h| *h).unwrap_or(0);
@@ -1510,6 +1511,7 @@ impl AppState {
             let pet_hwnd = self.pet_hwnd.lock().map(|h| *h).unwrap_or(0);
             if should_hide_pet {
                 if pet_hwnd != 0 {
+                    let _ = set_pet_click_through(pet_hwnd, true);
                     let _ = hide_window_raw(pet_hwnd);
                 }
                 if self.pet_menu_open.swap(false, Ordering::SeqCst) {
@@ -1549,6 +1551,7 @@ impl AppState {
                     }
                 }
             } else if pet_should_be_shown && !dragging && pet_hwnd != 0 {
+                let _ = set_pet_click_through(pet_hwnd, false);
                 let _ = show_pet_window_noactivate(pet_hwnd);
                 let _ = set_pet_topmost_noactivate(pet_hwnd);
             }

@@ -145,6 +145,14 @@ impl LogitechProvider {
                 || (PRO_X3_IDS.contains(&pid) && dev.usage_page == 0xFF43 && dev.usage == 0x0302);
             let is_short = dev.usage_page == 0xFF00 && dev.usage == 0x0001;
 
+            // Shared/unverified receiver PIDs (0xC53F, 0xC543) require strict HID++ report lengths
+            // before probing to avoid sending Logitech packets to unrelated hardware.
+            if matches!(pid, 0xC53F | 0xC543) {
+                if dev.usage_page != 0xFF00 || dev.output_report_len < 7 || dev.input_report_len < 7 {
+                    continue;
+                }
+            }
+
             if is_receiver {
                 if is_long {
                     receivers_long.entry(pid).or_insert_with(|| dev.clone());
@@ -185,6 +193,14 @@ impl LogitechProvider {
                     short_handle.as_ref(),
                 ) {
                     live_ids.insert(sample.id.clone());
+                    // Clear stale reading when the slot's reported device changes.
+                    if self
+                        .cached
+                        .get(&sample.id)
+                        .is_some_and(|c| c.sample.name != sample.name)
+                    {
+                        self.cached.remove(&sample.id);
+                    }
                     self.cached.insert(
                         sample.id.clone(),
                         CachedReading {

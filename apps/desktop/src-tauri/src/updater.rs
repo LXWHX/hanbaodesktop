@@ -442,12 +442,47 @@ pub async fn check_for_updates(state: Arc<AppState>, silent: bool) {
     }
 }
 
+pub fn is_auto_update_skipped() -> bool {
+    std::env::var("HANBAO_SKIP_STARTUP_UPDATE").as_deref() == Ok("1")
+        || std::env::var("HANBAO_SKIP_AUTO_UPDATE").as_deref() == Ok("1")
+}
+
+fn should_auto_install_in_background(
+    force_update_on_startup: bool,
+    status: &UpdateStatusDto,
+    skipped: bool,
+) -> bool {
+    force_update_on_startup
+        && !skipped
+        && status.status == UpdateStateKind::Available
+        && status.download_url.is_some()
+}
+
+pub async fn check_and_auto_update_in_background(app: AppHandle, state: Arc<AppState>) {
+    check_for_updates(state.clone(), true).await;
+    let should_install = state
+        .update_status
+        .lock()
+        .map(|s| {
+            should_auto_install_in_background(
+                state.distribution_meta.force_update_on_startup,
+                &s,
+                is_auto_update_skipped(),
+            )
+        })
+        .unwrap_or(false);
+    if should_install {
+        info!("background update available; starting silent download and auto-install");
+        download_and_install_update(app, state).await;
+    }
+}
+
 /// Synchronous startup update check used by editions with `force_update_on_startup`.
 /// Fails open (returns `false`) when offline, timed out, or bypassed via
 /// `HANBAO_SKIP_STARTUP_UPDATE=1`.
 pub fn check_for_updates_on_startup(state: &Arc<AppState>) -> bool {
-    if std::env::var("HANBAO_SKIP_STARTUP_UPDATE").as_deref() == Ok("1") {
-        info!("startup update check skipped via HANBAO_SKIP_STARTUP_UPDATE=1");
+    if is_auto_update_skipped() {
+        info!("startup update check skipped via HANBAO_SKIP_STARTUP_UPDATE=1 or HANBAO_SKIP_AUTO_UPDATE=1");
         return false;
     }
 
@@ -1067,5 +1102,37 @@ mod tests {
             parsed.fallback_urls,
             vec!["https://fallback.example.com/releases/Hanbao-1.1.3-x64-setup.exe"]
         );
+    }
+
+    #[test]
+    fn background_auto_install_guard_respects_state_and_flags() {
+        let avail = UpdateStatusDto {
+            status: UpdateStateKind::Available,
+            current_version: "1.2.4".to_string(),
+            latest_version: Some("1.2.5".to_string()),
+            download_url: Some("https://example.com/Hanbao-Pro-1.2.5-x64-setup.exe".to_string()),
+            ..Default::default()
+        };
+        assert!(should_auto_install_in_background(true, &avail, false));
+        assert!(!should_auto_install_in_background(false, &avail, false));
+        assert!(!should_auto_install_in_background(true, &avail, true));
+
+        let avail_no_url = UpdateStatusDto {
+            download_url: None,
+            ..avail.clone()
+        };
+        assert!(!should_auto_install_in_background(true, &avail_no_url, false));
+
+        let up_to_date = UpdateStatusDto {
+            status: UpdateStateKind::UpToDate,
+            ..avail.clone()
+        };
+        assert!(!should_auto_install_in_background(true, &up_to_date, false));
+
+        let downloading = UpdateStatusDto {
+            status: UpdateStateKind::Downloading,
+            ..avail
+        };
+        assert!(!should_auto_install_in_background(true, &downloading, false));
     }
 }

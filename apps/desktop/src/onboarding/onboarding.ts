@@ -197,7 +197,8 @@ const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
   { section: "health-reminder", label: "健康提醒与提示音", sectionLabel: "健康提醒", keywords: "water sedentary sound 喝水 久坐 声音 提示音", selector: "#tog-health-sound" },
   { section: "clipboard-shelf", label: "剪贴板与暂存架", sectionLabel: "剪贴板", keywords: "clipboard shelf 排序 暂存", selector: "[data-clip-layout]" },
   { section: "ai-quota", label: "AI 额度与余额小数位", sectionLabel: "AI 额度", keywords: "ai quota decimal balance 小数 精度 排序", selector: "#sel-ai-decimals" },
-  { section: "media-smtc", label: "Spotify 媒体与实时歌词", sectionLabel: "媒体与歌词", keywords: "spotify smtc lyrics romaji translate 歌词 翻译 罗马音 桌面歌词 浮窗", selector: "#ms-policy-sel" },
+  { section: "island", label: "悬停切换页面", sectionLabel: "灵动岛", keywords: "hover page nav switch 悬停 切页 快捷入口", selector: "#set-hover-page-nav" },
+  { section: "media-smtc", label: "音乐媒体与实时歌词", sectionLabel: "媒体与歌词", keywords: "spotify netease qqmusic kugou kuwo qishui bodian anylisten billypro smtc lyrics romaji translate 歌词 翻译 罗马音 桌面歌词 浮窗 网易云 汽水 酷狗 酷我 波点", selector: "#ms-policy-sel" },
   { section: "about", label: "关于与版本更新", sectionLabel: "关于", keywords: "about update 版本 更新", selector: "#sec-toast" },
 ];
 let snapshot: AppSnapshot | null = null;
@@ -1558,6 +1559,7 @@ function renderSettingsMain() {
 
     const minimalOn = Boolean(g.minimal_capsule);
     const hoverOpenModule = Boolean(g.hover_open_module);
+    const hoverPageNav = Boolean(g.hover_page_nav);
     const mascotOn = g.show_mascot_in_capsule !== false;
     const mascotPos: MascotCapsulePosition = g.mascot_capsule_position ?? "left";
     const layout: IslandLayoutMode = g.island_layout || "single";
@@ -1735,6 +1737,13 @@ function renderSettingsMain() {
             }</div>
           </div>
           ${switchHtml("set-hover-open-mod", hoverOpenModule, hoverOpenModule ? "已开启" : "已关闭")}
+        </div>
+        <div class="sec-row">
+          <div>
+            <div class="sec-row-title">悬停切换页面</div>
+            <div class="sec-row-desc">指针停在面板侧栏或标签快捷入口约 200ms 自动切页（默认关闭，手动点击始终有效）</div>
+          </div>
+          ${switchHtml("set-hover-page-nav", hoverPageNav, hoverPageNav ? "已开启" : "已关闭")}
         </div>
         <div class="sec-row">
           <div>
@@ -2101,6 +2110,10 @@ function renderSettingsMain() {
     });
     settingsMain.querySelector("#set-hover-open-mod")?.addEventListener("click", () => {
       updateGeneralPatch({ hover_open_module: !hoverOpenModule });
+      renderSettingsMain();
+    });
+    settingsMain.querySelector("#set-hover-page-nav")?.addEventListener("click", () => {
+      updateGeneralPatch({ hover_page_nav: !hoverPageNav });
       renderSettingsMain();
     });
     settingsMain.querySelectorAll<HTMLButtonElement>("[data-expand-mode]").forEach((btn) => {
@@ -5180,7 +5193,7 @@ function renderSettingsMain() {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
   const upd = snapshot.update;
-  const curVer = upd?.current_version || "1.1.4";
+  const curVer = upd?.current_version || "1.1.5";
   const updStatus = upd?.status ?? "idle";
 
   const changelogSubtitle = isProEdition

@@ -444,15 +444,36 @@ fn geocode_city(city: &str) -> Result<(String, f64, f64), String> {
     }
 }
 
+fn valid_place_name(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "-" && *s != "—" && *s != "--")
+}
+
 fn normalize_located_city(raw_city: &str) -> String {
-    let trimmed = raw_city.trim();
-    if trimmed.is_empty() {
+    let Some(trimmed) = valid_place_name(Some(raw_city)) else {
         return "本地".to_string();
-    }
+    };
     if let Some((cn_name, _, _)) = lookup_builtin_city(trimmed) {
         return cn_name;
     }
     trimmed.to_string()
+}
+
+fn pick_location_name(val: &serde_json::Value, fields: &[&str]) -> String {
+    for key in fields {
+        if let Some(name) = valid_place_name(val.get(*key).and_then(|v| v.as_str())) {
+            return normalize_located_city(name);
+        }
+    }
+    "本地".to_string()
+}
+
+fn is_weather_cache_stale(updated_at_ms: u64, now_ms: u64, max_age_ms: u64) -> bool {
+    match now_ms.checked_sub(updated_at_ms) {
+        Some(age) => age >= max_age_ms,
+        // Clock jumped backwards so cached timestamp is in the future: force refresh.
+        None => true,
+    }
 }
 
 fn auto_locate() -> Result<(String, f64, f64), String> {
@@ -463,11 +484,7 @@ fn auto_locate() -> Result<(String, f64, f64), String> {
                     val.get("latitude").and_then(|v| v.as_f64()),
                     val.get("longitude").and_then(|v| v.as_f64()),
                 ) {
-                    let city = val
-                        .get("city")
-                        .and_then(|v| v.as_str())
-                        .map(normalize_located_city)
-                        .unwrap_or_else(|| "本地".to_string());
+                    let city = pick_location_name(&val, &["city", "region", "country"]);
                     return Ok((city, lat, lon));
                 }
             }
@@ -480,11 +497,7 @@ fn auto_locate() -> Result<(String, f64, f64), String> {
                 val.get("lat").and_then(|v| v.as_f64()),
                 val.get("lon").and_then(|v| v.as_f64()),
             ) {
-                let city = val
-                    .get("city")
-                    .and_then(|v| v.as_str())
-                    .map(normalize_located_city)
-                    .unwrap_or_else(|| "本地".to_string());
+                let city = pick_location_name(&val, &["city", "regionName", "country"]);
                 return Ok((city, lat, lon));
             }
         }
@@ -502,11 +515,7 @@ fn auto_locate() -> Result<(String, f64, f64), String> {
     let (lat_s, lon_s) = loc.split_once(',').ok_or("ipinfo invalid loc")?;
     let lat = lat_s.trim().parse::<f64>().map_err(|e| e.to_string())?;
     let lon = lon_s.trim().parse::<f64>().map_err(|e| e.to_string())?;
-    let city = val
-        .get("city")
-        .and_then(|v| v.as_str())
-        .map(normalize_located_city)
-        .unwrap_or_else(|| "本地".to_string());
+    let city = pick_location_name(&val, &["city", "region", "country"]);
     Ok((city, lat, lon))
 }
 
@@ -1469,8 +1478,12 @@ impl Module for WeatherModule {
             let cache_path = ctx.storage.as_ref().map(|s| s.weather_cache_path());
             if let Some(path) = cache_path.as_ref() {
                 if let Some(cached) = load_cached(path) {
-                    if let Ok(json) = serde_json::to_value(&cached) {
-                        ctx.emit_data("weather", json);
+                    if !is_weather_cache_stale(cached.updated_at_ms, now_ms(), 900_000) {
+                        if let Ok(json) = serde_json::to_value(&cached) {
+                            ctx.emit_data("weather", json);
+                        }
+                    } else {
+                        info!("weather cache stale or from future timestamp; refreshing");
                     }
                 }
             }
@@ -1792,6 +1805,23 @@ mod tests {
         assert!(pm2.is_none());
 
         assert!(parse_waqi_mapq_response("[]", 30.68, 104.17).is_err());
+    }
+
+    #[test]
+    fn filters_placeholder_locations_and_future_cache_timestamps() {
+        let v = serde_json::json!({
+            "city": " - ",
+            "region": " — ",
+            "country": " 中国 ",
+            "regionName": " 浙江 "
+        });
+        assert_eq!(pick_location_name(&v, &["city", "region", "country"]), "中国");
+        assert_eq!(pick_location_name(&v, &["city", "regionName", "country"]), "浙江");
+        assert_eq!(normalize_located_city(" - "), "本地");
+
+        assert!(!is_weather_cache_stale(1_000, 1_000 + 899_999, 900_000));
+        assert!(is_weather_cache_stale(1_000, 1_000 + 900_000, 900_000));
+        assert!(is_weather_cache_stale(2_000, 1_999, 900_000));
     }
 
     #[test]

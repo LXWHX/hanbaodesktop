@@ -7,7 +7,7 @@ pub mod smtc;
 
 use crate::media_smtc::enrich::{translate_lrc_to_zh, TranslateConfig};
 use crate::media_smtc::lrc_parser::merge_three_tracks;
-use crate::media_smtc::normalizer::is_ad_or_podcast;
+use crate::media_smtc::normalizer::{build_track_key, is_ad_or_podcast};
 use crate::media_smtc::providers::{
     fetch_best_lyrics, fetch_by_candidate, search_candidates, FetchedLyrics,
 };
@@ -24,6 +24,43 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 const MAX_CACHE_ENTRIES: usize = 500;
+
+fn lookup_lyrics_cache_with_tolerance(
+    db: &hanbao_storage::HistoryDb,
+    track_key: &str,
+    title: &str,
+    artist: &str,
+    duration_secs: f64,
+    now_ms: i64,
+) -> Option<LyricsCacheRecord> {
+    if let Some(exact) = db.get_lyrics_cache(track_key, now_ms).ok().flatten() {
+        return Some(exact);
+    }
+    // Only reuse positive synced-lyric hits across slight duration jitter (±3s).
+    // Empty/unsynced records or unknown durations/artists must stay exact.
+    if !(3.0..=86400.0).contains(&duration_secs) || artist.trim().is_empty() {
+        return None;
+    }
+    let mut tried = vec![track_key.to_string()];
+    for delta in [1.0, -1.0, 2.0, -2.0, 3.0, -3.0] {
+        let candidate_dur = duration_secs + delta;
+        if candidate_dur <= 1.0 {
+            continue;
+        }
+        let candidate_key = build_track_key(title, artist, candidate_dur);
+        if tried.contains(&candidate_key) {
+            continue;
+        }
+        tried.push(candidate_key.clone());
+        if let Some(rec) = db.get_lyrics_cache(&candidate_key, now_ms).ok().flatten() {
+            let has_synced = !rec.raw_lrc.trim().is_empty() && rec.raw_lrc.contains('[');
+            if has_synced {
+                return Some(rec);
+            }
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone)]
 pub struct MediaSettings {
@@ -814,11 +851,16 @@ impl Module for MediaSmtcModule {
                                         if playing && snap.is_music {
                                             ctx.trigger_pet_action_with_cd("media-track-hop", "jump", None, Some(0.5), 3);
                                         }
-                                        // Try SQLite cache immediately first.
+                                        // Try SQLite cache immediately first (with ±3s tolerance for positive synced hits).
                                         let cached = ctx.history_db.as_ref().and_then(|db| {
-                                            db.get_lyrics_cache(&track.track_key, now_ms() as i64)
-                                                .ok()
-                                                .flatten()
+                                            lookup_lyrics_cache_with_tolerance(
+                                                db,
+                                                &track.track_key,
+                                                &track.title,
+                                                &track.artist,
+                                                track.duration_secs,
+                                                now_ms() as i64,
+                                            )
                                         });
                                         if let Some(rec) = cached {
                                             track.lyrics_provider = Some(rec.provider);
@@ -889,5 +931,59 @@ mod tests {
         assert_eq!(track.lines.len(), 2);
         assert!(track.lines[0].roma.is_none(), "identical English roma should be stripped");
         assert_eq!(track.lines[1].roma.as_deref(), Some("hikaru nara"));
+    }
+
+    #[test]
+    fn lyrics_cache_tolerance_matches_nearby_positive_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "hanbao_lyrics_tol_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = hanbao_storage::HistoryDb::open(&dir.join("h.db")).expect("open temp db");
+
+        let exact_key = build_track_key("Track", "Artist", 120.0); // bucket 60
+        let unsynced_key = build_track_key("Track", "Artist", 122.0); // bucket 61 (+2s)
+        let near_key = build_track_key("Track", "Artist", 118.0); // bucket 59 (-2s)
+        let far_key = build_track_key("Track", "Artist", 126.0); // bucket 63 (+6s)
+        assert_ne!(exact_key, unsynced_key);
+        assert_ne!(exact_key, near_key);
+        assert_ne!(exact_key, far_key);
+
+        let base = |key: &str, dur: f64, lrc: &str| LyricsCacheRecord {
+            track_key: key.to_string(),
+            title: "Track".to_string(),
+            artist: "Artist".to_string(),
+            duration_secs: dur,
+            provider: "qq".to_string(),
+            provider_track_id: "1".to_string(),
+            raw_lrc: lrc.to_string(),
+            trans_lrc: None,
+            roma_lrc: None,
+            trans_source: None,
+            roma_source: None,
+            offset_ms: 0,
+            manual_pinned: false,
+            updated_at_ms: 1000,
+            last_accessed_ms: 1000,
+        };
+
+        // Unsynced / empty negative hit in adjacent bucket (+2s) must NOT be reused for 120s.
+        db.upsert_lyrics_cache(&base(&unsynced_key, 122.0, "")).unwrap();
+        // Far hit at +6s must NOT match.
+        db.upsert_lyrics_cache(&base(&far_key, 126.0, "[00:01.00]far")).unwrap();
+        assert!(lookup_lyrics_cache_with_tolerance(&db, &exact_key, "Track", "Artist", 120.0, 2000).is_none());
+
+        // Positive synced hit at -2s MUST match.
+        db.upsert_lyrics_cache(&base(&near_key, 118.0, "[00:01.00]near")).unwrap();
+        let hit = lookup_lyrics_cache_with_tolerance(&db, &exact_key, "Track", "Artist", 120.0, 2000)
+            .expect("should match -2s positive synced hit");
+        assert_eq!(hit.raw_lrc, "[00:01.00]near");
+
+        // Unknown duration skips tolerance.
+        assert!(lookup_lyrics_cache_with_tolerance(&db, &exact_key, "Track", "Artist", 0.0, 2000).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -371,7 +371,12 @@ pub fn parse_doubao_summary(body: &str) -> Result<AiQuotaSnapshotDto, FetchError
             continue;
         };
         for grp in groups {
-            let gname = grp.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let gname = grp
+                .get("name")
+                .or_else(|| grp.get("feature_group_name"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
             let Some(limits) = grp.get("window_limits").and_then(|v| v.as_array()) else {
                 continue;
             };
@@ -380,10 +385,15 @@ pub fn parse_doubao_summary(body: &str) -> Result<AiQuotaSnapshotDto, FetchError
                 let (base_lbl, secs) = match wtype {
                     1 => ("5 小时", Some(5 * 3600)),
                     2 => ("本周", Some(7 * 86400)),
-                    _ => ("周期", None),
+                    3 => ("活动额度", None),
+                    _ => (if is_extra { "活动额度" } else { "周期" }, None),
                 };
                 let label = if !gname.is_empty() && is_extra {
-                    format!("{} · {}", gname, base_lbl)
+                    if secs.is_none() && gname.ends_with("额度") {
+                        gname.to_string()
+                    } else {
+                        format!("{} · {}", gname, base_lbl)
+                    }
                 } else {
                     base_lbl.to_string()
                 };
